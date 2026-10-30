@@ -264,6 +264,11 @@ impl ApiClient {
         self.device_request::<serde_json::Value>("POST", "/device/app-events", device_token, Some(body)).map(|_| ())
     }
 
+    pub fn post_activity_samples(&self, device_token: &str, samples: &[serde_json::Value]) -> ApiResult<()> {
+        let body = serde_json::json!({ "samples": samples });
+        self.device_request::<serde_json::Value>("POST", "/device/activity-samples", device_token, Some(body)).map(|_| ())
+    }
+
     /// Keeps the device's `lastSeenAt` moving and reports capture health.
     /// An older backend rejects unknown fields with a 400, which would
     /// show an upgraded device offline — so that retries with the version

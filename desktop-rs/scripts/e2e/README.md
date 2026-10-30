@@ -56,6 +56,8 @@ Test hooks in the app. Each one is off unless its variable is set:
 | `HIDAY_DEBUG_HEARTBEAT=1` | Logs each heartbeat body. |
 | `HIDAY_DEBUG_HTTP=1` | Logs each failed API request, with its error and duration. |
 | `HIDAY_QUEUE_FLUSH_MS=4000` | Runs the upload tick every 4 s instead of about every 60 s. |
+| `HIDAY_ACTIVITY_SEGMENT_MS=200` | Activity segments of 200 ms instead of 10 s, so a period is 12 s instead of 10 min. |
+| `HIDAY_DEBUG_ACTIVITY=1` | Logs each activity sample as it's queued. |
 
 ## App capture: `capture.sh`
 
@@ -70,6 +72,15 @@ Covers:
 
 It prints app names only, never window titles. The test window renders through X11 (so the AT-SPI driver can see it behind other windows), while capture still treats the session as Wayland, going by `XDG_SESSION_TYPE`.
 
+
+## Activity levels: `activity.sh`
+
+About 2½ minutes. It uses 200 ms segments (a 12 s period), and a fake idle file decides which segments saw input.
+
+- **A.** A busy period (100%), an idle one (about 0%), then Stop mid-period: the part-period is sent, out of 60 segments and never scaled up.
+- **B.** Offline: a period closes and waits in SQLite, then uploads after the reconnect.
+- **C.** SIGTERM mid-period: the part-period is queued before exit and sent at the next launch.
+- **D.** Sleep mid-period (SIGUSR1/2): the period ends at the sleep, and a new one starts after the wake.
 
 ## Signing out with unsent changes: `signout-warning.sh`
 

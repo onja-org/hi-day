@@ -277,6 +277,15 @@ pub fn system_idle() -> Option<Duration> {
     None
 }
 
+/// Seconds since the last input. `HIDAY_FAKE_IDLE_FILE` (a test hook,
+/// off unless set) reads them from a file instead of the OS.
+pub fn idle_seconds() -> Option<u64> {
+    if let Some(path) = std::env::var_os("HIDAY_FAKE_IDLE_FILE") {
+        return std::fs::read_to_string(path).ok()?.trim().parse().ok();
+    }
+    system_idle().map(|d| d.as_secs())
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     /// Needs a desktop session: `cargo test -p hiday-core -- --ignored`.

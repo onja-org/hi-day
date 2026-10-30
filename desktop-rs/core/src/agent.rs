@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::activity::{ActivitySampler, ActivitySender, ACTIVITY_SAMPLE_KIND};
 use crate::api::{ApiClient, ApiError};
 use crate::capture::{self, AppEventSender, CaptureSettings, SourceState, APP_EVENT_KIND};
 use crate::queue::{self, OfflineQueue, QueueStore};
@@ -53,6 +54,7 @@ pub struct Agent {
     url: Arc<Mutex<Option<Arc<UrlCapture>>>>,
     api: Arc<ApiClient>,
     token: String,
+    activity: Arc<Mutex<ActivitySampler>>,
 }
 
 /// The desktop session is Wayland — whatever our own window renders
@@ -93,6 +95,7 @@ impl Agent {
         let owner = tracker.session().email.clone();
         queue.register(Arc::new(AppEventSender { api: api.clone(), token: token.clone(), owner: owner.clone() }));
         queue.register(Arc::new(ScreenshotSender { api: api.clone(), token: token.clone(), owner: owner.clone() }));
+        queue.register(Arc::new(ActivitySender { api: api.clone(), token: token.clone(), owner: owner.clone() }));
         // What this session last heard, else what an earlier one cached —
         // so capture carries on offline, within the trust window.
         let settings = Arc::new(Mutex::new(tracker.cached_capture_settings()));
@@ -217,6 +220,41 @@ impl Agent {
             });
         }
 
+        // Activity levels: one idle reading per segment while a timer runs.
+        // Rides neither capture setting: activity is not an app, a URL or a
+        // window title, so switching those off must not blank it out.
+        let segment = std::env::var("HIDAY_ACTIVITY_SEGMENT_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .map(Duration::from_millis)
+            .unwrap_or(crate::activity::SEGMENT);
+        let activity = Arc::new(Mutex::new(ActivitySampler::new(segment)));
+        {
+            let (stopped, tracker, queue, owner, activity) =
+                (stopped.clone(), tracker.clone(), queue.clone(), owner.clone(), activity.clone());
+            std::thread::spawn(move || {
+                let mut was_tracking = false;
+                loop {
+                    let tracking = tracker.is_tracking();
+                    if tracking {
+                        let sample = activity.lock().unwrap_or_else(|e| e.into_inner()).tick(tracker.now_ms(), crate::os::idle_seconds());
+                        enqueue_activity(&queue, &owner, sample);
+                    } else if was_tracking {
+                        // Emit the part-finished period rather than lose the
+                        // minutes measured, and push it out with the rest.
+                        close_activity(&activity, &queue, &owner);
+                        let queue = queue.clone();
+                        std::thread::spawn(move || queue.flush_kind(ACTIVITY_SAMPLE_KIND));
+                    }
+                    was_tracking = tracking;
+                    if !sleep_unless_stopped(&stopped, segment) {
+                        close_activity(&activity, &queue, &owner);
+                        return;
+                    }
+                }
+            });
+        }
+
         // URL capture: exists while the org tracks "apps and URLs" and the
         // settings are trusted; told whenever the timer starts or stops.
         let url: Arc<Mutex<Option<Arc<UrlCapture>>>> = Arc::default();
@@ -246,8 +284,11 @@ impl Agent {
                         }
                         _ => {}
                     }
-                    if let Some(capture) = slot.clone() {
-                        drop(slot);
+                    // Released before anything slow: the heartbeat, sleep
+                    // and sign-out all take this lock.
+                    let current_capture = slot.clone();
+                    drop(slot);
+                    if let Some(capture) = current_capture {
                         if was_tracking != Some(tracking) {
                             capture.set_timer_running(tracking);
                             was_tracking = Some(tracking);
@@ -328,7 +369,7 @@ impl Agent {
             });
         }
 
-        Self { stopped, queue, settings, data_dir: data_dir.to_path_buf(), owner, url, api, token }
+        Self { stopped, queue, settings, data_dir: data_dir.to_path_buf(), owner, url, api, token, activity }
     }
 
     pub fn settings(&self) -> Option<CaptureSettings> {
@@ -350,6 +391,13 @@ impl Agent {
         if let Some(capture) = self.url.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             capture.set_awake(awake);
         }
+    }
+
+    /// Ends the open activity period where measuring stopped and queues it
+    /// (local, no network): before a sleep, a shutdown or quitting, so it
+    /// isn't stretched across the gap or lost with the process.
+    pub fn close_activity(&self) {
+        close_activity(&self.activity, &self.queue, &self.owner);
     }
 
     /// Screenshots, and everything else, waiting to upload.
@@ -409,9 +457,24 @@ impl Agent {
     /// dropped if someone else signs in instead (see `AppEventSender`).
     pub fn stop_and_flush(&self) {
         self.stop();
+        self.close_activity();
         self.queue.flush_all_now();
         self.sync_urls_now();
     }
+}
+
+fn enqueue_activity(queue: &OfflineQueue, owner: &str, sample: Option<crate::activity::ActivitySample>) {
+    let Some(sample) = sample else { return };
+    if std::env::var_os("HIDAY_DEBUG_ACTIVITY").is_some() {
+        eprintln!("activity {}% {} → {}", sample.active_percentage, sample.period_start, sample.period_end);
+    }
+    let payload = serde_json::to_value(&sample).expect("an activity sample serializes");
+    queue.enqueue(ACTIVITY_SAMPLE_KIND, &capture::owned(payload, owner), None);
+}
+
+fn close_activity(activity: &Mutex<ActivitySampler>, queue: &OfflineQueue, owner: &str) {
+    let sample = activity.lock().unwrap_or_else(|e| e.into_inner()).flush();
+    enqueue_activity(queue, owner, sample);
 }
 
 /// One URL sync request; the older-backend fallback wraps this.

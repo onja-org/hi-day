@@ -1,6 +1,7 @@
 //! Everything the Hi Day desktop agent does that isn't drawing pixels. The
 //! UI shell calls into this; nothing here knows which UI toolkit is used.
 
+pub mod activity;
 pub mod agent;
 #[cfg(target_os = "linux")]
 pub mod atspi;

@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Activity levels against a local backend: 200 ms segments make a 12 s
+# period, and a fake idle file decides which segments saw input. Covers a
+# busy and an idle period, the part-period on Stop, a period closed while
+# offline, the part-period on quit (sent at the next launch) and on sleep.
+# Same env as e2e.sh; see README.md.
+set -u
+D=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$D/../.." && pwd)
+B=${HIDAY_BIN:-$ROOT/target/focal/release/hiday}
+BACKEND_ENV=${HIDAY_BACKEND_ENV:?set HIDAY_BACKEND_ENV}
+USER_ID=${HIDAY_E2E_USER_ID:?set HIDAY_E2E_USER_ID}; P1=${HIDAY_E2E_PROJECT:?set HIDAY_E2E_PROJECT}
+: "${PGPASSWORD:?set PGPASSWORD}"
+PROXY_PORT=3002
+OUT=${TMPDIR:-/tmp}/hiday-e2e; mkdir -p "$OUT"; export HIDAY_E2E_OPENED=$OUT/opened-urls.txt; rm -f "$HIDAY_E2E_OPENED"
+IDLE=$OUT/idle-seconds; echo 0 > "$IDLE"
+QUEUE_DB=$HOME/.config/hiday/offline-queue.db
+q(){ psql -h localhost -U postgres -d workforce_monitoring -At -F ' | ' -c "$1"; }
+wait_s(){ timeout "$1" tail -f /dev/null; }
+step(){ echo; echo "== $*"; }
+proxy_up(){ socat TCP-LISTEN:$PROXY_PORT,fork,reuseaddr TCP:localhost:3001 2>/dev/null & echo $! > "$OUT/proxy.pid"; wait_s 0.3; }
+proxy_down(){ pkill -P "$(cat "$OUT/proxy.pid")" 2>/dev/null; kill "$(cat "$OUT/proxy.pid")" 2>/dev/null; wait_s 0.3; }
+device(){ q "select id from devices where \"deviceFingerprint\"='$(cat "$HOME/.config/hiday/device-fingerprint.txt")'"; }
+samples(){ q "select count(*) from activity_samples where \"deviceId\"='$(device)'"; }
+queued(){ python3 -c "import sqlite3;print(sqlite3.connect('$QUEUE_DB').execute(\"select count(*) from queued_items where kind='activity-sample'\").fetchone()[0])" 2>/dev/null || echo "?"; }
+# Each sample since $1 (an ISO time): percentage and length in seconds.
+show(){ q "select '   '||\"activePercentage\"||'%  '||round(extract(epoch from \"periodEnd\"-\"periodStart\"),1)||'s  from '||to_char(\"periodStart\" at time zone 'utc','HH24:MI:SS.MS') from activity_samples where \"deviceId\"='$(device)' and \"periodEnd\" > '$1' order by \"periodStart\""; }
+mark(){ q "select now()"; }
+ui(){ python3 "$D/ui.py" "$pid" "$@"; }
+launch(){
+  env PATH="$D/bin:$PATH" WAYLAND_DISPLAY= DESKTOP_API_URL=http://localhost:$PROXY_PORT HIDAY_FAKE_IDLE_FILE="$IDLE" \
+    HIDAY_ACTIVITY_SEGMENT_MS=200 HIDAY_DEBUG_ACTIVITY=1 HIDAY_DEBUG_POWER=1 HIDAY_QUEUE_FLUSH_MS=3000 "$B" >> "$OUT/activity.log" 2>&1 &
+  pid=$!; wait_s 2.5
+}
+
+trap 'proxy_down; kill $pid 2>/dev/null' EXIT
+: > "$OUT/activity.log"
+proxy_up; launch
+
+step "Sign in"
+ui click "Sign in" >/dev/null; wait_s 1.5
+code=$(sed -E 's/.*code=//' "$HIDAY_E2E_OPENED" | tail -1)
+jwt=$(python3 "$D/jwt.py" "$BACKEND_ENV" "$USER_ID")
+curl -s -o /dev/null -w "   approve: HTTP %{http_code}\n" -X POST -H "Cookie: access_token=$jwt" -H "Content-Type: application/json" -d '{}' "localhost:3001/device-pairing/$code/approve"
+wait_s 5
+
+step "A. A busy period, then an idle one, then Stop mid-period (expect ~100%, ~0%, a short part-period)"
+t=$(mark)
+ui click "$P1" >/dev/null; wait_s 0.3; ui click "Start" >/dev/null
+wait_s 12.4; echo 5 > "$IDLE"; wait_s 12; echo 0 > "$IDLE"; wait_s 4
+ui click "Stop" >/dev/null; wait_s 5
+show "$t"
+
+step "B. Offline: a period closes and waits in SQLite, then uploads on reconnect"
+t=$(mark); before=$(samples)
+ui click "Start" >/dev/null; wait_s 1; proxy_down; wait_s 13
+echo "   while offline: DB $(samples) (was $before), queued locally $(queued)"
+proxy_up; wait_s 36
+echo "   36s after reconnect (failed batches back off 30s): DB $(samples), queued locally $(queued)"
+
+step "C. Quit mid-period: the part-period is queued, sent at the next launch"
+t=$(mark); wait_s 5
+kill -TERM $pid; while kill -0 $pid 2>/dev/null; do wait_s 0.05; done
+echo "   after quit: DB $(samples), queued locally $(queued)"
+launch; wait_s 6
+echo "   after relaunch: DB $(samples), queued locally $(queued)"
+show "$t"
+
+step "D. Sleep mid-period: the period ends where measuring stopped"
+t=$(mark)
+ui click "$P1" >/dev/null; wait_s 0.3; ui click "Start" >/dev/null; wait_s 5
+kill -USR1 $pid; wait_s 8; kill -USR2 $pid; wait_s 3
+ui click "Stop" >/dev/null 2>&1; wait_s 5
+show "$t"
+
+step "Sign out"
+ui click "Sign out" >/dev/null; wait_s 3
+echo "   queued locally after sign-out: $(queued)"
+grep -E "^activity" "$OUT/activity.log" | wc -l | sed 's/^/   samples logged: /'
+grep -E "activity: |panicked" "$OUT/activity.log" | sort | uniq -c | head -5 | sed 's/^/   log: /'
