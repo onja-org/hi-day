@@ -12,7 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use hiday_core::agent::Agent;
 use hiday_core::api::{ApiClient, ApiError, CurrentTimer, IdlePolicy, PairingPoll, Project, TimeEntry};
+use hiday_core::capture::{self, CaptureSettings};
 use hiday_core::idle::{self, IdleAction, IdleDetector, IdleHold};
 use hiday_core::session::{Session, SessionStore};
 use hiday_core::timer::{format_hms, RunningTimer};
@@ -74,6 +76,16 @@ fn set_tracker(tracker: Option<Arc<Tracker>>) {
     *TRACKER.lock().unwrap_or_else(|e| e.into_inner()) = tracker;
 }
 
+/// The session's capture, uploads and heartbeat; `None` while signed out.
+static AGENT: Mutex<Option<Agent>> = Mutex::new(None);
+
+fn set_agent(agent: Option<Agent>) {
+    let previous = std::mem::replace(&mut *AGENT.lock().unwrap_or_else(|e| e.into_inner()), agent);
+    if let Some(previous) = previous {
+        previous.stop();
+    }
+}
+
 #[derive(Default)]
 struct State {
     window: Option<slint::Weak<AppWindow>>,
@@ -86,6 +98,8 @@ struct State {
     idle_check_in_flight: bool,
     hold: Option<IdleHold>,
     notice_until: Option<Instant>,
+    /// Set while the organisation doesn't allow tracking from this agent.
+    blocked: Option<&'static str>,
     pairing_cancelled: Option<Arc<AtomicBool>>,
 }
 
@@ -125,6 +139,12 @@ fn show_error(message: impl Into<SharedString>) {
     window().set_error(message.into());
 }
 
+/// Clears a passing error. A standing block (the organisation tracks from
+/// mobile only) isn't passing: it stays until the setting changes back.
+fn clear_error() {
+    window().set_error(with_state(|s| s.blocked).unwrap_or("").into());
+}
+
 fn show_notice(message: impl Into<SharedString>) {
     window().set_notice(message.into());
     with_state(|s| s.notice_until = Some(Instant::now() + NOTICE_DWELL));
@@ -142,6 +162,7 @@ fn project_name(project_id: Option<&str>) -> String {
 // --- Views -----------------------------------------------------------------
 
 fn show_login(error: &str) {
+    set_agent(None);
     set_tracker(None);
     with_state(|s| {
         s.session = None;
@@ -149,6 +170,7 @@ fn show_login(error: &str) {
         s.running = None;
         s.hold = None;
         s.idle.reset();
+        s.blocked = None;
     });
     let w = window();
     w.set_busy(false);
@@ -163,9 +185,20 @@ fn show_main(session: Session) {
     let w = window();
     w.set_user_name(session.name.clone().into());
     w.set_organisation_name(session.organisation_name.clone().into());
-    w.set_error("".into());
     w.set_view("main".into());
-    set_tracker(Some(Arc::new(Tracker::new(&core().api_base_url, &core().data_dir, session.clone()))));
+    clear_error();
+    let tracker = Arc::new(Tracker::new(&core().api_base_url, &core().data_dir, session.clone()));
+    set_tracker(Some(tracker.clone()));
+    set_agent(Some(Agent::start(
+        &core().api_base_url,
+        &core().data_dir,
+        tracker,
+        APP_VERSION,
+        Box::new(|settings| {
+            let settings = settings.clone();
+            let _ = slint::invoke_from_event_loop(move || apply_capture_settings(&settings));
+        }),
+    )));
     with_state(|s| s.session = Some(session));
     refresh_status();
     // A hold left from before a quit, crash or sleep is settled once we know where things stand.
@@ -182,6 +215,20 @@ fn handle_api_error(err: ApiError) {
             );
         }
         other => show_error(other.message().to_owned()),
+    }
+}
+
+/// Settings changed. `mobile_only` leaves this agent nothing to track:
+/// the server has already ended the entry, and starting is refused.
+fn apply_capture_settings(settings: &CaptureSettings) {
+    let notice = capture::allowed_apps_notice(settings.allowed_apps);
+    let was = with_state(|s| std::mem::replace(&mut s.blocked, notice));
+    if was != notice {
+        clear_error();
+        if notice.is_some() {
+            notify(notice.unwrap_or_default());
+            refresh_status();
+        }
     }
 }
 
@@ -203,7 +250,7 @@ fn apply_status(status: Status, now_ms: i64) {
     if let Some(project_id) = status.running.as_ref().and_then(|e| e.project_id.clone()) {
         w.set_selected_project_id(project_id.into());
     }
-    w.set_error("".into());
+    clear_error();
     if !status.refused.is_empty() {
         let first = &status.refused[0].message;
         show_notice(match status.refused.len() {
@@ -447,7 +494,7 @@ fn resolve_hold(keep: bool) {
 fn sign_in() {
     let w = window();
     w.set_busy(true);
-    w.set_error("".into());
+    clear_error();
     background(
         || {
             let request = hiday_core::device::pairing_request(&core().data_dir, APP_VERSION)
@@ -527,6 +574,10 @@ fn toggle_timer(from_tray: bool) {
         return;
     }
     let is_running = with_state(|s| s.running.is_some());
+    if let (false, Some(blocked)) = (is_running, with_state(|s| s.blocked)) {
+        show_error(blocked);
+        return;
+    }
     let w = window();
     let project_id = w.get_projects_enabled().then(|| w.get_selected_project_id().to_string());
     if !is_running && project_id.as_deref() == Some("") {
@@ -554,7 +605,7 @@ fn toggle_timer(from_tray: bool) {
                         hide_hold();
                         with_tracker(|t| t.clear_hold(), |_| {});
                     }
-                    w.set_error("".into());
+                    clear_error();
                     w.set_offline(was_queued || (w.get_offline() && queued > 0));
                     w.set_queued(queued as i32);
                     render_timer();
@@ -573,9 +624,14 @@ fn toggle_timer(from_tray: bool) {
 
 fn sign_out() {
     window().set_busy(true);
+    let agent = AGENT.lock().unwrap_or_else(|e| e.into_inner()).take();
     match tracker() {
         Some(t) => background(
             move || {
+                // Before the session is revoked, while uploads still work.
+                if let Some(agent) = agent {
+                    agent.stop_and_flush();
+                }
                 t.sign_out();
                 core().store.clear();
             },

@@ -27,6 +27,7 @@ pub struct CacheState {
     pub idle_policy: Option<IdlePolicy>,
     /// The entry believed to be running, so a restart offline can still stop it.
     pub running_entry: Option<TimeEntry>,
+    pub capture_settings: Option<crate::capture::CaptureSettings>,
 }
 
 pub struct OfflineCache {

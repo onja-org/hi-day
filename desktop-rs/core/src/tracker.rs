@@ -236,6 +236,34 @@ impl Tracker {
         self.pending().load().len()
     }
 
+    // --- Capture ---------------------------------------------------------
+
+    /// A timer is running and not paused: what capture follows.
+    pub fn is_tracking(&self) -> bool {
+        self.cache.read().running_entry.is_some_and(|e| e.paused_at.is_none())
+    }
+
+    pub fn cached_capture_settings(&self) -> Option<crate::capture::CaptureSettings> {
+        self.cache.read().capture_settings
+    }
+
+    pub fn remember_capture_settings(&self, settings: &crate::capture::CaptureSettings) {
+        let now = self.now_iso();
+        self.cache.update(|c| {
+            c.capture_settings = Some(settings.clone());
+            c.last_contact_at = Some(now);
+        });
+    }
+
+    /// Capture may act on settings it can't confirm for up to a week; with
+    /// no contact ever, or longer than that, it stops (docs/adr/0025).
+    pub fn capture_trusted(&self) -> bool {
+        let Some(last) = self.cache.read().last_contact_at else { return false };
+        let Ok(last) = chrono::DateTime::parse_from_rfc3339(&last) else { return false };
+        let silent_ms = self.now_ms() - last.timestamp_millis();
+        silent_ms <= crate::capture::CAPTURE_TRUST_WINDOW.as_millis() as i64
+    }
+
     // --- Idle --------------------------------------------------------------
 
     pub fn record_idle(&self, seconds: u64) {

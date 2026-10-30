@@ -14,6 +14,9 @@ uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 directories = "6"
 gethostname = "1"
+# Bundled: no system libsqlite3 version to match on 20.04.
+rusqlite = { version = "0.37", features = ["bundled"] }
+rand = "0.9"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Same zbus major and runtime as notify-rust/ksni already pull in.

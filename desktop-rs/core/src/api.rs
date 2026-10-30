@@ -190,6 +190,36 @@ impl ApiClient {
         self.device_request("GET", "/device/time-entries/current", device_token, None)
     }
 
+    pub fn capture_settings(&self, device_token: &str) -> ApiResult<crate::capture::CaptureSettings> {
+        self.device_request("GET", "/device/capture-settings", device_token, None)
+    }
+
+    pub fn post_app_events(&self, device_token: &str, events: &[serde_json::Value]) -> ApiResult<()> {
+        let body = serde_json::json!({ "events": events });
+        self.device_request::<serde_json::Value>("POST", "/device/app-events", device_token, Some(body)).map(|_| ())
+    }
+
+    /// Keeps the device's `lastSeenAt` moving and reports capture health.
+    /// An older backend rejects unknown fields with a 400, which would
+    /// show an upgraded device offline — so that retries with the version
+    /// alone. `true` when the server took it.
+    pub fn heartbeat(&self, device_token: &str, body: &serde_json::Value) -> bool {
+        let post = |body: &serde_json::Value| {
+            self.agent
+                .post(&format!("{}/devices/heartbeat", self.base_url))
+                .header("Authorization", &format!("Bearer {device_token}"))
+                .send_json(body)
+                .map(|r| r.status().as_u16())
+                .unwrap_or(0)
+        };
+        match post(body) {
+            400 if body.as_object().is_some_and(|o| o.len() > 1) => {
+                (200..300).contains(&post(&serde_json::json!({ "appVersion": body["appVersion"] })))
+            }
+            status => (200..300).contains(&status),
+        }
+    }
+
     pub fn idle_policy(&self, device_token: &str) -> ApiResult<IdlePolicy> {
         self.device_request("GET", "/device/idle-policy", device_token, None)
     }

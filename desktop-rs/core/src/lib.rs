@@ -1,12 +1,15 @@
 //! Everything the Hi Day desktop agent does that isn't drawing pixels. The
 //! UI shell calls into this; nothing here knows which UI toolkit is used.
 
+pub mod agent;
 pub mod api;
 pub mod cache;
+pub mod capture;
 pub mod device;
 pub mod idle;
 pub mod os;
 pub mod pending;
+pub mod queue;
 pub mod session;
 pub mod timer;
 pub mod tracker;

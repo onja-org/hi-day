@@ -51,3 +51,21 @@ Test hooks in the app. Each one is off unless its variable is set:
 | `HIDAY_DEBUG_POWER=1` | SIGUSR1 / SIGUSR2 act as logind sleep / wake. |
 | `HIDAY_DEBUG_TIMER=1` | Logs each change to the clock. |
 | `HIDAY_DEBUG_IDLE=1` | Logs each idle reading. |
+| `HIDAY_DEBUG_FOCUS=1` | Logs each window sample (app and title) and AT-SPI activation. |
+| `HIDAY_DEBUG_SETTINGS=1` | Logs each capture-settings poll. |
+| `HIDAY_DEBUG_HEARTBEAT=1` | Logs each heartbeat body. |
+| `HIDAY_QUEUE_FLUSH_MS=4000` | Runs the upload tick every 4 s instead of about every 60 s. |
+
+## App capture: `capture.sh`
+
+Covers:
+
+- **Heartbeat:** capture health and the display session on the device row.
+- **Window samples:** they become app events.
+- **Outages:** samples queue in SQLite, and failed batches back off 30 s.
+- **Stopping:** no samples after the timer stops.
+- **`allowedApps=mobile_only`:** the notice shows and Start is refused. The script sets it, then restores it to `all`.
+- **Sign-out:** the queue uploads before the session is revoked.
+
+It prints app names only, never window titles. The test window renders through X11 (so the AT-SPI driver can see it behind other windows), while capture still treats the session as Wayland, going by `XDG_SESSION_TYPE`.
+
