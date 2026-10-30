@@ -121,6 +121,22 @@ impl ApiError {
 
 pub type ApiResult<T> = Result<T, ApiError>;
 
+/// Runs a request, and once more if it failed the way a dead pooled
+/// connection fails (reset, broken pipe, EOF before a response) — after a
+/// network change or a wake, the first request reuses a socket whose peer
+/// is gone. Never retried: refused connections, unknown hosts and
+/// timeouts, which a second try would only make slower to report.
+fn retry_stale<T>(mut send: impl FnMut() -> Result<T, ureq::Error>) -> Result<T, ureq::Error> {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+    match send() {
+        Err(ureq::Error::Io(e)) if matches!(e.kind(), ConnectionReset | BrokenPipe | UnexpectedEof | ConnectionAborted) => {
+            send()
+        }
+        Err(ureq::Error::Protocol(_)) => send(),
+        other => other,
+    }
+}
+
 pub struct ApiClient {
     base_url: String,
     agent: ureq::Agent,
@@ -150,7 +166,7 @@ impl ApiClient {
     /// handles a password. Open `approval_url` in the browser, then poll.
     pub fn start_pairing(&self, request: &StartPairingRequest) -> Result<PairingStarted, String> {
         let url = format!("{}/device-pairing", self.base_url);
-        let Ok(mut response) = self.agent.post(&url).send_json(request) else {
+        let Ok(mut response) = retry_stale(|| self.agent.post(&url).send_json(request)) else {
             return Err(OFFLINE_LOGIN_MESSAGE.to_owned());
         };
         let ok = response.status().is_success();
@@ -160,7 +176,7 @@ impl ApiClient {
 
     pub fn poll_pairing(&self, code: &str) -> PairingPoll {
         let url = format!("{}/device-pairing/{}/status", self.base_url, encode_path_segment(code));
-        let Ok(mut response) = self.agent.get(&url).call() else {
+        let Ok(mut response) = retry_stale(|| self.agent.get(&url).call()) else {
             return PairingPoll::Error(OFFLINE_LOGIN_MESSAGE.to_owned());
         };
         let ok = response.status().is_success();
@@ -171,11 +187,12 @@ impl ApiClient {
     /// Revokes the device session. Best effort: signing out locally must
     /// not depend on the server being reachable.
     pub fn logout(&self, device_token: &str) {
-        let _ = self
-            .agent
-            .post(&format!("{}/devices/logout", self.base_url))
-            .header("Authorization", &format!("Bearer {device_token}"))
-            .send_empty();
+        let _ = retry_stale(|| {
+            self.agent
+                .post(&format!("{}/devices/logout", self.base_url))
+                .header("Authorization", &format!("Bearer {device_token}"))
+                .send_empty()
+        });
     }
 
     pub fn projects_setting(&self, device_token: &str) -> ApiResult<ProjectsSetting> {
@@ -205,12 +222,14 @@ impl ApiClient {
     /// alone. `true` when the server took it.
     pub fn heartbeat(&self, device_token: &str, body: &serde_json::Value) -> bool {
         let post = |body: &serde_json::Value| {
-            self.agent
-                .post(&format!("{}/devices/heartbeat", self.base_url))
-                .header("Authorization", &format!("Bearer {device_token}"))
-                .send_json(body)
-                .map(|r| r.status().as_u16())
-                .unwrap_or(0)
+            retry_stale(|| {
+                self.agent
+                    .post(&format!("{}/devices/heartbeat", self.base_url))
+                    .header("Authorization", &format!("Bearer {device_token}"))
+                    .send_json(body)
+            })
+            .map(|r| r.status().as_u16())
+            .unwrap_or(0)
         };
         match post(body) {
             400 if body.as_object().is_some_and(|o| o.len() > 1) => {
@@ -262,11 +281,15 @@ impl ApiClient {
     ) -> ApiResult<T> {
         let url = format!("{}{}", self.base_url, path);
         let auth = format!("Bearer {device_token}");
-        let sent = match (method, body) {
+        let started = std::time::Instant::now();
+        let sent = retry_stale(|| match (method, &body) {
             ("GET", _) => self.agent.get(&url).header("Authorization", &auth).call(),
-            (_, Some(body)) => self.agent.post(&url).header("Authorization", &auth).send_json(&body),
+            (_, Some(body)) => self.agent.post(&url).header("Authorization", &auth).send_json(body),
             (_, None) => self.agent.post(&url).header("Authorization", &auth).send_empty(),
-        };
+        });
+        if let (Err(e), true) = (&sent, std::env::var_os("HIDAY_DEBUG_HTTP").is_some()) {
+            eprintln!("{} {method} {path}: {e} after {} ms", crate::now_iso(), started.elapsed().as_millis());
+        }
         let Ok(mut response) = sent else {
             return Err(ApiError::Unreachable(format!(
                 "Could not reach the server at {}.",
@@ -447,6 +470,28 @@ mod tests {
     fn idle_policy_parses() {
         let p: IdlePolicy = parse_device_response(200, r#"{"handling":"auto_subtract","thresholdMinutes":5}"#).unwrap();
         assert_eq!(p, IdlePolicy { handling: IdleHandling::AutoSubtract, threshold_minutes: 5 });
+    }
+
+    #[test]
+    fn a_dead_pooled_connection_is_retried_once_and_a_real_outage_is_not() {
+        let mut calls = 0;
+        let stale: Result<(), _> = retry_stale(|| {
+            calls += 1;
+            if calls == 1 { Err(ureq::Error::Io(std::io::ErrorKind::ConnectionReset.into())) } else { Ok(()) }
+        });
+        assert!(stale.is_ok());
+        assert_eq!(calls, 2);
+
+        for down in [ureq::Error::Io(std::io::ErrorKind::ConnectionRefused.into()), ureq::Error::ConnectionFailed] {
+            let mut calls = 0;
+            let mut down = Some(down);
+            let result: Result<(), _> = retry_stale(|| {
+                calls += 1;
+                Err(down.take().unwrap_or(ureq::Error::ConnectionFailed))
+            });
+            assert!(result.is_err());
+            assert_eq!(calls, 1, "a refused connection isn't worth a second try");
+        }
     }
 
     #[test]

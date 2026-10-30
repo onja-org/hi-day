@@ -198,9 +198,10 @@ impl Agent {
         self.queue.pending_count()
     }
 
-    /// Best effort: push out what's queued (on quit).
-    pub fn flush(&self) {
-        self.queue.flush_all();
+    /// Best effort, backoff ignored: push out what's queued. Returns what's left.
+    pub fn flush_now(&self) -> usize {
+        self.queue.flush_all_now();
+        self.queue.pending_count()
     }
 
     pub fn stop(&self) {
@@ -213,7 +214,7 @@ impl Agent {
     /// dropped if someone else signs in instead (see `AppEventSender`).
     pub fn stop_and_flush(&self) {
         self.stop();
-        self.queue.flush_all();
+        self.queue.flush_all_now();
     }
 }
 

@@ -287,22 +287,34 @@ impl OfflineQueue {
     pub fn flush_all(&self) {
         let senders = self.senders.lock().unwrap_or_else(|e| e.into_inner()).clone();
         for sender in senders {
-            self.drain(sender.as_ref(), Utc::now, random_unit);
+            self.drain(sender.as_ref(), Utc::now(), Utc::now, random_unit);
+        }
+    }
+
+    /// Sends everything queued now, backoff or not — for sign-out, where
+    /// someone is waiting on the answer. Still stops at the first failure.
+    pub fn flush_all_now(&self) {
+        let senders = self.senders.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // Everything counts as due — but a failure still backs off from the
+        // real now, or it would be scheduled a year out and never sent.
+        let everything = Utc::now() + chrono::Duration::days(365);
+        for sender in senders {
+            self.drain(sender.as_ref(), everything, Utc::now, random_unit);
         }
     }
 
     pub fn flush_kind(&self, kind: &str) {
         if let Some(sender) = self.sender(kind) {
-            self.drain(sender.as_ref(), Utc::now, random_unit);
+            self.drain(sender.as_ref(), Utc::now(), Utc::now, random_unit);
         }
     }
 
-    /// Drains ready batches until one fails (its own backoff decides when
-    /// to try again) or the kind is empty.
-    fn drain(&self, sender: &dyn QueueSender, now: impl Fn() -> DateTime<Utc>, random: impl Fn() -> f64) {
+    /// Drains batches due by `due_by` until one fails (its own backoff,
+    /// counted from `now`, decides when to try again) or none are left.
+    fn drain(&self, sender: &dyn QueueSender, due_by: DateTime<Utc>, now: impl Fn() -> DateTime<Utc>, random: impl Fn() -> f64) {
         let _guard = self.draining.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            let batch = self.store.take_batch(sender.kind(), sender.max_batch_size(), now());
+            let batch = self.store.take_batch(sender.kind(), sender.max_batch_size(), due_by);
             if batch.is_empty() {
                 return;
             }
@@ -401,6 +413,19 @@ mod tests {
         assert_eq!(due.iter().map(|i| i.id).collect::<Vec<_>>(), vec![3, 4]);
         let later = q.store.take_batch("app-event", 10, Utc::now() + chrono::Duration::minutes(31));
         assert_eq!(later.iter().find(|i| i.id == 1).unwrap().attempts, 1);
+    }
+
+    #[test]
+    fn sending_now_ignores_backoff_but_a_failure_still_backs_off_from_now() {
+        let fake = Fake::new(10, vec![SendOutcome::Retry, SendOutcome::Retry]);
+        let q = queue_with(fake.clone());
+        q.enqueue("app-event", &serde_json::json!({}), None);
+        q.flush_all(); // fails: backed off ~30s
+        q.flush_all_now(); // not due yet, sent anyway; fails again
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 2);
+        // Due again within the backoff cap, not a year from now.
+        let soon = q.store.take_batch("app-event", 10, Utc::now() + chrono::Duration::minutes(31));
+        assert_eq!(soon.len(), 1, "a send-now failure must not push the retry out by a year");
     }
 
     #[test]

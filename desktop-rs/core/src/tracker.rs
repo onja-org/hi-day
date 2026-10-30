@@ -50,6 +50,70 @@ pub enum HoldOutcome {
 /// quit (5.5s measured) past logind's 5s — the next launch replays it.
 const PARTING_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1500);
 
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// What signing out now would do to what hasn't reached the server, or
+/// `None` when everything has. Plain about consequences: timer changes are
+/// discarded (a stop replayed from a re-paired device can't end this
+/// device's entry, the backend scopes it to the device); captured activity
+/// stays and uploads at this person's next sign-in here; and a timer that
+/// can't be paused keeps running until stopped from the web app.
+pub fn sign_out_warning(timer_changes: usize, uploads: usize, timer_stranded: bool) -> Option<String> {
+    let mut parts = Vec::new();
+    if timer_stranded {
+        parts.push(
+            "Your timer is running and Hi Day can't be reached to stop it. If you sign out now it keeps running — stop it from the web app."
+                .to_owned(),
+        );
+    }
+    if timer_changes > 0 {
+        parts.push(format!(
+            "{} made while offline {} reached Hi Day. Signing out now discards {}, so that time won't be recorded.",
+            plural(timer_changes, "timer change", "timer changes"),
+            if timer_changes == 1 { "hasn't" } else { "haven't" },
+            if timer_changes == 1 { "it" } else { "them" },
+        ));
+    }
+    if uploads > 0 {
+        parts.push(format!(
+            "{} {} uploaded yet. {} on this computer and {} the next time you sign in here.",
+            plural(uploads, "activity record", "activity records"),
+            if uploads == 1 { "hasn't" } else { "haven't" },
+            if uploads == 1 { "It stays" } else { "They stay" },
+            if uploads == 1 { "uploads" } else { "upload" },
+        ));
+    }
+    (!parts.is_empty()).then(|| {
+        parts.push("Stay signed in and everything is sent once Hi Day can be reached.".into());
+        parts.join(" ")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sign_out_warning;
+
+    #[test]
+    fn nothing_unsent_means_no_warning() {
+        assert_eq!(sign_out_warning(0, 0, false), None);
+    }
+
+    #[test]
+    fn each_kind_says_what_happens_to_it() {
+        let text = sign_out_warning(1, 0, false).unwrap();
+        assert!(text.starts_with("1 timer change made while offline hasn't reached Hi Day. Signing out now discards it,"));
+        let text = sign_out_warning(0, 12, false).unwrap();
+        assert!(text.starts_with("12 activity records haven't uploaded yet. They stay on this computer and upload"));
+        let text = sign_out_warning(2, 1, true).unwrap();
+        assert!(text.starts_with("Your timer is running and Hi Day can't be reached"));
+        assert!(text.contains("2 timer changes made while offline haven't reached"));
+        assert!(text.contains("1 activity record hasn't uploaded yet. It stays on this computer and uploads"));
+        assert!(text.ends_with("everything is sent once Hi Day can be reached."));
+    }
+}
+
 pub struct Tracker {
     api: ApiClient,
     parting_api: ApiClient,
@@ -234,6 +298,23 @@ impl Tracker {
 
     pub fn queued(&self) -> usize {
         self.pending().load().len()
+    }
+
+    /// Whether the server answers right now (short timeout).
+    pub fn reachable(&self) -> bool {
+        !matches!(self.parting_api.current_timer(self.token()), Err(ApiError::Unreachable(_)))
+    }
+
+    /// Tries to send queued timer changes now; returns how many are left.
+    pub fn flush_pending(&self) -> usize {
+        let _guard = self.lock();
+        let pending = self.pending();
+        if pending.has_pending() {
+            for refused in pending.flush(self.token(), &self.parting_api).refused {
+                eprintln!("queued timer change refused: {}", refused.message);
+            }
+        }
+        pending.load().len()
     }
 
     // --- Capture ---------------------------------------------------------

@@ -212,6 +212,10 @@ export component AppWindow inherits Window {
     callback show-about();
     callback toggle-timer();
     callback select-project(string);
+    // Non-empty while asking whether to sign out with changes unsent.
+    in property <string> sign-out-warning;
+    callback confirm-sign-out();
+    callback cancel-sign-out();
     callback idle-keep();
     callback idle-discard();
 
@@ -357,6 +361,40 @@ export component AppWindow inherits Window {
                     text: root.organisation-name;
                     color: Theme.ink-muted;
                     font-size: 12px;
+                }
+            }
+
+            if root.sign-out-warning != "": Rectangle {
+                background: #fdecea;
+                border-radius: 14px;
+                border-width: 1px;
+                border-color: Theme.punch;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    Text {
+                        text: "Not everything has been sent yet";
+                        color: Theme.ink;
+                        font-size: 16px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: root.sign-out-warning;
+                        color: Theme.ink;
+                        wrap: word-wrap;
+                        font-size: 13px;
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        PrimaryButton {
+                            text: "Stay signed in";
+                            clicked => { root.cancel-sign-out(); }
+                        }
+                        SecondaryButton {
+                            text: "Sign out anyway";
+                            clicked => { root.confirm-sign-out(); }
+                        }
+                    }
                 }
             }
 

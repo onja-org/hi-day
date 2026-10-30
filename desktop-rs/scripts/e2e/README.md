@@ -54,6 +54,7 @@ Test hooks in the app. Each one is off unless its variable is set:
 | `HIDAY_DEBUG_FOCUS=1` | Logs each window sample (app and title) and AT-SPI activation. |
 | `HIDAY_DEBUG_SETTINGS=1` | Logs each capture-settings poll. |
 | `HIDAY_DEBUG_HEARTBEAT=1` | Logs each heartbeat body. |
+| `HIDAY_DEBUG_HTTP=1` | Logs each failed API request, with its error and duration. |
 | `HIDAY_QUEUE_FLUSH_MS=4000` | Runs the upload tick every 4 s instead of about every 60 s. |
 
 ## App capture: `capture.sh`
@@ -69,3 +70,14 @@ Covers:
 
 It prints app names only, never window titles. The test window renders through X11 (so the AT-SPI driver can see it behind other windows), while capture still treats the session as Wayland, going by `XDG_SESSION_TYPE`.
 
+
+## Signing out with unsent changes: `signout-warning.sh`
+
+Covers:
+
+- **Warning while offline:** it lists the running timer that can't be stopped, the timer changes that would be discarded, and the activity that stays for next time.
+- **Stay signed in.**
+- **After reconnecting:** everything is sent first, with no warning.
+- **Sign out anyway:** it does what the warning said.
+
+Drive these tests with the window rendered through X11 (`WAYLAND_DISPLAY=`). On Wayland, a window that opens behind another isn't repainted, so its accessibility tree stays stale until it's visible.

@@ -175,6 +175,7 @@ fn show_login(error: &str) {
     let w = window();
     w.set_busy(false);
     w.set_idle_prompt(false);
+    w.set_sign_out_warning("".into());
     w.set_offline(false);
     w.set_notice("".into());
     w.set_error(error.into());
@@ -622,7 +623,32 @@ fn toggle_timer(from_tray: bool) {
     );
 }
 
+/// Sign out: send what's waiting first; if some of it can't go, say what
+/// signing out would mean for it and let the person choose.
 fn sign_out() {
+    let Some(t) = tracker() else { return show_login("") };
+    window().set_busy(true);
+    background(
+        move || {
+            let timer_changes = t.flush_pending();
+            let uploads = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |a| a.flush_now());
+            // Signing out pauses the timer, and only this device can: offline,
+            // the pause can't land and the entry runs on.
+            let stranded = t.is_tracking() && !t.reachable();
+            hiday_core::tracker::sign_out_warning(timer_changes, uploads, stranded)
+        },
+        |warning| match warning {
+            None => confirm_sign_out(),
+            Some(text) => {
+                window().set_busy(false);
+                window().set_sign_out_warning(text.into());
+            }
+        },
+    );
+}
+
+fn confirm_sign_out() {
+    window().set_sign_out_warning("".into());
     window().set_busy(true);
     let agent = AGENT.lock().unwrap_or_else(|e| e.into_inner()).take();
     match tracker() {
@@ -773,6 +799,8 @@ fn main() -> Result<(), slint::PlatformError> {
     main_window.on_show_about(show_about);
     main_window.on_toggle_timer(|| toggle_timer(false));
     main_window.on_select_project(|id| window().set_selected_project_id(id));
+    main_window.on_confirm_sign_out(confirm_sign_out);
+    main_window.on_cancel_sign_out(|| window().set_sign_out_warning("".into()));
     main_window.on_idle_keep(|| resolve_hold(true));
     main_window.on_idle_discard(|| resolve_hold(false));
 
