@@ -279,6 +279,10 @@ impl OfflineQueue {
         self.store.enqueue(kind, payload, blob, Utc::now(), max);
     }
 
+    pub fn pending_of(&self, kind: &str) -> usize {
+        self.store.count(kind)
+    }
+
     pub fn pending_count(&self) -> usize {
         let kinds: Vec<_> = self.senders.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|s| s.kind()).collect();
         kinds.into_iter().map(|k| self.store.count(k)).sum()

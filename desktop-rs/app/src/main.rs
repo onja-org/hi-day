@@ -176,6 +176,7 @@ fn show_login(error: &str) {
     w.set_busy(false);
     w.set_idle_prompt(false);
     w.set_sign_out_warning("".into());
+    w.set_screenshots_need_grant(false);
     w.set_offline(false);
     w.set_notice("".into());
     w.set_error(error.into());
@@ -222,6 +223,8 @@ fn handle_api_error(err: ApiError) {
 /// Settings changed. `mobile_only` leaves this agent nothing to track:
 /// the server has already ended the entry, and starting is refused.
 fn apply_capture_settings(settings: &CaptureSettings) {
+    let needs_grant = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|a| a.screenshots_need_grant());
+    window().set_screenshots_need_grant(needs_grant);
     let notice = capture::allowed_apps_notice(settings.allowed_apps);
     let was = with_state(|s| std::mem::replace(&mut s.blocked, notice));
     if was != notice {
@@ -631,17 +634,45 @@ fn sign_out() {
     background(
         move || {
             let timer_changes = t.flush_pending();
-            let uploads = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |a| a.flush_now());
+            let (screenshots, activity) = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or((0, 0), |a| {
+                let left = a.flush_now();
+                let screenshots = a.pending_screenshots();
+                (screenshots, left - screenshots)
+            });
             // Signing out pauses the timer, and only this device can: offline,
             // the pause can't land and the entry runs on.
             let stranded = t.is_tracking() && !t.reachable();
-            hiday_core::tracker::sign_out_warning(timer_changes, uploads, stranded)
+            hiday_core::tracker::sign_out_warning(timer_changes, screenshots, activity, stranded)
         },
         |warning| match warning {
             None => confirm_sign_out(),
             Some(text) => {
                 window().set_busy(false);
                 window().set_sign_out_warning(text.into());
+            }
+        },
+    );
+}
+
+/// The one place GNOME's screenshot dialog is ever shown from: a click.
+fn allow_screenshots() {
+    window().set_busy(true);
+    background(
+        || {
+            #[cfg(target_os = "linux")]
+            return AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|a| a.grant_screenshots());
+            #[cfg(not(target_os = "linux"))]
+            None
+        },
+        |granted| {
+            window().set_busy(false);
+            match granted {
+                Some(true) => {
+                    window().set_screenshots_need_grant(false);
+                    show_notice("Screenshots allowed. They're taken while your timer runs.");
+                }
+                Some(false) => show_error("Screenshots weren't allowed. Try again, and choose to share the screen when your desktop asks."),
+                None => {}
             }
         },
     );
@@ -800,6 +831,7 @@ fn main() -> Result<(), slint::PlatformError> {
     main_window.on_toggle_timer(|| toggle_timer(false));
     main_window.on_select_project(|id| window().set_selected_project_id(id));
     main_window.on_confirm_sign_out(confirm_sign_out);
+    main_window.on_allow_screenshots(allow_screenshots);
     main_window.on_cancel_sign_out(|| window().set_sign_out_warning("".into()));
     main_window.on_idle_keep(|| resolve_hold(true));
     main_window.on_idle_discard(|| resolve_hold(false));

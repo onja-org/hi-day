@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use crate::api::{ApiClient, ApiError};
 use crate::capture::{self, AppEventSender, CaptureSettings, SourceState, APP_EVENT_KIND};
 use crate::queue::{self, OfflineQueue, QueueStore};
+use crate::screenshot::{self, ScreenshotSender, SCREENSHOT_KIND};
 use crate::tracker::Tracker;
 
 const QUEUE_FILE: &str = "offline-queue.db";
@@ -22,11 +23,13 @@ pub struct Agent {
     stopped: Arc<AtomicBool>,
     queue: Arc<OfflineQueue>,
     settings: Arc<Mutex<Option<CaptureSettings>>>,
+    data_dir: std::path::PathBuf,
+    owner: String,
 }
 
 /// The desktop session is Wayland — whatever our own window renders
 /// through. That decides whether Wayland-native windows need AT-SPI.
-fn is_wayland() -> bool {
+pub fn is_wayland() -> bool {
     std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t.eq_ignore_ascii_case("wayland"))
         || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
 }
@@ -61,6 +64,7 @@ impl Agent {
         let queue = Arc::new(OfflineQueue::new(store));
         let owner = tracker.session().email.clone();
         queue.register(Arc::new(AppEventSender { api: api.clone(), token: token.clone(), owner: owner.clone() }));
+        queue.register(Arc::new(ScreenshotSender { api: api.clone(), token: token.clone(), owner: owner.clone() }));
         // What this session last heard, else what an earlier one cached —
         // so capture carries on offline, within the trust window.
         let settings = Arc::new(Mutex::new(tracker.cached_capture_settings()));
@@ -104,6 +108,7 @@ impl Agent {
         // Window sampling.
         {
             let (stopped, settings, tracker, queue) = (stopped.clone(), settings.clone(), tracker.clone(), queue.clone());
+            let owner = owner.clone();
             #[cfg(target_os = "linux")]
             let (x11, atspi) = (x11.clone(), atspi.clone());
             std::thread::spawn(move || {
@@ -131,6 +136,53 @@ impl Agent {
                     }
                     was_sampling = sampling;
                     if !sleep_unless_stopped(&stopped, capture::WINDOW_SAMPLE_INTERVAL) {
+                        return;
+                    }
+                }
+            });
+        }
+
+        // Screenshots: one as soon as tracking starts, then at the org's
+        // frequency. On Wayland only once the portal grant has been given —
+        // a silent capture without it would just fail.
+        {
+            let (stopped, settings, tracker, queue, owner) =
+                (stopped.clone(), settings.clone(), tracker.clone(), queue.clone(), owner.clone());
+            let data_dir = data_dir.to_path_buf();
+            let interval_override = std::env::var("HIDAY_SCREENSHOT_INTERVAL_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis);
+            std::thread::spawn(move || {
+                let mut next_at: Option<Instant> = None;
+                loop {
+                    let current = settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let due = current
+                        .filter(|s| s.screenshots_enabled && tracker.is_tracking() && tracker.capture_trusted())
+                        .map(|s| interval_override.unwrap_or(Duration::from_secs(u64::from(s.screenshot_frequency_seconds.max(10)))));
+                    match due {
+                        None => next_at = None,
+                        Some(interval) if next_at.is_none_or(|t| Instant::now() >= t) => {
+                            next_at = Some(Instant::now() + interval);
+                            let captured_at = crate::now_iso();
+                            #[cfg(target_os = "linux")]
+                            let jpeg = if wayland {
+                                screenshot::wayland_grant_given(&data_dir).then(|| screenshot::capture_portal(false)).flatten()
+                            } else {
+                                screenshot::capture_x11()
+                            };
+                            #[cfg(not(target_os = "linux"))]
+                            let jpeg: Option<Vec<u8>> = None;
+                            if std::env::var_os("HIDAY_DEBUG_SCREENSHOTS").is_some() {
+                                eprintln!("screenshot at {captured_at}: {:?} bytes", jpeg.as_ref().map(Vec::len));
+                            }
+                            if let Some(jpeg) = jpeg {
+                                queue.enqueue(SCREENSHOT_KIND, &screenshot::payload(&captured_at, &owner), Some(&jpeg));
+                                // Few and wanted promptly: send now rather than on the tick.
+                                let queue = queue.clone();
+                                std::thread::spawn(move || queue.flush_kind(SCREENSHOT_KIND));
+                            }
+                        }
+                        Some(_) => {}
+                    }
+                    if !sleep_unless_stopped(&stopped, Duration::from_secs(1)) {
                         return;
                     }
                 }
@@ -186,7 +238,7 @@ impl Agent {
             });
         }
 
-        Self { stopped, queue, settings }
+        Self { stopped, queue, settings, data_dir: data_dir.to_path_buf(), owner }
     }
 
     pub fn settings(&self) -> Option<CaptureSettings> {
@@ -196,6 +248,32 @@ impl Agent {
     /// Items still waiting to upload.
     pub fn pending_uploads(&self) -> usize {
         self.queue.pending_count()
+    }
+
+    /// Screenshots, and everything else, waiting to upload.
+    pub fn pending_screenshots(&self) -> usize {
+        self.queue.pending_of(SCREENSHOT_KIND)
+    }
+
+    /// On Wayland with screenshots on and no grant yet: the person has to
+    /// allow it once, from an explicit click.
+    pub fn screenshots_need_grant(&self) -> bool {
+        is_wayland()
+            && self.settings().is_some_and(|s| s.screenshots_enabled)
+            && !screenshot::wayland_grant_given(&self.data_dir)
+    }
+
+    /// Asks GNOME (via the portal) for screenshot access — only ever from a
+    /// click. The capture it returns is a real one: it's uploaded rather
+    /// than thrown away, as the Electron agent does. `true` when granted.
+    #[cfg(target_os = "linux")]
+    pub fn grant_screenshots(&self) -> bool {
+        let captured_at = crate::now_iso();
+        let Some(jpeg) = screenshot::capture_portal(true) else { return false };
+        screenshot::mark_wayland_grant(&self.data_dir);
+        self.queue.enqueue(SCREENSHOT_KIND, &screenshot::payload(&captured_at, &self.owner), Some(&jpeg));
+        self.queue.flush_kind(SCREENSHOT_KIND);
+        true
     }
 
     /// Best effort, backoff ignored: push out what's queued. Returns what's left.

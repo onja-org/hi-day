@@ -10,6 +10,7 @@ pub mod idle;
 pub mod os;
 pub mod pending;
 pub mod queue;
+pub mod screenshot;
 pub mod session;
 pub mod timer;
 pub mod tracker;

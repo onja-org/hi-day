@@ -17,11 +17,13 @@ gethostname = "1"
 # Bundled: no system libsqlite3 version to match on 20.04.
 rusqlite = { version = "0.37", features = ["bundled"] }
 rand = "0.9"
+# Only the two codecs screenshots need: JPEG out, PNG in (from the portal).
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Same zbus major and runtime as notify-rust/ksni already pull in.
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
-x11rb = { version = "0.13", features = ["screensaver"] }
+x11rb = { version = "0.13", features = ["screensaver", "randr"] }
 keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust"] }
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }

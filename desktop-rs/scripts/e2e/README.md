@@ -81,3 +81,35 @@ Covers:
 - **Sign out anyway:** it does what the warning said.
 
 Drive these tests with the window rendered through X11 (`WAYLAND_DISPLAY=`). On Wayland, a window that opens behind another isn't repainted, so its accessibility tree stays stale until it's visible.
+
+## Screenshots: `screenshots.sh`
+
+Covers:
+
+- **Capturing:** the first shot comes as the timer starts, then one every 8 s (`HIDAY_SCREENSHOT_INTERVAL_MS`). Each is a valid JPEG in storage and recorded in the DB.
+- **Outages:** captures wait on disk with their image bytes, and the files are deleted once uploaded.
+- **The sign-out warning** counts screenshots separately.
+- **Stopping:** no captures after the timer stops.
+- **Signing out online** sends everything first.
+
+The script never touches real storage or your real screen:
+
+```bash
+# Local S3. It must ignore the empty-body checksum the backend's presigned
+# URLs carry (see below), as Wasabi apparently does: Adobe S3Mock does.
+docker run -d --name hiday-s3mock -p 127.0.0.1:9090:9090 adobe/s3mock:latest
+curl -X PUT http://127.0.0.1:9090/hiday-test        # create the bucket
+# A virtual display: the app runs there, so captures hold only its window.
+docker run -d --name hiday-xvfb -v /tmp/.X11-unix:/tmp/.X11-unix hiday-rs-focal-xvfb \
+  Xvfb :99 -screen 0 1280x800x24 -nolisten tcp
+# The backend, with storage overridden (real env vars beat backend/.env):
+WASABI_ENDPOINT=http://127.0.0.1:9090 WASABI_REGION=us-east-1 WASABI_BUCKET=hiday-test \
+  WASABI_ACCESS_KEY_ID=x WASABI_SECRET_ACCESS_KEY=x pnpm --filter backend start
+scripts/e2e/screenshots.sh
+```
+
+**Backend finding:** `@aws-sdk/client-s3` 3.1128 adds `x-amz-checksum-crc32` (computed for an empty body) and `x-amz-sdk-checksum-algorithm` to presigned PUT URLs by default. A strict S3 server (SeaweedFS, and as far as I know AWS itself) rejects every real upload with `BadDigest`. This affects the Electron agent equally. The likely fix is `requestChecksumCalculation: 'WHEN_REQUIRED'` in the `S3Client` config (`screenshot-storage.service.ts`).
+
+`HIDAY_DEBUG_SCREENSHOTS=1` logs each capture. With `HIDAY_DEBUG_HTTP=1`, a failed storage PUT logs its status, its query parameter names (never the values) and the error body.
+
+The Wayland portal path, with its one-time grant, needs a person to click GNOME's dialog, so no script covers it.

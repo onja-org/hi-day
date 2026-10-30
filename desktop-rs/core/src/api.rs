@@ -207,6 +207,44 @@ impl ApiClient {
         self.device_request("GET", "/device/time-entries/current", device_token, None)
     }
 
+    /// Where to PUT one screenshot, and the key to record it under.
+    pub fn screenshot_upload_url(&self, device_token: &str, captured_at: &str) -> ApiResult<(String, String)> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Target {
+            upload_url: String,
+            storage_key: String,
+        }
+        let body = serde_json::json!({ "capturedAt": captured_at });
+        let target: Target = self.device_request("POST", "/device/screenshots/upload-url", device_token, Some(body))?;
+        Ok((target.upload_url, target.storage_key))
+    }
+
+    /// A raw PUT to the presigned storage URL: no bearer token, no backend
+    /// involved once the URL is issued (docs/adr/0012).
+    pub fn put_screenshot(&self, upload_url: &str, jpeg: &[u8]) -> bool {
+        let sent = retry_stale(|| self.agent.put(upload_url).header("Content-Type", "image/jpeg").send(jpeg));
+        let ok = sent.as_ref().is_ok_and(|r| r.status().is_success());
+        if !ok && std::env::var_os("HIDAY_DEBUG_HTTP").is_some() {
+            // Query parameter names only: the values are a signature.
+            let params: Vec<&str> = upload_url.split_once('?').map(|(_, q)| q.split('&').filter_map(|p| p.split('=').next()).collect()).unwrap_or_default();
+            match sent {
+                Ok(mut r) => {
+                    let status = r.status().as_u16();
+                    let body = r.body_mut().read_to_string().unwrap_or_default();
+                    eprintln!("PUT screenshot: HTTP {status}, params {params:?}, body {}", &body[..body.len().min(400)]);
+                }
+                Err(e) => eprintln!("PUT screenshot: {e}, params {params:?}"),
+            }
+        }
+        ok
+    }
+
+    pub fn record_screenshot(&self, device_token: &str, storage_key: &str, captured_at: &str) -> ApiResult<()> {
+        let body = serde_json::json!({ "storageKey": storage_key, "capturedAt": captured_at });
+        self.device_request::<serde_json::Value>("POST", "/device/screenshots", device_token, Some(body)).map(|_| ())
+    }
+
     pub fn capture_settings(&self, device_token: &str) -> ApiResult<crate::capture::CaptureSettings> {
         self.device_request("GET", "/device/capture-settings", device_token, None)
     }

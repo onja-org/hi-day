@@ -214,6 +214,9 @@ export component AppWindow inherits Window {
     callback select-project(string);
     // Non-empty while asking whether to sign out with changes unsent.
     in property <string> sign-out-warning;
+    // Wayland: screenshots are on but GNOME hasn't been asked yet.
+    in property <bool> screenshots-need-grant;
+    callback allow-screenshots();
     callback confirm-sign-out();
     callback cancel-sign-out();
     callback idle-keep();
@@ -361,6 +364,32 @@ export component AppWindow inherits Window {
                     text: root.organisation-name;
                     color: Theme.ink-muted;
                     font-size: 12px;
+                }
+            }
+
+            if root.screenshots-need-grant: Rectangle {
+                background: #eef1ff;
+                border-radius: 14px;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    Text {
+                        text: "Screenshots need your permission";
+                        color: Theme.ink;
+                        font-size: 16px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: "Your organisation takes screenshots while your timer runs. Your desktop asks once whether Hi Day may take them; until you allow it, none are taken.";
+                        color: Theme.ink;
+                        wrap: word-wrap;
+                        font-size: 13px;
+                    }
+                    PrimaryButton {
+                        text: "Allow screenshots";
+                        enabled: !root.busy;
+                        clicked => { root.allow-screenshots(); }
+                    }
                 }
             }
 

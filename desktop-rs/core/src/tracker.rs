@@ -60,7 +60,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 /// device's entry, the backend scopes it to the device); captured activity
 /// stays and uploads at this person's next sign-in here; and a timer that
 /// can't be paused keeps running until stopped from the web app.
-pub fn sign_out_warning(timer_changes: usize, uploads: usize, timer_stranded: bool) -> Option<String> {
+pub fn sign_out_warning(timer_changes: usize, screenshots: usize, activity: usize, timer_stranded: bool) -> Option<String> {
     let mut parts = Vec::new();
     if timer_stranded {
         parts.push(
@@ -76,13 +76,19 @@ pub fn sign_out_warning(timer_changes: usize, uploads: usize, timer_stranded: bo
             if timer_changes == 1 { "it" } else { "them" },
         ));
     }
-    if uploads > 0 {
+    let what = match (screenshots, activity) {
+        (0, 0) => None,
+        (s, 0) => Some(plural(s, "screenshot", "screenshots")),
+        (0, a) => Some(plural(a, "activity record", "activity records")),
+        (s, a) => Some(format!("{} and {}", plural(s, "screenshot", "screenshots"), plural(a, "activity record", "activity records"))),
+    };
+    if let Some(what) = what {
+        let one = screenshots + activity == 1;
         parts.push(format!(
-            "{} {} uploaded yet. {} on this computer and {} the next time you sign in here.",
-            plural(uploads, "activity record", "activity records"),
-            if uploads == 1 { "hasn't" } else { "haven't" },
-            if uploads == 1 { "It stays" } else { "They stay" },
-            if uploads == 1 { "uploads" } else { "upload" },
+            "{what} {} uploaded yet. {} on this computer and {} the next time you sign in here.",
+            if one { "hasn't" } else { "haven't" },
+            if one { "It stays" } else { "They stay" },
+            if one { "uploads" } else { "upload" },
         ));
     }
     (!parts.is_empty()).then(|| {
@@ -97,16 +103,20 @@ mod tests {
 
     #[test]
     fn nothing_unsent_means_no_warning() {
-        assert_eq!(sign_out_warning(0, 0, false), None);
+        assert_eq!(sign_out_warning(0, 0, 0, false), None);
     }
 
     #[test]
     fn each_kind_says_what_happens_to_it() {
-        let text = sign_out_warning(1, 0, false).unwrap();
+        let text = sign_out_warning(1, 0, 0, false).unwrap();
         assert!(text.starts_with("1 timer change made while offline hasn't reached Hi Day. Signing out now discards it,"));
-        let text = sign_out_warning(0, 12, false).unwrap();
+        let text = sign_out_warning(0, 0, 12, false).unwrap();
         assert!(text.starts_with("12 activity records haven't uploaded yet. They stay on this computer and upload"));
-        let text = sign_out_warning(2, 1, true).unwrap();
+        let text = sign_out_warning(0, 3, 2, false).unwrap();
+        assert!(text.starts_with("3 screenshots and 2 activity records haven't uploaded yet."));
+        let text = sign_out_warning(0, 1, 0, false).unwrap();
+        assert!(text.starts_with("1 screenshot hasn't uploaded yet. It stays"));
+        let text = sign_out_warning(2, 0, 1, true).unwrap();
         assert!(text.starts_with("Your timer is running and Hi Day can't be reached"));
         assert!(text.contains("2 timer changes made while offline haven't reached"));
         assert!(text.contains("1 activity record hasn't uploaded yet. It stays on this computer and uploads"));
