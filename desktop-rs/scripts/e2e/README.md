@@ -21,3 +21,29 @@ scripts/e2e/cleanup.sh        # delete the rows the run created (local dev DB on
 - `jwt.py` mints a 15-minute access token from `backend/.env`'s `JWT_SECRET`, without printing the secret. The approval endpoint needs nothing more than the `access_token` cookie with `sub` set to the user id.
 - `bin/xdg-open` captures the approval URL instead of opening a browser.
 - Set `HIDAY_DEBUG_TIMER=1` (the script does this) and the app logs each clock change with a Unix timestamp, so it can be lined up against the entry's `startedAt`.
+
+## Idle, sleep, offline and quit: `offline-idle.sh`
+
+```bash
+export HIDAY_E2E_PROJECT_2="<another project>"
+scripts/e2e/offline-idle.sh            # all scenarios, about 5 min
+ONLY="D E" scripts/e2e/offline-idle.sh # just some
+```
+
+- **A.** Idle past the timeout: the entry is cut where input stopped and the "You were away" prompt appears. Discard restarts from the return.
+- **B.** Short sleep: the entry is cut at sleep and resumes from the same instant on wake.
+- **C.** Long sleep: on wake it asks, and Keep restarts from the sleep, so the gap counts.
+- **D.** Offline: stop, start another project, quit and relaunch offline (projects come from the cache), start and stop again, then reconnect. Every op replays with its original time.
+- **E.** SIGTERM while running: the timer is paused before exit.
+
+For the run it sets the user's org `settings.idleThresholdMinutes` to 1, and removes it again on exit. Offline is simulated with a `socat` proxy on :3002 that is killed and restarted.
+
+Test hooks in the app. Each one is off unless its variable is set:
+
+| Variable | Effect |
+| --- | --- |
+| `HIDAY_FAKE_IDLE_FILE=<path>` | Reads the idle seconds from that file instead of the OS. |
+| `HIDAY_IDLE_POLL_MS=1000` | Polls idle every second instead of every 10 s. |
+| `HIDAY_DEBUG_POWER=1` | SIGUSR1 / SIGUSR2 act as logind sleep / wake. |
+| `HIDAY_DEBUG_TIMER=1` | Logs each change to the clock. |
+| `HIDAY_DEBUG_IDLE=1` | Logs each idle reading. |

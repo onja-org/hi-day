@@ -16,6 +16,9 @@ directories = "6"
 gethostname = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Same zbus major and runtime as notify-rust/ksni already pull in.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+x11rb = { version = "0.13", features = ["screensaver"] }
 keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust"] }
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }

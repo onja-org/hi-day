@@ -45,6 +45,32 @@ component PrimaryButton inherits Rectangle {
     }
 }
 
+component SecondaryButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    height: 40px;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.line;
+    background: touch.has-hover ? #f1efe9 : white;
+    Text {
+        text: root.text;
+        color: root.enabled ? Theme.ink : Theme.ink-muted;
+        font-size: 14px;
+        font-weight: 600;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 component LinkText inherits Text {
     callback clicked();
     accessible-role: button;
@@ -168,12 +194,26 @@ export component AppWindow inherits Window {
     in property <bool> running;
     in property <string> elapsed: "00:00:00";
 
+    // Offline: actions are queued and replayed once the server is back.
+    in property <bool> offline;
+    in property <int> queued;
+    // A passing message (an auto-stop, refused offline actions).
+    in property <string> notice;
+
+    // The "You were away" prompt.
+    in property <bool> idle-prompt;
+    in property <string> idle-away: "00:00:00";
+    in property <string> idle-since;
+    in property <string> idle-project;
+
     callback sign-in();
     callback cancel-pairing();
     callback sign-out();
     callback show-about();
     callback toggle-timer();
     callback select-project(string);
+    callback idle-keep();
+    callback idle-discard();
 
     VerticalLayout {
         padding: 20px;
@@ -190,6 +230,13 @@ export component AppWindow inherits Window {
             }
             HorizontalLayout {
                 spacing: 14px;
+                if root.view == "main" && root.offline: Text {
+                    text: root.queued > 0 ? "Offline · " + root.queued + " waiting" : "Offline";
+                    color: Theme.punch;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
                 LinkText {
                     text: "About";
                     vertical-alignment: center;
@@ -211,6 +258,20 @@ export component AppWindow inherits Window {
                 Text {
                     text: root.error;
                     color: Theme.error;
+                    wrap: word-wrap;
+                    font-size: 13px;
+                }
+            }
+        }
+
+        if root.notice != "": Rectangle {
+            background: #eef1ff;
+            border-radius: 8px;
+            HorizontalLayout {
+                padding: 10px;
+                Text {
+                    text: root.notice;
+                    color: Theme.ink;
                     wrap: word-wrap;
                     font-size: 13px;
                 }
@@ -296,6 +357,44 @@ export component AppWindow inherits Window {
                     text: root.organisation-name;
                     color: Theme.ink-muted;
                     font-size: 12px;
+                }
+            }
+
+            if root.idle-prompt: Rectangle {
+                background: #fff8e1;
+                border-radius: 14px;
+                border-width: 1px;
+                border-color: Theme.sun;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    Text {
+                        text: "You were away";
+                        color: Theme.ink;
+                        font-size: 16px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: "Idle for " + root.idle-away + " since " + root.idle-since
+                            + (root.idle-project != "" ? " on " + root.idle-project : "")
+                            + ". Tracking is paused — choose what to do with the idle time.";
+                        color: Theme.ink;
+                        wrap: word-wrap;
+                        font-size: 13px;
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        PrimaryButton {
+                            text: "Keep idle time";
+                            enabled: !root.busy;
+                            clicked => { root.idle-keep(); }
+                        }
+                        SecondaryButton {
+                            text: "Discard";
+                            enabled: !root.busy;
+                            clicked => { root.idle-discard(); }
+                        }
+                    }
                 }
             }
 

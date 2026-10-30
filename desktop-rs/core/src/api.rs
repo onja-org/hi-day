@@ -51,7 +51,7 @@ pub struct ProjectsSetting {
     pub projects_enabled: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub id: String,
     pub name: String,
@@ -59,7 +59,7 @@ pub struct Project {
     pub client: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TimeEntry {
     pub id: String,
@@ -73,6 +73,24 @@ pub struct TimeEntry {
     /// Seconds paused so far, across every closed pause span.
     #[serde(default)]
     pub paused_seconds: i64,
+}
+
+/// How the organisation treats time with no input (`GET /device/idle-policy`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdleHandling {
+    Off,
+    /// Stop at the timeout and ask Keep/Discard when the person is back.
+    Flag,
+    /// Stop at the timeout and drop the idle time without asking.
+    AutoSubtract,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdlePolicy {
+    pub handling: IdleHandling,
+    pub threshold_minutes: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -110,11 +128,15 @@ pub struct ApiClient {
 
 impl ApiClient {
     pub fn new(base_url: impl Into<String>) -> Self {
+        Self::with_timeout(base_url, REQUEST_TIMEOUT)
+    }
+
+    pub fn with_timeout(base_url: impl Into<String>, timeout: Duration) -> Self {
         let agent = ureq::Agent::config_builder()
             // Error bodies carry the user-facing message, so read them
             // rather than turning every 4xx/5xx into an opaque error.
             .http_status_as_error(false)
-            .timeout_global(Some(REQUEST_TIMEOUT))
+            .timeout_global(Some(timeout))
             .build()
             .into();
         Self { base_url: base_url.into().trim_end_matches('/').to_owned(), agent }
@@ -168,16 +190,33 @@ impl ApiClient {
         self.device_request("GET", "/device/time-entries/current", device_token, None)
     }
 
-    pub fn start_timer(&self, device_token: &str, project_id: Option<&str>) -> ApiResult<TimeEntry> {
+    pub fn idle_policy(&self, device_token: &str) -> ApiResult<IdlePolicy> {
+        self.device_request("GET", "/device/idle-policy", device_token, None)
+    }
+
+    /// `started_at` backdates the start (Keep after idle, a replayed offline
+    /// start); `op_id` lets the server recognise a replay it already wrote.
+    pub fn start_timer(
+        &self,
+        device_token: &str,
+        project_id: Option<&str>,
+        task_id: Option<&str>,
+        started_at: Option<&str>,
+        op_id: Option<&str>,
+    ) -> ApiResult<TimeEntry> {
         let path = match project_id {
             Some(id) => format!("/device/projects/{}/time-entries/start", encode_path_segment(id)),
             None => "/device/time-entries/start".to_owned(),
         };
-        self.device_request("POST", &path, device_token, Some(serde_json::json!({})))
+        let body = optional_fields(&[("taskId", task_id), ("startedAt", started_at), ("opId", op_id)]);
+        self.device_request("POST", &path, device_token, Some(body))
     }
 
-    pub fn stop_timer(&self, device_token: &str) -> ApiResult<TimeEntry> {
-        self.device_request("POST", "/device/time-entries/stop", device_token, Some(serde_json::json!({})))
+    /// `ended_at`, when given, backdates the stop — the backend reads its
+    /// presence as an idle discard, so pass it only when that is meant.
+    pub fn stop_timer(&self, device_token: &str, ended_at: Option<&str>, op_id: Option<&str>) -> ApiResult<TimeEntry> {
+        let body = optional_fields(&[("endedAt", ended_at), ("opId", op_id)]);
+        self.device_request("POST", "/device/time-entries/stop", device_token, Some(body))
     }
 
     pub fn pause_timer(&self, device_token: &str) -> ApiResult<TimeEntry> {
@@ -208,6 +247,17 @@ impl ApiClient {
         let text = response.body_mut().read_to_string().unwrap_or_default();
         parse_device_response(status, &text)
     }
+}
+
+/// A JSON object of only the fields that are set, like the Electron
+/// client's `...(x ? { x } : {})` spreads.
+fn optional_fields(fields: &[(&str, Option<&str>)]) -> serde_json::Value {
+    serde_json::Value::Object(
+        fields
+            .iter()
+            .filter_map(|(k, v)| v.map(|v| ((*k).to_owned(), serde_json::Value::String(v.to_owned()))))
+            .collect(),
+    )
 }
 
 fn parse_start_pairing(ok: bool, body: &str) -> Result<PairingStarted, String> {
@@ -353,6 +403,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r.entry.unwrap().paused_seconds, 60);
+    }
+
+    #[test]
+    fn only_set_fields_are_sent() {
+        assert_eq!(
+            optional_fields(&[("taskId", None), ("startedAt", Some("2026-10-30T08:00:00.000Z"))]),
+            serde_json::json!({ "startedAt": "2026-10-30T08:00:00.000Z" })
+        );
+    }
+
+    #[test]
+    fn idle_policy_parses() {
+        let p: IdlePolicy = parse_device_response(200, r#"{"handling":"auto_subtract","thresholdMinutes":5}"#).unwrap();
+        assert_eq!(p, IdlePolicy { handling: IdleHandling::AutoSubtract, threshold_minutes: 5 });
     }
 
     #[test]

@@ -3,17 +3,20 @@
 //! Threading: every API call is blocking and runs on a worker thread
 //! (`background`); its result comes back to the UI thread through
 //! `slint::invoke_from_event_loop`. UI state lives in a thread-local, so
-//! only the UI thread ever touches it.
+//! only the UI thread ever touches it. The signed-in [`Tracker`] is shared
+//! (`TRACKER`), because the power watcher calls it from its own thread.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-use hiday_core::api::{ApiClient, ApiError, PairingPoll, Project};
+use hiday_core::api::{ApiClient, ApiError, CurrentTimer, IdlePolicy, PairingPoll, Project, TimeEntry};
+use hiday_core::idle::{self, IdleAction, IdleDetector, IdleHold};
 use hiday_core::session::{Session, SessionStore};
 use hiday_core::timer::{format_hms, RunningTimer};
+use hiday_core::tracker::{HoldOutcome, Status, Tracker};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 slint::include_modules!();
@@ -25,8 +28,18 @@ const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Same cadence and patience as the Electron renderer's pairing poll.
 const PAIRING_POLL_INTERVAL: Duration = Duration::from_secs(3);
 const PAIRING_POLL_MAX_ATTEMPTS: u32 = 210;
-/// Picks up a timer started or stopped elsewhere (web app, another device).
+/// Picks up a timer started or stopped elsewhere, and replays offline actions.
 const STATUS_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+/// As the Electron renderer's `IDLE_POLL_INTERVAL_MS`; overridable for tests.
+fn idle_poll_interval() -> Duration {
+    std::env::var("HIDAY_IDLE_POLL_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::from_secs(10))
+}
+/// How long a notice stays up.
+const NOTICE_DWELL: Duration = Duration::from_secs(12);
 
 /// Commands the tray thread sends into the Slint event loop.
 #[derive(Debug, Clone, Copy)]
@@ -39,6 +52,7 @@ pub enum TrayCommand {
 
 struct Core {
     api: ApiClient,
+    api_base_url: String,
     store: SessionStore,
     data_dir: PathBuf,
 }
@@ -49,6 +63,17 @@ fn core() -> &'static Core {
     CORE.get().expect("core is set before the UI starts")
 }
 
+/// The signed-in session's tracker; `None` while signed out.
+static TRACKER: Mutex<Option<Arc<Tracker>>> = Mutex::new(None);
+
+fn tracker() -> Option<Arc<Tracker>> {
+    TRACKER.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn set_tracker(tracker: Option<Arc<Tracker>>) {
+    *TRACKER.lock().unwrap_or_else(|e| e.into_inner()) = tracker;
+}
+
 #[derive(Default)]
 struct State {
     window: Option<slint::Weak<AppWindow>>,
@@ -56,6 +81,11 @@ struct State {
     session: Option<Session>,
     projects: Vec<Project>,
     running: Option<RunningTimer>,
+    idle_policy: Option<IdlePolicy>,
+    idle: IdleDetector,
+    idle_check_in_flight: bool,
+    hold: Option<IdleHold>,
+    notice_until: Option<Instant>,
     pairing_cancelled: Option<Arc<AtomicBool>>,
 }
 
@@ -82,24 +112,49 @@ fn background<T: Send + 'static>(
     });
 }
 
-fn token() -> Option<String> {
-    with_state(|s| s.session.as_ref().map(|s| s.device_token.clone()))
+/// Runs `work` with the signed-in tracker on a worker thread; nothing when signed out.
+fn with_tracker<T: Send + 'static>(
+    work: impl FnOnce(&Tracker) -> T + Send + 'static,
+    done: impl FnOnce(T) + Send + 'static,
+) {
+    let Some(tracker) = tracker() else { return };
+    background(move || work(&tracker), done);
 }
 
 fn show_error(message: impl Into<SharedString>) {
     window().set_error(message.into());
 }
 
+fn show_notice(message: impl Into<SharedString>) {
+    window().set_notice(message.into());
+    with_state(|s| s.notice_until = Some(Instant::now() + NOTICE_DWELL));
+}
+
+fn project_name(project_id: Option<&str>) -> String {
+    with_state(|s| {
+        project_id
+            .and_then(|id| s.projects.iter().find(|p| p.id == id))
+            .map(|p| p.name.clone())
+            .unwrap_or_default()
+    })
+}
+
 // --- Views -----------------------------------------------------------------
 
 fn show_login(error: &str) {
+    set_tracker(None);
     with_state(|s| {
         s.session = None;
         s.projects.clear();
         s.running = None;
+        s.hold = None;
+        s.idle.reset();
     });
     let w = window();
     w.set_busy(false);
+    w.set_idle_prompt(false);
+    w.set_offline(false);
+    w.set_notice("".into());
     w.set_error(error.into());
     w.set_view("login".into());
 }
@@ -110,15 +165,21 @@ fn show_main(session: Session) {
     w.set_organisation_name(session.organisation_name.clone().into());
     w.set_error("".into());
     w.set_view("main".into());
+    set_tracker(Some(Arc::new(Tracker::new(&core().api_base_url, &core().data_dir, session.clone()))));
     with_state(|s| s.session = Some(session));
     refresh_status();
+    // A hold left from before a quit, crash or sleep is settled once we know where things stand.
+    settle_hold();
 }
 
 /// The device session was revoked or expired: sign out locally right away.
 fn handle_api_error(err: ApiError) {
     match err {
         ApiError::Unauthorized(_) => {
-            background(|| core().store.clear(), |_| show_login("You've been signed out on this device. Sign in again to keep tracking."));
+            background(
+                || core().store.clear(),
+                |_| show_login("You've been signed out on this device. Sign in again to keep tracking."),
+            );
         }
         other => show_error(other.message().to_owned()),
     }
@@ -127,36 +188,38 @@ fn handle_api_error(err: ApiError) {
 // --- Status: projects + running timer --------------------------------------
 
 fn refresh_status() {
-    let Some(token) = token() else { return };
-    background(
-        move || {
-            let api = &core().api;
-            let setting = api.projects_setting(&token)?;
-            let projects = if setting.projects_enabled { api.list_projects(&token)? } else { Vec::new() };
-            let current = api.current_timer(&token)?;
-            Ok((setting.projects_enabled, projects, current))
-        },
-        |result| match result {
-            Ok((projects_enabled, projects, current)) => {
-                let running = RunningTimer::from_current(&current);
-                let w = window();
-                w.set_projects_enabled(projects_enabled);
-                w.set_projects(ModelRc::new(VecModel::from(
-                    projects.iter().map(project_item).collect::<Vec<_>>(),
-                )));
-                if let Some(project_id) = running.as_ref().and_then(|r| r.entry.project_id.clone()) {
-                    w.set_selected_project_id(project_id.into());
-                }
-                w.set_error("".into());
-                with_state(|s| {
-                    s.projects = projects;
-                    s.running = running;
-                });
-                render_timer();
-            }
-            Err(err) => handle_api_error(err),
-        },
-    );
+    with_tracker(|t| (t.status(), t.now_ms()), |(result, now_ms)| match result {
+        Ok(status) => apply_status(status, now_ms),
+        Err(err) => handle_api_error(err),
+    });
+}
+
+fn apply_status(status: Status, now_ms: i64) {
+    let w = window();
+    w.set_projects_enabled(status.projects_enabled);
+    w.set_projects(ModelRc::new(VecModel::from(status.projects.iter().map(project_item).collect::<Vec<_>>())));
+    w.set_offline(status.offline);
+    w.set_queued(status.queued as i32);
+    if let Some(project_id) = status.running.as_ref().and_then(|e| e.project_id.clone()) {
+        w.set_selected_project_id(project_id.into());
+    }
+    w.set_error("".into());
+    if !status.refused.is_empty() {
+        let first = &status.refused[0].message;
+        show_notice(match status.refused.len() {
+            1 => format!("A timer change made offline didn't go through: {first}"),
+            n => format!("{n} timer changes made offline didn't go through: {first}"),
+        });
+    }
+    // Offline the server's clock is unknown: ours, offset as last seen, is the best guess.
+    let now = status.server_now.unwrap_or_else(|| idle::iso_from_ms(now_ms));
+    let running = RunningTimer::from_current(&CurrentTimer { entry: status.running, now });
+    with_state(|s| {
+        s.projects = status.projects;
+        s.running = running;
+        s.idle_policy = status.idle_policy;
+    });
+    render_timer();
 }
 
 fn project_item(p: &Project) -> ProjectItem {
@@ -183,12 +246,26 @@ fn project_colour(name: &str) -> slint::Color {
     slint::Color::from_argb_encoded(0xff00_0000 | rgb)
 }
 
+/// The running entry as of now, counted from its own start.
+fn running_from(entry: TimeEntry, now_ms: i64) -> Option<RunningTimer> {
+    RunningTimer::from_current(&CurrentTimer { entry: Some(entry), now: idle::iso_from_ms(now_ms) })
+}
+
 fn render_timer() {
     let w = window();
-    let (running, elapsed, project_id) = with_state(|s| match &s.running {
-        Some(r) => (true, r.elapsed(), r.entry.project_id.clone().unwrap_or_default()),
-        None => (false, Duration::ZERO, String::new()),
+    let (running, elapsed, project_id, hold, notice_expired) = with_state(|s| {
+        let notice_expired = s.notice_until.is_some_and(|t| Instant::now() >= t);
+        if notice_expired {
+            s.notice_until = None;
+        }
+        match &s.running {
+            Some(r) => (true, r.elapsed(), r.entry.project_id.clone().unwrap_or_default(), s.hold.clone(), notice_expired),
+            None => (false, Duration::ZERO, String::new(), s.hold.clone(), notice_expired),
+        }
     });
+    if notice_expired {
+        w.set_notice("".into());
+    }
     w.set_running(running);
     w.set_tracking_project_id(project_id.into());
     let text = format_hms(elapsed);
@@ -200,6 +277,17 @@ fn render_timer() {
         }
         w.set_elapsed(text.into());
     }
+    if let Some(hold) = hold {
+        let now_ms = tracker().map(|t| t.now_ms()).unwrap_or_else(|| chrono_now_ms());
+        let away = format_hms(Duration::from_secs(idle::away_seconds(&hold, now_ms)));
+        if w.get_idle_away() != away.as_str() {
+            w.set_idle_away(away.into());
+        }
+    }
+}
+
+fn chrono_now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
 /// Wall-clock seconds, for lining the debug log up against the server.
@@ -208,7 +296,153 @@ fn unix_now() -> String {
     format!("{}.{:03}", now.as_secs(), now.subsec_millis())
 }
 
-// --- Actions ---------------------------------------------------------------
+// --- Idle --------------------------------------------------------------------
+
+/// Local wall time (HH:MM) for an instant, as "since 10:05".
+fn clock_time(iso: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(iso)
+        .map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string())
+        .unwrap_or_default()
+}
+
+fn show_hold(hold: IdleHold) {
+    let w = window();
+    w.set_idle_since(clock_time(&hold.idle_started_at).into());
+    w.set_idle_project(project_name(hold.project_id.as_deref()).into());
+    w.set_idle_prompt(true);
+    with_state(|s| {
+        s.hold = Some(hold);
+        s.running = None;
+    });
+    render_timer();
+}
+
+fn hide_hold() {
+    window().set_idle_prompt(false);
+    with_state(|s| {
+        s.hold = None;
+        s.idle.reset();
+    });
+}
+
+/// One idle check, every `idle_poll_interval()`: the reading is taken on a
+/// worker (a D-Bus round trip), the decision made back on the UI thread.
+fn check_idle() {
+    if tracker().is_none() || with_state(|s| std::mem::replace(&mut s.idle_check_in_flight, true)) {
+        return;
+    }
+    background(
+        || {
+            let seconds = read_idle_seconds();
+            if let (Some(t), Some(s)) = (tracker(), seconds) {
+                t.record_idle(s);
+            }
+            seconds
+        },
+        |seconds| {
+            with_state(|s| s.idle_check_in_flight = false);
+            let Some(seconds) = seconds else { return };
+            if std::env::var_os("HIDAY_DEBUG_IDLE").is_some() {
+                eprintln!("{} idle {seconds}s", unix_now());
+            }
+            if with_state(|s| s.hold.is_some()) {
+                if let Some(idle_now) = with_state(|s| s.idle.watch_held(seconds)) {
+                    with_tracker(move |t| t.mark_returned(idle_now), |hold| {
+                        if let Some(hold) = hold {
+                            with_state(|s| s.hold = Some(hold));
+                        }
+                    });
+                }
+                return;
+            }
+            let action = with_state(|s| {
+                let tracking = s.running.as_ref().is_some_and(|r| !r.is_paused());
+                let policy = s.idle_policy;
+                s.idle.check(seconds, policy.as_ref(), tracking)
+            });
+            match action {
+                IdleAction::Nothing => {}
+                IdleAction::AutoStop { idle_seconds } => {
+                    with_tracker(move |t| t.auto_stop(idle_seconds), move |result| match result {
+                        Ok(_) => {
+                            with_state(|s| s.running = None);
+                            render_timer();
+                            show_notice(format!("Timer stopped automatically after {} min idle.", idle_seconds / 60));
+                        }
+                        Err(err) => handle_api_error(err),
+                    });
+                }
+                IdleAction::Hold { idle_seconds } => {
+                    with_tracker(move |t| t.hold_at_timeout(idle_seconds), |result| match result {
+                        Ok(hold) => show_hold(hold),
+                        Err(err) => handle_api_error(err),
+                    });
+                }
+            }
+        },
+    );
+}
+
+/// Seconds since the last input. `HIDAY_FAKE_IDLE_FILE` (a test hook,
+/// off unless set) reads them from a file instead of the OS.
+fn read_idle_seconds() -> Option<u64> {
+    if let Some(path) = std::env::var_os("HIDAY_FAKE_IDLE_FILE") {
+        return std::fs::read_to_string(path).ok()?.trim().parse().ok();
+    }
+    hiday_core::os::system_idle().map(|d| d.as_secs())
+}
+
+fn settle_hold() {
+    with_tracker(|t| (t.settle_hold(), t.now_ms()), |(outcome, now_ms)| match outcome {
+        None => {}
+        Some(HoldOutcome::Resumed(settled)) => {
+            hide_hold();
+            with_state(|s| s.running = running_from(settled.entry, now_ms));
+            render_timer();
+            refresh_status();
+        }
+        Some(HoldOutcome::Ask(hold)) => show_hold(hold),
+        Some(HoldOutcome::StayedStopped { away_seconds }) => {
+            hide_hold();
+            show_notice(format!(
+                "Timer stopped after {} min away; the idle time was not counted.",
+                away_seconds / 60
+            ));
+        }
+        Some(HoldOutcome::TrackingElsewhere { uncounted_seconds }) => {
+            hide_hold();
+            if let Some(secs) = uncounted_seconds {
+                show_notice(format!(
+                    "Tracking resumed elsewhere — the {} min idle before it was not counted.",
+                    secs / 60
+                ));
+            }
+            refresh_status();
+        }
+    });
+}
+
+fn resolve_hold(keep: bool) {
+    window().set_busy(true);
+    with_tracker(move |t| (t.resolve_hold(keep), t.now_ms()), |(result, now_ms)| {
+        window().set_busy(false);
+        match result {
+            Ok(settled) => {
+                hide_hold();
+                let queued = settled.queued;
+                with_state(|s| s.running = running_from(settled.entry, now_ms));
+                render_timer();
+                if !queued {
+                    refresh_status();
+                }
+            }
+            // The hold stays, so the idle time can still be kept or discarded.
+            Err(err) => handle_api_error(err),
+        }
+    });
+}
+
+// --- Sign in -----------------------------------------------------------------
 
 fn sign_in() {
     let w = window();
@@ -284,12 +518,14 @@ fn cancel_pairing() {
     show_login("");
 }
 
+// --- Timer -------------------------------------------------------------------
+
 fn toggle_timer(from_tray: bool) {
-    let Some(token) = token() else {
+    if tracker().is_none() {
         // Nothing to start before signing in: bring the window up instead.
         let _ = window().show();
         return;
-    };
+    }
     let is_running = with_state(|s| s.running.is_some());
     let w = window();
     let project_id = w.get_projects_enabled().then(|| w.get_selected_project_id().to_string());
@@ -298,32 +534,35 @@ fn toggle_timer(from_tray: bool) {
         show_error("Pick a project first.");
         return;
     }
+    // Starting by hand answers a waiting idle question: the stretch goes uncounted.
+    let had_hold = with_state(|s| s.hold.is_some());
     w.set_busy(true);
-    background(
-        move || {
-            let api = &core().api;
-            if is_running {
-                api.stop_timer(&token).map(|_| None)
-            } else {
-                api.start_timer(&token, project_id.as_deref()).map(Some)
-            }
+    with_tracker(
+        move |t| {
+            let result = if is_running { t.stop() } else { t.start(project_id.as_deref(), None) };
+            (result, t.now_ms(), t.queued())
         },
-        move |result| {
-            window().set_busy(false);
+        move |(result, now_ms, queued)| {
+            let w = window();
+            w.set_busy(false);
             match result {
-                Ok(entry) => {
-                    let started = entry.is_some();
-                    with_state(|s| s.running = entry.map(RunningTimer::just_started));
-                    window().set_error("".into());
-                    render_timer();
-                    // The start response has no server clock: re-sync so the
-                    // display counts from the server's view, not ours.
-                    if started {
-                        refresh_status();
+                Ok(settled) => {
+                    let started = settled.entry.ended_at.is_none();
+                    let was_queued = settled.queued;
+                    with_state(|s| s.running = if started { running_from(settled.entry, now_ms) } else { None });
+                    if had_hold && started {
+                        hide_hold();
+                        with_tracker(|t| t.settle_hold(), |_| {});
                     }
-                    // The window may be hidden: say what the tray did.
+                    w.set_error("".into());
+                    w.set_offline(was_queued || (w.get_offline() && queued > 0));
+                    w.set_queued(queued as i32);
+                    render_timer();
                     if from_tray {
                         notify(if started { "Timer started" } else { "Timer stopped" });
+                    }
+                    if started && !was_queued {
+                        refresh_status();
                     }
                 }
                 Err(err) => handle_api_error(err),
@@ -333,23 +572,37 @@ fn toggle_timer(from_tray: bool) {
 }
 
 fn sign_out() {
-    let session = with_state(|s| s.session.clone());
-    let was_running = with_state(|s| s.running.is_some());
     window().set_busy(true);
-    background(
-        move || {
-            if let Some(session) = session {
-                // Pause BEFORE revoking: afterwards the token is dead and the
-                // entry would run unattended until the next sign-in.
-                if was_running {
-                    let _ = core().api.pause_timer(&session.device_token);
+    match tracker() {
+        Some(t) => background(
+            move || {
+                t.sign_out();
+                core().store.clear();
+            },
+            |_| show_login(""),
+        ),
+        None => show_login(""),
+    }
+}
+
+/// Quit pauses the timer first, written to disk before the network, like
+/// the Electron agent: a timer must not run on after the app is gone.
+fn quit() {
+    match tracker() {
+        Some(t) => background(
+            move || {
+                if let Err(e) = t.pause_durably() {
+                    eprintln!("pause on quit failed: {}", e.message());
                 }
-                core().api.logout(&session.device_token);
-            }
-            core().store.clear();
-        },
-        |_| show_login(""),
-    );
+            },
+            |_| {
+                let _ = slint::quit_event_loop();
+            },
+        ),
+        None => {
+            let _ = slint::quit_event_loop();
+        }
+    }
 }
 
 fn show_about() {
@@ -374,10 +627,69 @@ fn notify(body: &str) {
     });
 }
 
+/// Sleep and shutdown, from logind. Runs on the watcher's thread while the
+/// delay lock holds the machine back, so the stop is on disk before it goes.
+#[cfg(target_os = "linux")]
+fn on_power_event(event: hiday_core::os::PowerEvent) {
+    use hiday_core::os::PowerEvent;
+    let Some(t) = tracker() else { return };
+    match event {
+        PowerEvent::Sleeping => {
+            t.hold_for_sleep();
+            let _ = slint::invoke_from_event_loop(|| {
+                with_state(|s| s.running = None);
+                render_timer();
+            });
+        }
+        PowerEvent::ShuttingDown => {
+            if let Err(e) = t.pause_durably() {
+                eprintln!("pause on shutdown failed: {}", e.message());
+            }
+        }
+        PowerEvent::Woke => {
+            t.mark_woke();
+            let _ = slint::invoke_from_event_loop(|| {
+                refresh_status();
+                settle_hold();
+            });
+        }
+    }
+}
+
+/// SIGTERM/SIGINT — what logging out and most shutdowns send rather than a
+/// quit — take the same pause-then-exit path as Quit, or the process dies
+/// with the timer running. With `HIDAY_DEBUG_POWER` set (a test hook),
+/// SIGUSR1/SIGUSR2 stand in for logind's sleep/wake.
+#[cfg(unix)]
+fn watch_signals() {
+    use signal_hook::consts::{SIGINT, SIGTERM, SIGUSR1, SIGUSR2};
+    let debug_power = std::env::var_os("HIDAY_DEBUG_POWER").is_some();
+    let mut wanted = vec![SIGTERM, SIGINT];
+    if debug_power {
+        wanted.extend([SIGUSR1, SIGUSR2]);
+    }
+    let Ok(mut signals) = signal_hook::iterator::Signals::new(&wanted) else { return };
+    std::thread::spawn(move || {
+        for signal in signals.forever() {
+            match signal {
+                #[cfg(target_os = "linux")]
+                SIGUSR1 => on_power_event(hiday_core::os::PowerEvent::Sleeping),
+                #[cfg(target_os = "linux")]
+                SIGUSR2 => on_power_event(hiday_core::os::PowerEvent::Woke),
+                _ => {
+                    let _ = slint::invoke_from_event_loop(quit);
+                }
+            }
+        }
+    });
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let data_dir = hiday_core::data_dir();
+    let api_base_url = hiday_core::api_base_url();
     let _ = CORE.set(Core {
-        api: ApiClient::new(hiday_core::api_base_url()),
+        api: ApiClient::new(&api_base_url),
+        api_base_url,
         store: SessionStore::new(&data_dir),
         data_dir,
     });
@@ -391,11 +703,22 @@ fn main() -> Result<(), slint::PlatformError> {
     main_window.on_show_about(show_about);
     main_window.on_toggle_timer(|| toggle_timer(false));
     main_window.on_select_project(|id| window().set_selected_project_id(id));
+    main_window.on_idle_keep(|| resolve_hold(true));
+    main_window.on_idle_discard(|| resolve_hold(false));
 
     let ticker = slint::Timer::default();
     ticker.start(slint::TimerMode::Repeated, Duration::from_millis(250), render_timer);
     let status_refresh = slint::Timer::default();
     status_refresh.start(slint::TimerMode::Repeated, STATUS_REFRESH_INTERVAL, refresh_status);
+    let idle_poll = slint::Timer::default();
+    idle_poll.start(slint::TimerMode::Repeated, idle_poll_interval(), check_idle);
+
+    #[cfg(unix)]
+    watch_signals();
+    #[cfg(target_os = "linux")]
+    if !hiday_core::os::watch_power(on_power_event) {
+        eprintln!("no logind: the timer won't be stopped automatically on sleep or shutdown");
+    }
 
     #[cfg(target_os = "linux")]
     let tray = tray::spawn(|command| {
@@ -405,9 +728,7 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             TrayCommand::ToggleTimer => toggle_timer(true),
             TrayCommand::About => show_about(),
-            TrayCommand::Quit => {
-                let _ = slint::quit_event_loop();
-            }
+            TrayCommand::Quit => quit(),
         });
     });
     #[cfg(target_os = "linux")]
@@ -420,7 +741,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // AppIndicator extension) a hidden window would be unreachable, so quit.
     main_window.window().on_close_requested(move || {
         if !has_tray {
-            let _ = slint::quit_event_loop();
+            quit();
         }
         slint::CloseRequestResponse::HideWindow
     });
