@@ -1,0 +1,19 @@
+[package]
+name = "hiday"
+description = "Hi Day desktop agent (Rust spike)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+hiday-core = { path = "../core" }
+slint = "1"
+notify-rust = "4"
+open = "5"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# async-io (not tokio) matches the zbus runtime notify-rust already pulls in.
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
+
+[build-dependencies]
+slint-build = "1"

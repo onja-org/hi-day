@@ -1,0 +1,26 @@
+[package]
+name = "hiday-core"
+description = "Hi Day desktop agent logic: API client, session, device identity. No UI."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Blocking HTTP with rustls: no tokio runtime, no OpenSSL version to match on 20.04.
+ureq = { version = "3", features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+directories = "6"
+gethostname = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust"] }
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[dev-dependencies]
+tempfile = "3"

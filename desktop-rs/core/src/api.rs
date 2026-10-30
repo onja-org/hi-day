@@ -1,0 +1,362 @@
+//! Blocking client for the backend's device API — the Rust counterpart of
+//! `desktop/src/main/api-client.ts`. Call it off the UI thread.
+
+use std::time::Duration;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+/// Same budget as the Electron agent's `REQUEST_TIMEOUT_MS`.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+const OFFLINE_LOGIN_MESSAGE: &str =
+    "Hi Day can't be reached. Logging in needs an internet connection.";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartPairingRequest {
+    pub device_fingerprint: String,
+    pub platform: &'static str,
+    pub os_version: String,
+    pub hostname: String,
+    pub app_version: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PairingStarted {
+    pub code: String,
+    pub approval_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PairingPoll {
+    Pending,
+    Approved(PairedDevice),
+    Expired,
+    Error(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PairedDevice {
+    pub device_id: String,
+    pub device_token: String,
+    pub email: String,
+    pub name: String,
+    pub organisation_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectsSetting {
+    pub projects_enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub colour: String,
+    pub client: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeEntry {
+    pub id: String,
+    /// `None` when the organisation doesn't track time against Projects.
+    pub project_id: Option<String>,
+    pub task_id: Option<String>,
+    pub started_at: String,
+    pub ended_at: Option<String>,
+    /// Set while the entry has an open pause span.
+    pub paused_at: Option<String>,
+    /// Seconds paused so far, across every closed pause span.
+    #[serde(default)]
+    pub paused_seconds: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CurrentTimer {
+    pub entry: Option<TimeEntry>,
+    pub now: String,
+}
+
+/// Why a device request failed. Mirrors the `TrackingResult` failure cases.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ApiError {
+    /// The request never reached the server: always worth retrying.
+    Unreachable(String),
+    /// The device session is missing, expired or revoked: sign out locally.
+    Unauthorized(String),
+    /// The server answered with an error.
+    Http { status: u16, message: String },
+}
+
+impl ApiError {
+    pub fn message(&self) -> &str {
+        match self {
+            ApiError::Unreachable(m) | ApiError::Unauthorized(m) => m,
+            ApiError::Http { message, .. } => message,
+        }
+    }
+}
+
+pub type ApiResult<T> = Result<T, ApiError>;
+
+pub struct ApiClient {
+    base_url: String,
+    agent: ureq::Agent,
+}
+
+impl ApiClient {
+    pub fn new(base_url: impl Into<String>) -> Self {
+        let agent = ureq::Agent::config_builder()
+            // Error bodies carry the user-facing message, so read them
+            // rather than turning every 4xx/5xx into an opaque error.
+            .http_status_as_error(false)
+            .timeout_global(Some(REQUEST_TIMEOUT))
+            .build()
+            .into();
+        Self { base_url: base_url.into().trim_end_matches('/').to_owned(), agent }
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    /// Starts the "log in via the web app" pairing flow: the desktop never
+    /// handles a password. Open `approval_url` in the browser, then poll.
+    pub fn start_pairing(&self, request: &StartPairingRequest) -> Result<PairingStarted, String> {
+        let url = format!("{}/device-pairing", self.base_url);
+        let Ok(mut response) = self.agent.post(&url).send_json(request) else {
+            return Err(OFFLINE_LOGIN_MESSAGE.to_owned());
+        };
+        let ok = response.status().is_success();
+        let body = response.body_mut().read_to_string().unwrap_or_default();
+        parse_start_pairing(ok, &body)
+    }
+
+    pub fn poll_pairing(&self, code: &str) -> PairingPoll {
+        let url = format!("{}/device-pairing/{}/status", self.base_url, encode_path_segment(code));
+        let Ok(mut response) = self.agent.get(&url).call() else {
+            return PairingPoll::Error(OFFLINE_LOGIN_MESSAGE.to_owned());
+        };
+        let ok = response.status().is_success();
+        let body = response.body_mut().read_to_string().unwrap_or_default();
+        parse_pairing_poll(ok, &body)
+    }
+
+    /// Revokes the device session. Best effort: signing out locally must
+    /// not depend on the server being reachable.
+    pub fn logout(&self, device_token: &str) {
+        let _ = self
+            .agent
+            .post(&format!("{}/devices/logout", self.base_url))
+            .header("Authorization", &format!("Bearer {device_token}"))
+            .send_empty();
+    }
+
+    pub fn projects_setting(&self, device_token: &str) -> ApiResult<ProjectsSetting> {
+        self.device_request("GET", "/device/projects-setting", device_token, None)
+    }
+
+    pub fn list_projects(&self, device_token: &str) -> ApiResult<Vec<Project>> {
+        self.device_request("GET", "/device/projects", device_token, None)
+    }
+
+    pub fn current_timer(&self, device_token: &str) -> ApiResult<CurrentTimer> {
+        self.device_request("GET", "/device/time-entries/current", device_token, None)
+    }
+
+    pub fn start_timer(&self, device_token: &str, project_id: Option<&str>) -> ApiResult<TimeEntry> {
+        let path = match project_id {
+            Some(id) => format!("/device/projects/{}/time-entries/start", encode_path_segment(id)),
+            None => "/device/time-entries/start".to_owned(),
+        };
+        self.device_request("POST", &path, device_token, Some(serde_json::json!({})))
+    }
+
+    pub fn stop_timer(&self, device_token: &str) -> ApiResult<TimeEntry> {
+        self.device_request("POST", "/device/time-entries/stop", device_token, Some(serde_json::json!({})))
+    }
+
+    pub fn pause_timer(&self, device_token: &str) -> ApiResult<TimeEntry> {
+        self.device_request("POST", "/device/time-entries/pause", device_token, Some(serde_json::json!({})))
+    }
+
+    fn device_request<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        path: &str,
+        device_token: &str,
+        body: Option<serde_json::Value>,
+    ) -> ApiResult<T> {
+        let url = format!("{}{}", self.base_url, path);
+        let auth = format!("Bearer {device_token}");
+        let sent = match (method, body) {
+            ("GET", _) => self.agent.get(&url).header("Authorization", &auth).call(),
+            (_, Some(body)) => self.agent.post(&url).header("Authorization", &auth).send_json(&body),
+            (_, None) => self.agent.post(&url).header("Authorization", &auth).send_empty(),
+        };
+        let Ok(mut response) = sent else {
+            return Err(ApiError::Unreachable(format!(
+                "Could not reach the server at {}.",
+                self.base_url
+            )));
+        };
+        let status = response.status().as_u16();
+        let text = response.body_mut().read_to_string().unwrap_or_default();
+        parse_device_response(status, &text)
+    }
+}
+
+fn parse_start_pairing(ok: bool, body: &str) -> Result<PairingStarted, String> {
+    #[derive(Deserialize, Default)]
+    #[serde(rename_all = "camelCase")]
+    struct Body {
+        message: Option<String>,
+        code: Option<String>,
+        approval_url: Option<String>,
+    }
+    let body: Body = serde_json::from_str(body).unwrap_or_default();
+    match (ok, body.code, body.approval_url) {
+        (true, Some(code), Some(approval_url)) => Ok(PairingStarted { code, approval_url }),
+        _ => Err(body.message.unwrap_or_else(|| "Could not start login.".to_owned())),
+    }
+}
+
+fn parse_pairing_poll(ok: bool, body: &str) -> PairingPoll {
+    #[derive(Deserialize, Default)]
+    #[serde(rename_all = "camelCase")]
+    struct Body {
+        status: Option<String>,
+        device_id: Option<String>,
+        device_token: Option<String>,
+        email: Option<String>,
+        name: Option<String>,
+        organisation_name: Option<String>,
+    }
+    let body: Body = serde_json::from_str(body).unwrap_or_default();
+    if !ok {
+        return PairingPoll::Error("Could not check login status.".to_owned());
+    }
+    match body.status.as_deref() {
+        Some("pending") => PairingPoll::Pending,
+        Some("expired") => PairingPoll::Expired,
+        Some("approved") => match (
+            body.device_id,
+            body.device_token,
+            body.email,
+            body.name,
+            body.organisation_name,
+        ) {
+            (Some(device_id), Some(device_token), Some(email), Some(name), Some(organisation_name)) => {
+                PairingPoll::Approved(PairedDevice { device_id, device_token, email, name, organisation_name })
+            }
+            _ => PairingPoll::Error("Could not finish logging in.".to_owned()),
+        },
+        _ => PairingPoll::Error("Could not check login status.".to_owned()),
+    }
+}
+
+fn parse_device_response<T: DeserializeOwned>(status: u16, body: &str) -> ApiResult<T> {
+    if (200..300).contains(&status) {
+        // An empty success body reads as `{}`, like `response.json().catch(() => ({}))`.
+        let body = if body.trim().is_empty() { "{}" } else { body };
+        return serde_json::from_str(body).map_err(|err| ApiError::Http {
+            status,
+            message: format!("Unexpected response from the server: {err}"),
+        });
+    }
+    let message = error_message(body)
+        .unwrap_or_else(|| "Something went wrong. Please try again.".to_owned());
+    // DeviceSessionGuard answers 401 exactly for a missing, expired or
+    // revoked session — never for a validation or transient failure.
+    if status == 401 {
+        Err(ApiError::Unauthorized(message))
+    } else {
+        Err(ApiError::Http { status, message })
+    }
+}
+
+/// NestJS errors carry `message` as a string, or an array of validation
+/// messages of which the first is shown.
+fn error_message(body: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    match value.get("message")? {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Array(items) => items.first()?.as_str().map(str::to_owned),
+        _ => None,
+    }
+}
+
+/// Like `encodeURIComponent`, for the ids and codes put into paths.
+fn encode_path_segment(segment: &str) -> String {
+    segment
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_pairing_needs_both_code_and_url() {
+        assert_eq!(
+            parse_start_pairing(true, r#"{"code":"AB12","approvalUrl":"http://x/link-device?code=AB12"}"#),
+            Ok(PairingStarted { code: "AB12".into(), approval_url: "http://x/link-device?code=AB12".into() })
+        );
+        assert_eq!(parse_start_pairing(true, r#"{"code":"AB12"}"#), Err("Could not start login.".into()));
+        assert_eq!(
+            parse_start_pairing(false, r#"{"message":"Too many requests"}"#),
+            Err("Too many requests".into())
+        );
+    }
+
+    #[test]
+    fn approved_poll_missing_a_field_is_an_error_not_a_login() {
+        let body = r#"{"status":"approved","deviceId":"d","deviceToken":"t","email":"e","organisationName":"o"}"#;
+        assert_eq!(parse_pairing_poll(true, body), PairingPoll::Error("Could not finish logging in.".into()));
+    }
+
+    #[test]
+    fn poll_statuses() {
+        assert_eq!(parse_pairing_poll(true, r#"{"status":"pending"}"#), PairingPoll::Pending);
+        assert_eq!(parse_pairing_poll(true, r#"{"status":"expired"}"#), PairingPoll::Expired);
+        assert!(matches!(parse_pairing_poll(false, "{}"), PairingPoll::Error(_)));
+        let body = r#"{"status":"approved","deviceId":"d","deviceToken":"t","email":"e","name":"n","organisationName":"o"}"#;
+        assert!(matches!(parse_pairing_poll(true, body), PairingPoll::Approved(d) if d.device_token == "t"));
+    }
+
+    #[test]
+    fn device_errors_classify_401_as_unauthorized() {
+        let r: ApiResult<ProjectsSetting> = parse_device_response(401, r#"{"message":"Device session revoked"}"#);
+        assert_eq!(r, Err(ApiError::Unauthorized("Device session revoked".into())));
+        let r: ApiResult<ProjectsSetting> = parse_device_response(400, r#"{"message":["taskId must be a UUID"]}"#);
+        assert_eq!(r, Err(ApiError::Http { status: 400, message: "taskId must be a UUID".into() }));
+        let r: ApiResult<ProjectsSetting> = parse_device_response(500, "<html>");
+        assert_eq!(r.unwrap_err().message(), "Something went wrong. Please try again.");
+    }
+
+    #[test]
+    fn current_timer_parses_with_and_without_an_entry() {
+        let r: CurrentTimer = parse_device_response(200, r#"{"entry":null,"now":"2026-10-30T09:00:00.000Z"}"#).unwrap();
+        assert_eq!(r.entry, None);
+        let r: CurrentTimer = parse_device_response(
+            200,
+            r#"{"entry":{"id":"e","projectId":null,"taskId":null,"startedAt":"2026-10-30T08:00:00.000Z","endedAt":null,"pausedAt":null,"pausedSeconds":60},"now":"2026-10-30T09:00:00.000Z","workedSeconds":3540}"#,
+        )
+        .unwrap();
+        assert_eq!(r.entry.unwrap().paused_seconds, 60);
+    }
+
+    #[test]
+    fn path_segments_are_encoded() {
+        assert_eq!(encode_path_segment("ab/c d"), "ab%2Fc%20d");
+    }
+}

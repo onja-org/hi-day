@@ -1,0 +1,342 @@
+import { ListView, AboutSlint, Spinner, Palette } from "std-widgets.slint";
+
+// Brand tokens, from desktop/src/renderer/styles.css.
+global Theme {
+    out property <color> ink: #121117;
+    out property <color> ink-muted: #4a4852;
+    out property <color> chalk: #f8f6f1;
+    out property <color> line: #e4e1d9;
+    out property <color> volt: #3d5afe;
+    out property <color> sun: #ffc72c;
+    out property <color> mint: #2bd99f;
+    out property <color> punch: #ff4f33;
+    out property <color> error: #b42318;
+}
+
+export struct ProjectItem {
+    id: string,
+    name: string,
+    client: string,
+    colour: color,
+}
+
+component PrimaryButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    height: 44px;
+    border-radius: 10px;
+    background: !root.enabled ? Theme.line : root.danger ? Theme.punch : touch.has-hover ? #2f49e0 : Theme.volt;
+    Text {
+        text: root.text;
+        color: white;
+        font-size: 15px;
+        font-weight: 600;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component LinkText inherits Text {
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    color: touch.has-hover ? Theme.volt : Theme.ink-muted;
+    font-size: 13px;
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ProjectRow inherits Rectangle {
+    in property <ProjectItem> project;
+    in property <bool> selected;
+    in property <bool> tracking;
+    callback clicked();
+    accessible-role: list-item;
+    accessible-label: root.project.name;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { root.clicked(); }
+    height: 52px;
+    border-radius: 10px;
+    background: root.selected ? #eef1ff : touch.has-hover ? #f1efe9 : transparent;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 28px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 10px;
+                height: 10px;
+                border-radius: 5px;
+                background: root.project.colour;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Text {
+                text: root.project.name;
+                color: Theme.ink;
+                font-size: 14px;
+                font-weight: root.selected ? 600 : 400;
+                overflow: elide;
+            }
+            if root.project.client != "": Text {
+                text: root.project.client;
+                color: Theme.ink-muted;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+    }
+    if root.tracking: Rectangle {
+        x: parent.width - 20px;
+        y: (parent.height - self.height) / 2;
+        width: 8px;
+        height: 8px;
+        border-radius: 4px;
+        background: Theme.mint;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component AboutWindow inherits Window {
+    title: "About Hi Day";
+    in property <string> version;
+    width: 360px;
+    height: 330px;
+    background: Theme.chalk;
+    // The brand theme is light-only: without this, a dark desktop gives the
+    // std widgets (AboutSlint's text, Spinner) light-on-cream colours.
+    init => { Palette.color-scheme = ColorScheme.light; }
+    VerticalLayout {
+        padding: 24px;
+        spacing: 8px;
+        alignment: start;
+        Text {
+            text: "hiday";
+            font-size: 26px;
+            font-weight: 800;
+            color: Theme.ink;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: "Version " + root.version;
+            color: Theme.ink-muted;
+            horizontal-alignment: center;
+        }
+        // Required by Slint's royalty-free licence: shown in the About screen.
+        AboutSlint { }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Hi Day";
+    preferred-width: 380px;
+    preferred-height: 560px;
+    min-width: 320px;
+    min-height: 420px;
+    background: Theme.chalk;
+    init => { Palette.color-scheme = ColorScheme.light; }
+
+    // "loading" | "login" | "pairing" | "main"
+    in property <string> view: "loading";
+    in property <string> error;
+    in property <bool> busy;
+
+    in property <string> user-name;
+    in property <string> organisation-name;
+
+    in property <bool> projects-enabled: true;
+    in property <[ProjectItem]> projects;
+    in property <string> selected-project-id;
+    in property <string> tracking-project-id;
+    in property <bool> running;
+    in property <string> elapsed: "00:00:00";
+
+    callback sign-in();
+    callback cancel-pairing();
+    callback sign-out();
+    callback show-about();
+    callback toggle-timer();
+    callback select-project(string);
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 16px;
+
+        // Header, on every view: the About screen must stay reachable.
+        HorizontalLayout {
+            Text {
+                text: "hiday";
+                font-size: 22px;
+                font-weight: 800;
+                color: Theme.ink;
+                horizontal-stretch: 1;
+            }
+            HorizontalLayout {
+                spacing: 14px;
+                LinkText {
+                    text: "About";
+                    vertical-alignment: center;
+                    clicked => { root.show-about(); }
+                }
+                if root.view == "main": LinkText {
+                    text: "Sign out";
+                    vertical-alignment: center;
+                    clicked => { root.sign-out(); }
+                }
+            }
+        }
+
+        if root.error != "": Rectangle {
+            background: #fdecea;
+            border-radius: 8px;
+            HorizontalLayout {
+                padding: 10px;
+                Text {
+                    text: root.error;
+                    color: Theme.error;
+                    wrap: word-wrap;
+                    font-size: 13px;
+                }
+            }
+        }
+
+        if root.view == "loading": VerticalLayout {
+            alignment: center;
+            vertical-stretch: 1;
+            HorizontalLayout {
+                alignment: center;
+                Spinner { indeterminate: true; width: 32px; height: 32px; }
+            }
+        }
+
+        if root.view == "login": VerticalLayout {
+            alignment: center;
+            vertical-stretch: 1;
+            spacing: 16px;
+            Text {
+                text: "Track your time";
+                font-size: 26px;
+                font-weight: 700;
+                color: Theme.ink;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "Sign in from your browser to link this device.";
+                color: Theme.ink-muted;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+            PrimaryButton {
+                text: root.busy ? "Opening your browser…" : "Sign in";
+                enabled: !root.busy;
+                clicked => { root.sign-in(); }
+            }
+        }
+
+        if root.view == "pairing": VerticalLayout {
+            alignment: center;
+            vertical-stretch: 1;
+            spacing: 16px;
+            HorizontalLayout {
+                alignment: center;
+                Spinner { indeterminate: true; width: 32px; height: 32px; }
+            }
+            Text {
+                text: "Finish signing in in your browser.";
+                color: Theme.ink;
+                font-size: 16px;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "This window updates on its own once you approve this device.";
+                color: Theme.ink-muted;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+            HorizontalLayout {
+                alignment: center;
+                LinkText {
+                    text: "Cancel";
+                    clicked => { root.cancel-pairing(); }
+                }
+            }
+        }
+
+        if root.view == "main": VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 16px;
+
+            VerticalLayout {
+                spacing: 2px;
+                Text {
+                    text: root.user-name;
+                    color: Theme.ink;
+                    font-size: 14px;
+                    font-weight: 600;
+                }
+                Text {
+                    text: root.organisation-name;
+                    color: Theme.ink-muted;
+                    font-size: 12px;
+                }
+            }
+
+            Rectangle {
+                background: Theme.ink;
+                border-radius: 14px;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    Text {
+                        text: root.elapsed;
+                        color: root.running ? Theme.sun : white;
+                        font-size: 38px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                    }
+                    PrimaryButton {
+                        text: root.running ? "Stop" : "Start";
+                        danger: root.running;
+                        enabled: !root.busy && (root.running || !root.projects-enabled || root.selected-project-id != "");
+                        clicked => { root.toggle-timer(); }
+                    }
+                }
+            }
+
+            if root.projects-enabled: Text {
+                text: root.projects.length == 0 ? "No projects yet. Ask your admin to add you to one." : "Projects";
+                color: Theme.ink-muted;
+                font-size: 12px;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+            if root.projects-enabled: ListView {
+                vertical-stretch: 1;
+                for project in root.projects: ProjectRow {
+                    project: project;
+                    selected: project.id == root.selected-project-id;
+                    tracking: root.running && project.id == root.tracking-project-id;
+                    clicked => { root.select-project(project.id); }
+                }
+            }
+        }
+    }
+}

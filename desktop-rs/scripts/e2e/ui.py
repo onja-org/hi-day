@@ -1,0 +1,51 @@
+"""Drive the hiday Slint window over AT-SPI.  usage: ui.py PID dump|click NAME|text"""
+import sys, time, gi
+gi.require_version('Atspi', '2.0')
+from gi.repository import Atspi
+
+def app_for(pid):
+    desktop = Atspi.get_desktop(0)
+    for _ in range(50):
+        for i in range(desktop.get_child_count()):
+            a = desktop.get_child_at_index(i)
+            try:
+                if a and a.get_process_id() == pid:
+                    return a
+            except Exception:
+                pass
+        time.sleep(0.2)
+    sys.exit(f"no AT-SPI app for pid {pid}")
+
+def walk(node, depth=0):
+    yield node, depth
+    for i in range(node.get_child_count()):
+        c = node.get_child_at_index(i)
+        if c:
+            yield from walk(c, depth + 1)
+
+def main():
+    pid, cmd = int(sys.argv[1]), sys.argv[2]
+    app = app_for(pid)
+    if cmd == "dump":
+        for n, d in walk(app):
+            name = n.get_name() or ""
+            role = n.get_role_name()
+            states = n.get_state_set()
+            extra = " [selected]" if states.contains(Atspi.StateType.SELECTED) else ""
+            extra += " [disabled]" if not states.contains(Atspi.StateType.ENABLED) and role == "push button" else ""
+            if name or role in ("frame", "window", "list", "list item", "push button"):
+                print("  " * d + f"{role}: {name!r}{extra}")
+    elif cmd == "click":
+        target = sys.argv[3]
+        for n, _ in walk(app):
+            if n.get_name() == target and n.get_role_name() in ("push button", "list item"):
+                ai = n.get_action_iface()
+                if ai and ai.get_n_actions() > 0:
+                    ai.do_action(0)
+                    print(f"clicked {target!r}")
+                    return
+        sys.exit(f"no clickable {target!r}")
+    elif cmd == "texts":
+        print([n.get_name() for n, _ in walk(app) if n.get_role_name() in ("label", "text", "static") and n.get_name()])
+
+main()
