@@ -121,3 +121,15 @@ mod linux {
 pub fn system_idle() -> Option<Duration> {
     None
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    /// Needs a desktop session: `cargo test -p hiday-core -- --ignored`.
+    /// Under `dbus-run-session` (no Mutter) it exercises the X11 fallback.
+    #[test]
+    #[ignore]
+    fn reads_idle_time_from_the_running_session() {
+        let idle = super::system_idle().expect("no idle source in this session");
+        println!("system idle: {idle:?}");
+    }
+}

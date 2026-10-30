@@ -21,14 +21,20 @@ proxy_up(){ socat TCP-LISTEN:$PROXY_PORT,fork,reuseaddr TCP:localhost:3001 & ech
 # Children first: each holds one of the app's open keep-alive connections,
 # and outlives (re-parented) a parent killed before them.
 proxy_down(){ pkill -P "$(cat "$OUT/proxy.pid")" 2>/dev/null; kill "$(cat "$OUT/proxy.pid")" 2>/dev/null; wait_s 0.3; }
+# Accepts connections and never answers: a hanging network.
+blackhole_up(){ socat TCP-LISTEN:$PROXY_PORT,fork,reuseaddr SYSTEM:'sleep 60' 2>/dev/null & echo $! > "$OUT/proxy.pid"; wait_s 0.3; }
 # ONLY="D E" runs just those scenarios (sign-in and sign-out always run).
 want(){ [ -z "${ONLY:-}" ] || [[ " $ONLY " == *" $1 "* ]]; }
-launch(){
+launch(){ launch_nowait; wait_s 2.5; }
+launch_nowait(){
   env PATH="$D/bin:$PATH" DESKTOP_API_URL=http://localhost:$PROXY_PORT WAYLAND_DISPLAY= \
     HIDAY_FAKE_IDLE_FILE="$IDLE" HIDAY_IDLE_POLL_MS=1000 HIDAY_DEBUG_POWER=1 "$B" >> "$OUT/app.log" 2>&1 &
-  pid=$!; echo "$pid" > "$OUT/app.pid"; wait_s 2.5
+  pid=$!; echo "$pid" > "$OUT/app.pid"
 }
 ui(){ python3 "$D/ui.py" "$pid" "$@"; }
+# Scenario E ends with the app quit: later ones start it again if needed.
+ensure_app(){ kill -0 "$pid" 2>/dev/null || launch; }
+stop_app(){ kill -TERM "$pid" 2>/dev/null; while kill -0 "$pid" 2>/dev/null; do wait_s 0.05; done; }
 shows(){ ui dump | grep -E "label: '(You were away|Idle for|Offline|.*waiting|Timer stopped|Tracking resumed)|push button: '(Start|Stop|Keep idle time|Discard)'" | sed "s/^ */   ui: /"; }
 
 q "update organisations set settings = coalesce(settings,'{}'::jsonb) || '{\"idleThresholdMinutes\":1}' where id='$ORG_ID'" >/dev/null
@@ -97,6 +103,32 @@ kill -TERM "$pid"; wait_s 3
 echo "   process alive: $(kill -0 "$pid" 2>/dev/null && echo yes || echo no)"; entries | tail -1 | sed 's/^/   db: /'
 
 fi
+if want B2; then
+step "B′. Sleep while the network is down, back before wake → still resumes seamlessly"
+ensure_app
+ui click "$P1" >/dev/null; wait_s 0.3; ui click "Start" >/dev/null; wait_s 3; echo 0 > "$IDLE"; wait_s 1.5
+proxy_down; kill -USR1 "$pid"; wait_s 2
+echo "   queued while asleep: $(python3 -c "import json;print([o['type'] for o in json.load(open('$HOME/.config/hiday/pending-timer-ops.json'))])" 2>/dev/null || echo "[]")"
+wait_s 3; proxy_up; kill -USR2 "$pid"; wait_s 4
+shows; entries | tail -2 | sed 's/^/   db: /'
+ui click "Stop" >/dev/null; wait_s 1
+fi
+
+if want F; then
+step "F. Sleep while a startup refresh hangs → handled fast, at the signal time"
+ensure_app
+ui click "$P1" >/dev/null; wait_s 0.3; ui click "Start" >/dev/null; wait_s 3
+kill -KILL "$pid"; wait_s 0.5; proxy_down; blackhole_up
+: > "$OUT/power.log"; launch_nowait; wait_s 0.9
+sig_at=$(date +%s.%3N); kill -USR1 "$pid"; wait_s 3
+echo "   signal sent at $sig_at"; grep " power " "$OUT/app.log" | tail -2 | sed 's/^/   log: /'
+s=$(date +%s%N); kill -TERM "$pid"; while kill -0 "$pid" 2>/dev/null; do timeout 0.02 tail -f /dev/null; done
+echo "   quit (refresh still hanging) took $(( ($(date +%s%N)-s)/1000000 )) ms"
+proxy_down; proxy_up; launch; wait_s 3
+shows; entries | tail -2 | sed 's/^/   db: /'
+ui click "Stop" >/dev/null; wait_s 1
+fi
+
 step "Sign out"
-launch; ui click "Sign out" >/dev/null; wait_s 2
+stop_app; launch; ui click "Sign out" >/dev/null; wait_s 2
 grep -vE "^\s*$" "$OUT/app.log" | grep -v "^[0-9]*\.[0-9]* (timer|idle)" | sed 's/^/   log: /' | head -10

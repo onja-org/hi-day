@@ -35,6 +35,10 @@ ONLY="D E" scripts/e2e/offline-idle.sh # just some
 - **C.** Long sleep: on wake it asks, and Keep restarts from the sleep, so the gap counts.
 - **D.** Offline: stop, start another project, quit and relaunch offline (projects come from the cache), start and stop again, then reconnect. Every op replays with its original time.
 - **E.** SIGTERM while running: the timer is paused before exit.
+- **B2** (B′). Sleep with the network down, back before wake: the queued stop is flushed first and the resume is still seamless.
+- **F.** Sleep while a startup refresh hangs (blackhole proxy): the handler finishes in about 1.5 s, the hold time equals the signal time, and quit stays about 1.5 s.
+
+The X11 idle fallback has an ignored test, `cargo test -p hiday-core -- --ignored`. Under `dbus-run-session` there's no Mutter, so the test reads X11. XWayland lacks MIT-SCREEN-SAVER, so run it against Xorg or Xvfb.
 
 For the run it sets the user's org `settings.idleThresholdMinutes` to 1, and removes it again on exit. Offline is simulated with a `socat` proxy on :3002 that is killed and restarted.
 

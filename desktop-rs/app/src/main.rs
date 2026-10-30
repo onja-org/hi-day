@@ -552,7 +552,7 @@ fn toggle_timer(from_tray: bool) {
                     with_state(|s| s.running = if started { running_from(settled.entry, now_ms) } else { None });
                     if had_hold && started {
                         hide_hold();
-                        with_tracker(|t| t.settle_hold(), |_| {});
+                        with_tracker(|t| t.clear_hold(), |_| {});
                     }
                     w.set_error("".into());
                     w.set_offline(was_queued || (w.get_offline() && queued > 0));
@@ -588,10 +588,11 @@ fn sign_out() {
 /// Quit pauses the timer first, written to disk before the network, like
 /// the Electron agent: a timer must not run on after the app is gone.
 fn quit() {
+    let at = hiday_core::tracker::local_now_ms();
     match tracker() {
         Some(t) => background(
             move || {
-                if let Err(e) = t.pause_durably() {
+                if let Err(e) = t.pause_durably(at) {
                     eprintln!("pause on quit failed: {}", e.message());
                 }
             },
@@ -632,17 +633,30 @@ fn notify(body: &str) {
 #[cfg(target_os = "linux")]
 fn on_power_event(event: hiday_core::os::PowerEvent) {
     use hiday_core::os::PowerEvent;
+    // Before anything that could wait: this is the time to record.
+    let at = hiday_core::tracker::local_now_ms();
     let Some(t) = tracker() else { return };
+    if std::env::var_os("HIDAY_DEBUG_POWER").is_some() {
+        eprintln!("{} power {event:?}", unix_now());
+    }
     match event {
         PowerEvent::Sleeping => {
-            t.hold_for_sleep();
+            t.hold_for_sleep(at);
+            if std::env::var_os("HIDAY_DEBUG_POWER").is_some() {
+                eprintln!(
+                    "{} power handled in {} ms; hold from {:?}",
+                    unix_now(),
+                    hiday_core::tracker::local_now_ms() - at,
+                    t.hold().map(|h| h.idle_started_at)
+                );
+            }
             let _ = slint::invoke_from_event_loop(|| {
                 with_state(|s| s.running = None);
                 render_timer();
             });
         }
         PowerEvent::ShuttingDown => {
-            if let Err(e) = t.pause_durably() {
+            if let Err(e) = t.pause_durably(at) {
                 eprintln!("pause on shutdown failed: {}", e.message());
             }
         }
