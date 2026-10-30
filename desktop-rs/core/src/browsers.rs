@@ -328,6 +328,274 @@ pub fn blind_browser_names(env: &Environment) -> Vec<String> {
     names
 }
 
+// --- Restarting blind browsers (browser-restart*.ts, browser-profiles.ts) ------
+
+pub const CHROMIUM_RESTORE_FLAG: &str = "--restore-last-session";
+const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(20);
+const START_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
+pub fn is_gecko(command: &str) -> bool {
+    let c = command.to_lowercase();
+    ["firefox", "librewolf", "waterfox", "zen"].iter().any(|g| c.contains(g))
+}
+
+fn display_name(command: &str) -> String {
+    let mut c = command.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Restartable {
+    pub process: Process,
+    pub desktop_file: String,
+}
+
+/// The browsers the one-time setup screen is about.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RestartReport {
+    pub restartable: Vec<Restartable>,
+    /// (display name, what the person has to do)
+    pub manual: Vec<(String, String)>,
+    pub warnings: Vec<String>,
+}
+
+impl RestartReport {
+    pub fn is_empty(&self) -> bool {
+        self.restartable.is_empty() && self.manual.is_empty()
+    }
+
+    /// "Chrome and Brave need restarting once before website tracking can
+    /// start. Continue restarts them — save anything unsaved first."
+    pub fn message(&self) -> String {
+        let mut names: Vec<String> = Vec::new();
+        for n in self.restartable.iter().map(|r| display_name(&r.process.command)).chain(self.manual.iter().map(|(n, _)| n.clone())) {
+            if !names.contains(&n) {
+                names.push(n);
+            }
+        }
+        let restartable = self.restartable.len();
+        let mut text = format!("{} {} restarting once before website tracking can start.", list_of(&names), if names.len() > 1 { "need" } else { "needs" });
+        if restartable > 0 {
+            text.push_str(&format!(" Continue restarts {} — save anything unsaved first.", if restartable > 1 { "them" } else { "it" }));
+        }
+        text
+    }
+
+    pub fn manual_message(&self) -> Option<String> {
+        let names: Vec<String> = self.manual.iter().map(|(n, _)| n.clone()).collect();
+        (!names.is_empty()).then(|| {
+            let many = names.len() > 1;
+            format!("{} {} restarting by hand — Continue cannot do {} one.", list_of(&names), if many { "need" } else { "needs" }, if many { "those" } else { "that" })
+        })
+    }
+}
+
+fn list_of(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    }
+}
+
+/// Main browser processes, flag or not.
+pub fn select_running(processes: &[Process], tokens: &[String]) -> Vec<Process> {
+    processes
+        .iter()
+        .filter(|p| is_browser_process(p, tokens))
+        .filter(|p| !p.cmdline.iter().any(|a| a.starts_with("--type=") || a.starts_with("-contentproc") || a.starts_with("chrome-extension://")))
+        .cloned()
+        .collect()
+}
+
+/// The entry whose name shares the longest word with the process's name.
+fn entry_for(command: &str, entries: &[Entry]) -> Option<String> {
+    let name = command.to_lowercase();
+    entries
+        .iter()
+        .filter_map(|e| {
+            let best = e
+                .file_name
+                .trim_end_matches(".desktop")
+                .to_lowercase()
+                .split(['.', '_', '-', ' '])
+                .filter(|p| p.len() > 3 && name.contains(*p))
+                .map(str::len)
+                .max()?;
+            Some((best, e.file_name.clone()))
+        })
+        .max_by_key(|(len, _)| *len)
+        .map(|(_, f)| f)
+}
+
+/// Firefox reopens its tabs only with `browser.startup.page` = 3.
+pub fn firefox_restores_session(prefs: &[String]) -> bool {
+    let mut restores = false;
+    for contents in prefs {
+        for line in contents.lines() {
+            let l = line.trim();
+            if let Some(rest) = l.strip_prefix("user_pref(").and_then(|r| r.split_once(',')) {
+                let key = rest.0.trim().trim_matches(['"', '\'']);
+                if key == "browser.startup.page" {
+                    restores = rest.1.trim().trim_end_matches(");").trim_end_matches(')').trim() == "3";
+                }
+            }
+        }
+    }
+    restores
+}
+
+fn read_firefox_prefs(home: &Path) -> Vec<String> {
+    let roots = [home.join(".mozilla/firefox"), home.join("snap/firefox/common/.mozilla/firefox"), home.join(".var/app/org.mozilla.firefox/.mozilla/firefox")];
+    roots
+        .iter()
+        .filter_map(|r| fs::read_dir(r).ok())
+        .flat_map(|d| d.flatten())
+        .flat_map(|profile| ["prefs.js", "user.js"].map(|f| fs::read_to_string(profile.path().join(f)).ok()))
+        .flatten()
+        .collect()
+}
+
+/// The browsers open right now, as the setup screen would offer them.
+/// Read BEFORE the sweep: once an override lands, every window these
+/// processes own has lost its launcher binding.
+pub fn find_running(env: &Environment) -> RestartReport {
+    let entries = env.entries();
+    let tokens = browser_tokens(&entries.iter().map(|e| e.file_name.clone()).collect::<Vec<_>>());
+    if tokens.is_empty() {
+        return RestartReport::default();
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let firefox_restores = firefox_restores_session(&read_firefox_prefs(&home));
+    let mut report = RestartReport::default();
+    for p in select_running(&read_processes(), &tokens) {
+        match entry_for(&p.command, &entries) {
+            None => report.manual.push((display_name(&p.command), format!("Restart {} yourself.", display_name(&p.command)))),
+            Some(desktop_file) => {
+                if is_gecko(&p.command) && !firefox_restores {
+                    let w = format!("{} won't reopen its tabs on its own — use History > Restore Previous Session.", display_name(&p.command));
+                    if !report.warnings.contains(&w) {
+                        report.warnings.push(w);
+                    }
+                }
+                report.restartable.push(Restartable { process: p, desktop_file });
+            }
+        }
+    }
+    report
+}
+
+/// A created or rewritten override is what a fresh install looks like:
+/// the browsers open right then were just orphaned. Every later launch
+/// writes nothing, which is what holds the screen to one appearance.
+pub fn sweep_wrote_any(outcomes: &[(String, Outcome)]) -> bool {
+    outcomes.iter().any(|(_, o)| matches!(o, Outcome::Created | Outcome::Rewritten))
+}
+
+/// The profile directories a Chromium process has open, from its file
+/// descriptors, so each comes back (sorted Default, Profile 1, …).
+pub fn open_profiles(pid: u32) -> (Option<String>, Vec<String>) {
+    let Ok(fds) = fs::read_dir(format!("/proc/{pid}/fd")) else { return (None, Vec::new()) };
+    let mut profiles = Vec::new();
+    let mut user_data_dir = None;
+    for fd in fds.flatten() {
+        let Ok(target) = fs::read_link(fd.path()) else { continue };
+        let target = target.to_string_lossy().into_owned();
+        let segments: Vec<&str> = target.split('/').collect();
+        let Some(i) = segments.iter().position(|s| *s == "Default" || (s.starts_with("Profile ") && s[8..].parse::<u32>().is_ok())) else { continue };
+        if i == 0 || i == segments.len() - 1 {
+            continue;
+        }
+        if !profiles.contains(&segments[i].to_owned()) {
+            profiles.push(segments[i].to_owned());
+        }
+        user_data_dir.get_or_insert_with(|| segments[..i].join("/"));
+    }
+    profiles.sort_by_key(|p| if p == "Default" { 0 } else { p[8..].parse::<u32>().unwrap_or(u32::MAX) });
+    (user_data_dir, profiles)
+}
+
+/// How to reopen a browser from its activated Exec line: field codes
+/// dropped; Chromium restores its last session (one launch per open
+/// profile); Gecko keeps its --profile.
+pub fn relaunch_commands(exec: &str, command: &str, cmdline: &[String], user_data_dir: Option<&str>, profiles: &[String]) -> Vec<(String, Vec<String>)> {
+    let tokens: Vec<String> = tokenize(exec)
+        .into_iter()
+        .map(|t| t.trim_matches(['"', '\'']).to_owned())
+        .filter(|t| !(t.starts_with('%') && t.len() == 2) && t != "@@" && t != "@@u")
+        .collect();
+    let Some((program, rest)) = tokens.split_first() else { return Vec::new() };
+    let mut args = rest.to_vec();
+    if is_gecko(command) {
+        if let Some(i) = cmdline.iter().position(|a| a == "-P" || a == "--profile") {
+            if let Some(value) = cmdline.get(i + 1) {
+                args.extend(["--profile".into(), value.clone()]);
+            }
+        }
+        return vec![(program.clone(), args)];
+    }
+    args.push(CHROMIUM_RESTORE_FLAG.into());
+    if profiles.is_empty() {
+        return vec![(program.clone(), args)];
+    }
+    if let Some(dir) = user_data_dir.filter(|_| cmdline.iter().any(|a| a.starts_with("--user-data-dir="))) {
+        args.push(format!("--user-data-dir={dir}"));
+    }
+    profiles.iter().map(|p| (program.clone(), [args.clone(), vec![format!("--profile-directory={p}")]].concat())).collect()
+}
+
+fn alive(pid: u32) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists()
+}
+
+/// Ends each browser and reopens it from its override. Blocking (up to
+/// 20s per browser to close): run it off the UI thread. Never reopens a
+/// browser that's already gone — that would open it on the person's behalf.
+pub fn restart(env: &Environment, browsers: &[Restartable]) -> Vec<(String, Result<(), String>)> {
+    let target = env.target();
+    browsers
+        .iter()
+        .map(|b| {
+            let name = display_name(&b.process.command);
+            let exec = fs::read_to_string(target.join(&b.desktop_file))
+                .ok()
+                .and_then(|c| c.lines().find_map(|l| l.strip_prefix("Exec=").map(str::to_owned)));
+            let (user_data_dir, profiles) = open_profiles(b.process.pid);
+            let relaunches = exec.map(|e| relaunch_commands(&e, &b.process.command, &b.process.cmdline, user_data_dir.as_deref(), &profiles)).unwrap_or_default();
+            if relaunches.is_empty() {
+                return (name, Err("No activated launcher to start it from.".into()));
+            }
+            if !alive(b.process.pid) {
+                return (name, Err("Already closed.".into()));
+            }
+            // SAFETY: plain signal to a pid we just read from /proc.
+            if unsafe { libc::kill(b.process.pid as i32, libc::SIGTERM) } != 0 {
+                return (name, Err(std::io::Error::last_os_error().to_string()));
+            }
+            let started = std::time::Instant::now();
+            while alive(b.process.pid) && started.elapsed() < SHUTDOWN_GRACE {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            if alive(b.process.pid) {
+                return (name, Err("Still shutting down — reopen it yourself.".into()));
+            }
+            for (i, (program, args)) in relaunches.iter().enumerate() {
+                if i > 0 {
+                    // Each profile after the first joins the running browser.
+                    std::thread::sleep(START_GRACE.min(std::time::Duration::from_secs(2)));
+                }
+                let mut command = std::process::Command::new(program);
+                command.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+                std::os::unix::process::CommandExt::process_group(&mut command, 0);
+                if let Err(e) = command.spawn() {
+                    return (name, Err(e.to_string()));
+                }
+            }
+            (name, Ok(()))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     //! From `browser-activation.spec.ts` and `blind-browsers.spec.ts`.
@@ -458,6 +726,39 @@ mod tests {
         assert!(select_blind(&[content], &t).is_empty());
         let host = chrome(|p| p.cmdline.push("chrome-extension://abc/".into()));
         assert!(select_blind(&[host], &t).is_empty());
+    }
+
+    #[test]
+    fn relaunch_restores_the_session_per_profile_and_drops_field_codes() {
+        let exec = format!("env GNOME_ACCESSIBILITY=1 /usr/bin/google-chrome-stable {ACTIVATION_FLAG} %U");
+        assert_eq!(
+            relaunch_commands(&exec, "chrome", &[], None, &[]),
+            vec![("env".to_owned(), vec!["GNOME_ACCESSIBILITY=1".into(), "/usr/bin/google-chrome-stable".into(), ACTIVATION_FLAG.into(), CHROMIUM_RESTORE_FLAG.into()])]
+        );
+        let two = relaunch_commands(&exec, "chrome", &[], None, &["Default".into(), "Profile 2".into()]);
+        assert_eq!(two.len(), 2);
+        assert!(two[1].1.ends_with(&["--profile-directory=Profile 2".to_owned()]));
+        let firefox = relaunch_commands("env GNOME_ACCESSIBILITY=1 /snap/bin/firefox %u", "firefox", &["/snap/firefox/x".into(), "-P".into(), "work".into()], None, &[]);
+        assert_eq!(firefox[0].1, vec!["GNOME_ACCESSIBILITY=1", "/snap/bin/firefox", "--profile", "work"]);
+        assert!(!firefox[0].1.contains(&CHROMIUM_RESTORE_FLAG.to_owned()));
+    }
+
+    #[test]
+    fn firefox_restores_only_with_startup_page_3_and_the_last_setting_wins() {
+        assert!(firefox_restores_session(&["user_pref(\"browser.startup.page\", 3);".into()]));
+        assert!(!firefox_restores_session(&["user_pref(\"browser.startup.page\", 1);".into()]));
+        assert!(!firefox_restores_session(&["user_pref(\"browser.startup.page\", 3);".into(), "user_pref('browser.startup.page', 0);".into()]));
+        assert!(!firefox_restores_session(&[]));
+    }
+
+    #[test]
+    fn the_screen_says_who_continue_restarts_and_who_it_cannot() {
+        let p = |c: &str| Restartable { process: Process { pid: 1, command: c.into(), cmdline: vec![], executable: String::new() }, desktop_file: String::new() };
+        let r = RestartReport { restartable: vec![p("chrome"), p("brave")], manual: vec![("Vivaldi".into(), String::new())], warnings: vec![] };
+        assert_eq!(r.message(), "Chrome, Brave and Vivaldi need restarting once before website tracking can start. Continue restarts them — save anything unsaved first.");
+        assert_eq!(r.manual_message().unwrap(), "Vivaldi needs restarting by hand — Continue cannot do that one.");
+        assert!(sweep_wrote_any(&[("a".into(), Outcome::Unchanged), ("b".into(), Outcome::Created)]));
+        assert!(!sweep_wrote_any(&[("a".into(), Outcome::Unchanged)]));
     }
 
     /// `cargo test -p hiday-core -- --ignored activation_plan` on a desktop:

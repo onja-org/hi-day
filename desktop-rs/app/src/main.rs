@@ -719,6 +719,18 @@ fn quit() {
     }
 }
 
+/// The keyring lookup can block on D-Bus: done off the UI thread.
+fn continue_to_session() {
+    window().set_view("loading".into());
+    background(
+        || core().store.load(),
+        |session| match session {
+            Some(session) => show_main(session),
+            None => show_login(""),
+        },
+    );
+}
+
 fn show_about() {
     let about = with_state(|s| s.about.as_ref().map(|a| a.clone_strong()));
     let about = match about {
@@ -828,19 +840,27 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     // Shadow browsers' launchers so every browser opened from now on is
     // readable — at every start, like the Electron agent, and best-effort:
-    // a failure here must never stop time tracking.
+    // a failure here must never stop time tracking. The browsers open just
+    // before a sweep that wrote anything (a fresh install) were orphaned by
+    // it: they're offered a restart, once.
     #[cfg(target_os = "linux")]
-    std::thread::spawn(|| {
-        let outcomes = hiday_core::browsers::activate(&hiday_core::browsers::Environment::from_process(), true);
+    let restart_offer = std::panic::catch_unwind(|| {
+        use hiday_core::browsers;
+        let env = browsers::Environment::from_process();
+        let open_before = browsers::find_running(&env);
+        let outcomes = browsers::activate(&env, true);
         for (file, outcome) in &outcomes {
-            if let hiday_core::browsers::Outcome::Failed(reason) = outcome {
+            if let browsers::Outcome::Failed(reason) = outcome {
                 eprintln!("[activation] could not activate {file}: {reason}");
             }
         }
         if std::env::var_os("HIDAY_DEBUG_URL").is_some() {
             eprintln!("[activation] {outcomes:?}");
         }
-    });
+        browsers::sweep_wrote_any(&outcomes).then_some(open_before).filter(|r| !r.is_empty())
+    })
+    .ok()
+    .flatten();
 
     let data_dir = hiday_core::data_dir();
     let api_base_url = hiday_core::api_base_url();
@@ -861,6 +881,25 @@ fn main() -> Result<(), slint::PlatformError> {
     main_window.on_toggle_timer(|| toggle_timer(false));
     main_window.on_select_project(|id| window().set_selected_project_id(id));
     main_window.on_confirm_sign_out(confirm_sign_out);
+    #[cfg(target_os = "linux")]
+    {
+        let offer = restart_offer.clone();
+        main_window.on_setup_continue(move || {
+            // Restarting takes up to 20s per browser: off the UI thread, and
+            // the app moves straight on rather than waiting for it.
+            if let Some(report) = offer.clone() {
+                std::thread::spawn(move || {
+                    let env = hiday_core::browsers::Environment::from_process();
+                    for (name, result) in hiday_core::browsers::restart(&env, &report.restartable) {
+                        if let Err(reason) = result {
+                            eprintln!("[browser-restart] {name} not restarted: {reason}");
+                        }
+                    }
+                });
+            }
+            continue_to_session();
+        });
+    }
     main_window.on_allow_screenshots(allow_screenshots);
     main_window.on_cancel_sign_out(|| window().set_sign_out_warning("".into()));
     main_window.on_idle_keep(|| resolve_hold(true));
@@ -906,14 +945,18 @@ fn main() -> Result<(), slint::PlatformError> {
         slint::CloseRequestResponse::HideWindow
     });
 
-    // The keyring lookup can block on D-Bus: do it off the UI thread.
-    background(
-        || core().store.load(),
-        |session| match session {
-            Some(session) => show_main(session),
-            None => show_login(""),
-        },
-    );
+    // The one-time browser restart screen comes before anything else.
+    #[cfg(target_os = "linux")]
+    if let Some(report) = &restart_offer {
+        main_window.set_setup_message(report.message().into());
+        main_window.set_setup_manual(report.manual_message().unwrap_or_default().into());
+        main_window.set_setup_warning(report.warnings.first().cloned().unwrap_or_default().into());
+        main_window.set_view("setup".into());
+    } else {
+        continue_to_session();
+    }
+    #[cfg(not(target_os = "linux"))]
+    continue_to_session();
 
     main_window.show()?;
     slint::run_event_loop_until_quit()

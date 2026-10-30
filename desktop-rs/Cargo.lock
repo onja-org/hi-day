@@ -1885,6 +1885,7 @@ dependencies = [
  "gethostname",
  "image",
  "keyring",
+ "libc",
  "psl",
  "rand 0.9.5",
  "rusqlite",

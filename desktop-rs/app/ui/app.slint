@@ -179,7 +179,7 @@ export component AppWindow inherits Window {
     background: Theme.chalk;
     init => { Palette.color-scheme = ColorScheme.light; }
 
-    // "loading" | "login" | "pairing" | "main"
+    // "loading" | "setup" | "login" | "pairing" | "main"
     in property <string> view: "loading";
     in property <string> error;
     in property <bool> busy;
@@ -205,6 +205,12 @@ export component AppWindow inherits Window {
     in property <string> idle-away: "00:00:00";
     in property <string> idle-since;
     in property <string> idle-project;
+
+    // The one-time browser restart screen (Linux).
+    in property <string> setup-message;
+    in property <string> setup-manual;
+    in property <string> setup-warning;
+    callback setup-continue();
 
     callback sign-in();
     callback cancel-pairing();
@@ -291,6 +297,42 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 alignment: center;
                 Spinner { indeterminate: true; width: 32px; height: 32px; }
+            }
+        }
+
+        if root.view == "setup": VerticalLayout {
+            alignment: center;
+            vertical-stretch: 1;
+            spacing: 14px;
+            Text {
+                text: "One quick step";
+                font-size: 24px;
+                font-weight: 700;
+                color: Theme.ink;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: root.setup-message;
+                color: Theme.ink;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+            if root.setup-manual != "": Text {
+                text: root.setup-manual;
+                color: Theme.ink-muted;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+            if root.setup-warning != "": Text {
+                text: root.setup-warning;
+                color: Theme.error;
+                wrap: word-wrap;
+                font-size: 13px;
+                horizontal-alignment: center;
+            }
+            PrimaryButton {
+                text: "Continue";
+                clicked => { root.setup-continue(); }
             }
         }
 
