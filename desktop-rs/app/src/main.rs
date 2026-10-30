@@ -826,6 +826,22 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         std::process::exit(0);
     }
+    // Shadow browsers' launchers so every browser opened from now on is
+    // readable — at every start, like the Electron agent, and best-effort:
+    // a failure here must never stop time tracking.
+    #[cfg(target_os = "linux")]
+    std::thread::spawn(|| {
+        let outcomes = hiday_core::browsers::activate(&hiday_core::browsers::Environment::from_process(), true);
+        for (file, outcome) in &outcomes {
+            if let hiday_core::browsers::Outcome::Failed(reason) = outcome {
+                eprintln!("[activation] could not activate {file}: {reason}");
+            }
+        }
+        if std::env::var_os("HIDAY_DEBUG_URL").is_some() {
+            eprintln!("[activation] {outcomes:?}");
+        }
+    });
+
     let data_dir = hiday_core::data_dir();
     let api_base_url = hiday_core::api_base_url();
     let _ = CORE.set(Core {

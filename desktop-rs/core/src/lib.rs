@@ -4,6 +4,8 @@
 pub mod agent;
 #[cfg(target_os = "linux")]
 pub mod atspi;
+#[cfg(target_os = "linux")]
+pub mod browsers;
 pub mod api;
 pub mod cache;
 pub mod capture;

@@ -269,7 +269,9 @@ impl UrlCapture {
     }
 
     /// For the heartbeat's URL-capture fields; `None` while starting.
-    pub fn health(&self) -> Option<CaptureHealth> {
+    /// `blind` names browsers running without the activation flag: their
+    /// time is kept as URL-unknown, and the Devices page says why.
+    pub fn health(&self, blind: &[String]) -> Option<CaptureHealth> {
         let h = self.health.lock().unwrap_or_else(|e| e.into_inner());
         match h.state {
             Lifecycle::Starting => None,
@@ -281,6 +283,7 @@ impl UrlCapture {
                 status: "unavailable",
                 detail: Some(h.last_error_detail.clone().unwrap_or_else(|| "Website tracking is not available on this device.".into())),
             }),
+            _ if !blind.is_empty() => Some(CaptureHealth { status: "degraded", detail: Some(blind_detail(blind)) }),
             _ => Some(CaptureHealth { status: "ok", detail: None }),
         }
     }
@@ -304,9 +307,33 @@ impl UrlCapture {
     }
 }
 
+/// "Chrome and Firefox are running without website tracking, …" — as
+/// `url-capture-health.ts` words it.
+pub fn blind_detail(names: &[String]) -> String {
+    let one = names.len() == 1;
+    let list = match names {
+        [] => String::new(),
+        [only] => only.clone(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    };
+    format!(
+        "{list} {} running without website tracking, usually because {} first opened from a web-app shortcut or a terminal. {} websites are recorded as unknown until {} fully closed and opened again.",
+        if one { "is" } else { "are" },
+        if one { "it was" } else { "they were" },
+        if one { "Its" } else { "Their" },
+        if one { "it is" } else { "they are" },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blind_browsers_are_named_in_the_devices_page_detail() {
+        assert!(blind_detail(&["Chrome".into()]).starts_with("Chrome is running without website tracking, usually because it was"));
+        assert!(blind_detail(&["Chrome".into(), "Brave".into(), "Firefox".into()]).starts_with("Chrome, Brave and Firefox are running"));
+    }
 
     #[test]
     fn identifies_browsers_from_the_shared_registry() {

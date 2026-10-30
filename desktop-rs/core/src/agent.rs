@@ -304,7 +304,16 @@ impl Agent {
                 );
                 #[cfg(not(target_os = "linux"))]
                 let health: Option<capture::CaptureHealth> = None;
-                let url_health = url.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|u| u.health());
+                let capture = url.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                // Checked on every beat, not once: a browser goes blind again
+                // whenever its first process of the day starts without the flag.
+                let url_health = capture.and_then(|u| {
+                    #[cfg(target_os = "linux")]
+                    let blind = crate::browsers::blind_browser_names(&crate::browsers::Environment::from_process());
+                    #[cfg(not(target_os = "linux"))]
+                    let blind: Vec<String> = Vec::new();
+                    u.health(&blind)
+                });
                 let body = capture::heartbeat_body(app_version, health.as_ref(), url_health.as_ref(), display_session.as_deref());
                 if std::env::var_os("HIDAY_DEBUG_HEARTBEAT").is_some() {
                     eprintln!("heartbeat {body}");
