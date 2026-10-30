@@ -2,6 +2,8 @@
 //! UI shell calls into this; nothing here knows which UI toolkit is used.
 
 pub mod agent;
+#[cfg(target_os = "linux")]
+pub mod atspi;
 pub mod api;
 pub mod cache;
 pub mod capture;

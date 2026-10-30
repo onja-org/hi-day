@@ -132,3 +132,11 @@ Test hooks:
 | --- | --- |
 | `HIDAY_URL_RESOLVER="cmd args"` | Runs that as the side-car, instead of `hiday --resolver`. |
 | `HIDAY_DEBUG_URL=1` | Logs session transitions (hosts only, never full URLs) and the side-car's stderr. |
+
+## The real Linux URL reader on its own: `drive_resolver.py`
+
+```bash
+python3 scripts/e2e/drive_resolver.py target/focal/release/hiday 45   # keep a browser in front
+```
+
+This runs `hiday --resolver` and sends it a resolve every 2 s. It prints only what it saw: focus events (app names), hosts (never full URLs or titles), and refusal codes such as `no-address-bar` or `address-bar-focused`. Chrome exposes its address bar only when launched with `--force-renderer-accessibility`. The Electron agent's launcher overrides add that flag; the Rust port of those overrides (browser activation) is still to do.

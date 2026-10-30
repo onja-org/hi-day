@@ -193,20 +193,6 @@ mod focus {
         }
     }
 
-    const A11Y_BUS: &str = "org.a11y.Bus";
-    const A11Y_BUS_PATH: &str = "/org/a11y/bus";
-    const REGISTRY: &str = "org.a11y.atspi.Registry";
-    const REGISTRY_PATH: &str = "/org/a11y/atspi/registry";
-    const APP_ROOT: &str = "/org/a11y/atspi/accessible/root";
-    const WINDOW_EVENTS: &str = "org.a11y.atspi.Event.Window";
-    const WINDOW_ACTIVATE: &str = "window:activate";
-    /// Registered for, never acted on: snap-confined Chromium browsers emit
-    /// no `window:activate` to a client registered for that alone, and do
-    /// once object events are registered too (measured in the Electron
-    /// agent — see `ENABLING_EVENTS` in `resolvers/linux/atspi.ts`).
-    const ENABLING_EVENTS: [&str; 4] =
-        ["object:state-changed", "object:state-changed:focused", "object:state-changed:active", "window:deactivate"];
-
     /// The last window AT-SPI saw activated, kept up to date by a listener
     /// thread. `last()` is `None` until the first activation this session.
     #[derive(Clone)]
@@ -239,46 +225,18 @@ mod focus {
     }
 
     fn listen(focus: &AtspiFocus) -> zbus::Result<()> {
-        let session = zbus::blocking::Connection::session()?;
-        // Ordinary, already-running apps only emit window events once the
-        // session-wide flag is on. Never turned back off: a screen reader
-        // may depend on it.
-        if let Err(e) = session.call_method(
-            Some(A11Y_BUS),
-            A11Y_BUS_PATH,
-            Some("org.freedesktop.DBus.Properties"),
-            "Set",
-            &("org.a11y.Status", "IsEnabled", zbus::zvariant::Value::from(true)),
-        ) {
-            eprintln!("could not enable the accessibility bridge: {e}");
-        }
-        let address: String =
-            session.call_method(Some(A11Y_BUS), A11Y_BUS_PATH, Some(A11Y_BUS), "GetAddress", &())?.body().deserialize()?;
-        let bus = zbus::blocking::connection::Builder::address(address.as_str())?.build()?;
-
-        let rule = zbus::MatchRule::builder()
-            .msg_type(zbus::message::Type::Signal)
-            .interface(WINDOW_EVENTS)?
-            .member("Activate")?
-            .build();
-        let signals = zbus::blocking::MessageIterator::for_match_rule(rule, &bus, Some(64))?;
-
-        // AT-SPI only emits to registered listeners: AddMatch alone gets nothing.
-        if !register(&bus, WINDOW_ACTIVATE) {
-            return Err(zbus::Error::Failure("the accessibility registry did not record a window:activate listener".into()));
-        }
-        for event in ENABLING_EVENTS {
-            register(&bus, event);
-        }
+        use crate::atspi;
+        let (bus, _) = atspi::connect()?;
+        let signals = atspi::window_activations(&bus)?;
         *focus.state.lock().unwrap_or_else(|e| e.into_inner()) = SourceState::Up;
 
         // Events only report a change: the window already in front when we
         // start would stay unknown until the first switch — an hour in one
         // native Wayland app, say. Ask the tree once, on the side.
         {
-            let (address, focus) = (address.clone(), focus.clone());
+            let (bus, focus) = (bus.clone(), focus.clone());
             std::thread::spawn(move || {
-                let Some(found) = active_window(&address) else { return };
+                let Some(found) = active_window(&bus) else { return };
                 let mut last = focus.last.lock().unwrap_or_else(|e| e.into_inner());
                 // A real activation that arrived meanwhile is newer.
                 if last.is_none() {
@@ -291,101 +249,26 @@ mod focus {
             let Ok(message) = message else { continue };
             let header = message.header();
             let (Some(sender), Some(path)) = (header.sender(), header.path()) else { continue };
-            let app_name = accessible_name(&bus, sender.as_str(), APP_ROOT);
-            let title = accessible_name(&bus, sender.as_str(), path.as_str());
+            let app_name = atspi::name(&bus, sender.as_str(), atspi::APP_ROOT);
+            let title = atspi::name(&bus, sender.as_str(), path.as_str());
             if std::env::var_os("HIDAY_DEBUG_FOCUS").is_some() {
-                eprintln!("atspi activate: {app_name:?} — {title:?}");
+                eprintln!("atspi activate: {app_name:?}");
             }
             *focus.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(Focus { app_name, title });
         }
         Ok(())
     }
 
-    /// `RegisterEvent`'s signature differs across at-spi2-core versions
-    /// (`sass`, `sas`, `s`), and 2.44 replies OK to registrations it drops —
-    /// so each attempt is checked against `GetRegisteredEvents`.
-    fn register(bus: &zbus::blocking::Connection, event: &str) -> bool {
-        let no_props: Vec<&str> = Vec::new();
-        let attempts: [&dyn Fn() -> zbus::Result<zbus::message::Message>; 3] = [
-            &|| bus.call_method(Some(REGISTRY), REGISTRY_PATH, Some(REGISTRY), "RegisterEvent", &(event, &no_props, "")),
-            &|| bus.call_method(Some(REGISTRY), REGISTRY_PATH, Some(REGISTRY), "RegisterEvent", &(event, &no_props)),
-            &|| bus.call_method(Some(REGISTRY), REGISTRY_PATH, Some(REGISTRY), "RegisterEvent", &(event,)),
-        ];
-        for attempt in attempts {
-            if attempt().is_ok() && registered(bus, event) {
-                return true;
-            }
+    /// The window already in front, by name.
+    fn active_window(bus: &zbus::blocking::Connection) -> Option<Focus> {
+        use crate::atspi;
+        let (win_bus, win_path) = atspi::active_window(bus)?;
+        let app_name = atspi::name(bus, &win_bus, atspi::APP_ROOT);
+        let title = atspi::name(bus, &win_bus, &win_path);
+        if std::env::var_os("HIDAY_DEBUG_FOCUS").is_some() {
+            eprintln!("atspi initially active: {app_name:?}");
         }
-        false
-    }
-
-    fn registered(bus: &zbus::blocking::Connection, event: &str) -> bool {
-        let Some(me) = bus.unique_name().map(|n| n.to_string()) else { return true };
-        let Ok(reply) = bus.call_method(Some(REGISTRY), REGISTRY_PATH, Some(REGISTRY), "GetRegisteredEvents", &()) else {
-            // An older registry that can't say gets the benefit of the doubt.
-            return true;
-        };
-        reply
-            .body()
-            .deserialize::<Vec<(String, String)>>()
-            .map(|events| events.iter().any(|(who, what)| *who == me && what.to_lowercase().starts_with(event)))
-            .unwrap_or(true)
-    }
-
-    /// The window whose state includes ACTIVE, from the desktop's apps
-    /// down one level. Its own connection with a short timeout: one hung
-    /// application mustn't stall the scan.
-    fn active_window(address: &str) -> Option<Focus> {
-        const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
-        const STATE_ACTIVE: u32 = 1; // AtspiStateType ATSPI_STATE_ACTIVE
-        let bus = zbus::blocking::connection::Builder::address(address)
-            .ok()?
-            .method_timeout(std::time::Duration::from_secs(1))
-            .build()
-            .ok()?;
-        let children = |dest: &str, path: &str| -> Vec<(String, zbus::zvariant::OwnedObjectPath)> {
-            bus.call_method(Some(dest), path, Some(ACCESSIBLE), "GetChildren", &())
-                .ok()
-                .and_then(|r| r.body().deserialize().ok())
-                .unwrap_or_default()
-        };
-        for (app_bus, app_path) in children(REGISTRY, APP_ROOT) {
-            // GNOME's frame painter for X11 windows marks itself active
-            // whenever an X11 window is; it's never the app in front.
-            if accessible_name(&bus, &app_bus, APP_ROOT) == "mutter-x11-frames" {
-                continue;
-            }
-            for (win_bus, win_path) in children(&app_bus, app_path.as_str()) {
-                let state: Vec<u32> = bus
-                    .call_method(Some(win_bus.as_str()), win_path.as_str(), Some(ACCESSIBLE), "GetState", &())
-                    .ok()
-                    .and_then(|r| r.body().deserialize().ok())
-                    .unwrap_or_default();
-                if state.first().is_some_and(|bits| bits & (1 << STATE_ACTIVE) != 0) {
-                    let app_name = accessible_name(&bus, &win_bus, APP_ROOT);
-                    let title = accessible_name(&bus, &win_bus, win_path.as_str());
-                    if std::env::var_os("HIDAY_DEBUG_FOCUS").is_some() {
-                        eprintln!("atspi initially active: {app_name:?}");
-                    }
-                    return Some(Focus { app_name, title });
-                }
-            }
-        }
-        None
-    }
-
-    fn accessible_name(bus: &zbus::blocking::Connection, sender: &str, path: &str) -> String {
-        bus.call_method(
-            Some(sender),
-            path,
-            Some("org.freedesktop.DBus.Properties"),
-            "Get",
-            &("org.a11y.atspi.Accessible", "Name"),
-        )
-        .ok()
-        .and_then(|reply| reply.body().deserialize::<zbus::zvariant::OwnedValue>().ok())
-        .and_then(|value| String::try_from(value).ok())
-        .unwrap_or_default()
+        Some(Focus { app_name, title })
     }
 }
 
