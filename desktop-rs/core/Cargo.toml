@@ -18,6 +18,9 @@ gethostname = "1"
 rusqlite = { version = "0.37", features = ["bundled"] }
 rand = "0.9"
 # Only the two codecs screenshots need: JPEG out, PNG in (from the portal).
+# WHATWG URL parsing (as JS `new URL`) and the public suffix list (as tldts).
+url = "2"
+psl = "2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

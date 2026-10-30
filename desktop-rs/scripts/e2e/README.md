@@ -113,3 +113,22 @@ scripts/e2e/screenshots.sh
 `HIDAY_DEBUG_SCREENSHOTS=1` logs each capture. With `HIDAY_DEBUG_HTTP=1`, a failed storage PUT logs its status, its query parameter names (never the values) and the error body.
 
 The Wayland portal path, with its one-time grant, needs a person to click GNOME's dialog, so no script covers it.
+
+## URL capture with no real browser: `url-capture.sh`
+
+The Electron agent's scripted mock side-car (`desktop/src/main/url-capture/tests/mock-resolver.mjs`, run with node) drives the whole Rust agent through the pinned resolver protocol. The script covers:
+
+- **Two pages:** the second is caught on the 5 s heartbeat re-read, as for a single-page app.
+- **A search phrase:** rejected.
+- **An unreadable address bar:** the session is kept.
+- **A private window:** stored with no URL or host.
+- **A crash:** the watchdog restarts the side-car and capture resumes.
+
+It then checks what reached the backend's `url_sessions`. For the run it sets the org's `appUrlTracking` to `apps_urls`, and removes the key again on exit.
+
+Test hooks:
+
+| Variable | Effect |
+| --- | --- |
+| `HIDAY_URL_RESOLVER="cmd args"` | Runs that as the side-car, instead of `hiday --resolver`. |
+| `HIDAY_DEBUG_URL=1` | Logs session transitions (hosts only, never full URLs) and the side-car's stderr. |

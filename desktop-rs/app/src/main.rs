@@ -754,6 +754,9 @@ fn on_power_event(event: hiday_core::os::PowerEvent) {
     }
     match event {
         PowerEvent::Sleeping => {
+            if let Some(agent) = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                agent.set_awake(false);
+            }
             t.hold_for_sleep(at);
             if std::env::var_os("HIDAY_DEBUG_POWER").is_some() {
                 eprintln!(
@@ -774,6 +777,9 @@ fn on_power_event(event: hiday_core::os::PowerEvent) {
             }
         }
         PowerEvent::Woke => {
+            if let Some(agent) = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                agent.set_awake(true);
+            }
             t.mark_woke();
             let _ = slint::invoke_from_event_loop(|| {
                 refresh_status();
@@ -812,6 +818,14 @@ fn watch_signals() {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    // The URL side-car is this same binary. Dispatched before anything
+    // else starts (UI, tray, signals, logind): its stdout is protocol only.
+    if std::env::args().nth(1).as_deref() == Some("--resolver") {
+        if let Err(e) = hiday_core::url::sidecar::run() {
+            eprintln!("resolver: {e}");
+        }
+        std::process::exit(0);
+    }
     let data_dir = hiday_core::data_dir();
     let api_base_url = hiday_core::api_base_url();
     let _ = CORE.set(Core {

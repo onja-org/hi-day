@@ -275,11 +275,20 @@ pub fn describe_display_session(session_type: Option<&str>, desktop: Option<&str
 }
 
 /// The heartbeat body: version always, capture fields when known.
-pub fn heartbeat_body(app_version: &str, app_capture: Option<&CaptureHealth>, display_session: Option<&str>) -> serde_json::Value {
+pub fn heartbeat_body(
+    app_version: &str,
+    app_capture: Option<&CaptureHealth>,
+    url_capture: Option<&CaptureHealth>,
+    display_session: Option<&str>,
+) -> serde_json::Value {
     let mut body = serde_json::json!({ "appVersion": app_version });
     if let Some(h) = app_capture {
         body["appCaptureStatus"] = h.status.into();
         body["appCaptureDetail"] = h.detail.clone().into();
+    }
+    if let Some(h) = url_capture {
+        body["urlCaptureStatus"] = h.status.into();
+        body["urlCaptureDetail"] = h.detail.clone().into();
     }
     if let Some(session) = display_session {
         body["displaySession"] = session.into();
@@ -355,7 +364,7 @@ mod tests {
         assert_eq!(assess_linux_app_capture(true, Up, Down).unwrap().status, "degraded");
         assert_eq!(assess_linux_app_capture(true, Down, Down).unwrap().status, "unavailable");
         assert_eq!(describe_display_session(Some("wayland"), Some("ubuntu:GNOME")), "wayland · ubuntu:GNOME");
-        let body = heartbeat_body("0.0.1", Some(&CaptureHealth { status: "ok", detail: None }), Some("x11"));
+        let body = heartbeat_body("0.0.1", Some(&CaptureHealth { status: "ok", detail: None }), None, Some("x11"));
         assert_eq!(body, serde_json::json!({ "appVersion": "0.0.1", "appCaptureStatus": "ok", "appCaptureDetail": null, "displaySession": "x11" }));
     }
 }

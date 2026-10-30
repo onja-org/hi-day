@@ -245,6 +245,16 @@ impl ApiClient {
         self.device_request::<serde_json::Value>("POST", "/device/screenshots", device_token, Some(body)).map(|_| ())
     }
 
+    /// Uploads URL sessions; the ids the server acks are the ones it has.
+    pub fn sync_url_sessions(&self, device_token: &str, sessions: &[crate::url::UrlSession]) -> ApiResult<Vec<String>> {
+        #[derive(Deserialize)]
+        struct Acked {
+            acked: Vec<String>,
+        }
+        let body = serde_json::json!({ "sessions": sessions });
+        self.device_request::<Acked>("POST", "/device/url-sessions/sync", device_token, Some(body)).map(|a| a.acked)
+    }
+
     pub fn capture_settings(&self, device_token: &str) -> ApiResult<crate::capture::CaptureSettings> {
         self.device_request("GET", "/device/capture-settings", device_token, None)
     }

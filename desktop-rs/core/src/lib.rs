@@ -14,6 +14,7 @@ pub mod screenshot;
 pub mod session;
 pub mod timer;
 pub mod tracker;
+pub mod url;
 
 use std::path::{Path, PathBuf};
 

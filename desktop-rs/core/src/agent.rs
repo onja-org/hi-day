@@ -13,6 +13,24 @@ use crate::capture::{self, AppEventSender, CaptureSettings, SourceState, APP_EVE
 use crate::queue::{self, OfflineQueue, QueueStore};
 use crate::screenshot::{self, ScreenshotSender, SCREENSHOT_KIND};
 use crate::tracker::Tracker;
+use crate::url::capture::UrlCapture;
+use crate::url::resolver::SpawnConfig;
+use crate::url::store::SyncAttempt;
+
+/// How often URL sessions upload (the Electron agent's SYNC_INTERVAL_MS).
+const URL_SYNC_INTERVAL: Duration = Duration::from_secs(30);
+
+/// The URL side-car: this same binary in `--resolver` mode, or — a test
+/// hook — whatever `HIDAY_URL_RESOLVER` names ("command arg arg").
+fn resolver_spawn_config() -> Option<SpawnConfig> {
+    if let Ok(spec) = std::env::var("HIDAY_URL_RESOLVER") {
+        let mut parts = spec.split_whitespace();
+        let command = parts.next()?.into();
+        return Some(SpawnConfig { command, args: parts.map(str::to_owned).collect() });
+    }
+    // current_exe, never a relative path: an AppImage's mount point moves.
+    Some(SpawnConfig { command: std::env::current_exe().ok()?, args: vec!["--resolver".into()] })
+}
 
 const QUEUE_FILE: &str = "offline-queue.db";
 
@@ -25,6 +43,9 @@ pub struct Agent {
     settings: Arc<Mutex<Option<CaptureSettings>>>,
     data_dir: std::path::PathBuf,
     owner: String,
+    url: Arc<Mutex<Option<Arc<UrlCapture>>>>,
+    api: Arc<ApiClient>,
+    token: String,
 }
 
 /// The desktop session is Wayland — whatever our own window renders
@@ -189,6 +210,56 @@ impl Agent {
             });
         }
 
+        // URL capture: exists while the org tracks "apps and URLs" and the
+        // settings are trusted; told whenever the timer starts or stops.
+        let url: Arc<Mutex<Option<Arc<UrlCapture>>>> = Arc::default();
+        {
+            let (stopped, settings, tracker, url, api, token) =
+                (stopped.clone(), settings.clone(), tracker.clone(), url.clone(), api.clone(), token.clone());
+            let data_dir = data_dir.to_path_buf();
+            let device_id = tracker.session().device_id.clone();
+            std::thread::spawn(move || {
+                let mut was_tracking = None;
+                let mut last_sync = Instant::now();
+                loop {
+                    let current = settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let wanted = current.as_ref().is_some_and(|s| s.app_url_tracking == capture::AppUrlTracking::AppsUrls)
+                        && tracker.capture_trusted();
+                    let tracking = tracker.is_tracking();
+                    let mut slot = url.lock().unwrap_or_else(|e| e.into_inner());
+                    match (wanted, slot.as_ref()) {
+                        (true, None) => {
+                            *slot = resolver_spawn_config().and_then(|r| UrlCapture::start(&data_dir, &device_id, r, tracking));
+                            was_tracking = Some(tracking);
+                        }
+                        (false, Some(capture)) => {
+                            capture.stop();
+                            *slot = None;
+                        }
+                        _ => {}
+                    }
+                    if let Some(capture) = slot.clone() {
+                        drop(slot);
+                        if was_tracking != Some(tracking) {
+                            capture.set_timer_running(tracking);
+                            was_tracking = Some(tracking);
+                        }
+                        if last_sync.elapsed() >= URL_SYNC_INTERVAL {
+                            last_sync = Instant::now();
+                            let keep_titles = current.as_ref().is_some_and(|s| s.window_tracking_enabled);
+                            capture.sync(keep_titles, |batch| url_upload(&api, &token, batch));
+                        }
+                    }
+                    if !sleep_unless_stopped(&stopped, Duration::from_secs(1)) {
+                        if let Some(capture) = url.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                            capture.stop();
+                        }
+                        return;
+                    }
+                }
+            });
+        }
+
         // Upload tick.
         {
             let (stopped, queue) = (stopped.clone(), queue.clone());
@@ -206,7 +277,7 @@ impl Agent {
 
         // Heartbeat: immediately, then every minute.
         {
-            let (stopped, api) = (stopped.clone(), api.clone());
+            let (stopped, api, token) = (stopped.clone(), api.clone(), token.clone());
             let display_session = cfg!(target_os = "linux").then(|| {
                 capture::describe_display_session(
                     std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
@@ -215,6 +286,7 @@ impl Agent {
             });
             #[cfg(target_os = "linux")]
             let (x11_state, atspi) = (if x11.is_some() { SourceState::Up } else { SourceState::Down }, atspi.clone());
+            let url = url.clone();
             std::thread::spawn(move || loop {
                 #[cfg(target_os = "linux")]
                 let health = capture::assess_linux_app_capture(
@@ -224,7 +296,8 @@ impl Agent {
                 );
                 #[cfg(not(target_os = "linux"))]
                 let health: Option<capture::CaptureHealth> = None;
-                let body = capture::heartbeat_body(app_version, health.as_ref(), display_session.as_deref());
+                let url_health = url.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|u| u.health());
+                let body = capture::heartbeat_body(app_version, health.as_ref(), url_health.as_ref(), display_session.as_deref());
                 if std::env::var_os("HIDAY_DEBUG_HEARTBEAT").is_some() {
                     eprintln!("heartbeat {body}");
                 }
@@ -238,7 +311,7 @@ impl Agent {
             });
         }
 
-        Self { stopped, queue, settings, data_dir: data_dir.to_path_buf(), owner }
+        Self { stopped, queue, settings, data_dir: data_dir.to_path_buf(), owner, url, api, token }
     }
 
     pub fn settings(&self) -> Option<CaptureSettings> {
@@ -248,6 +321,18 @@ impl Agent {
     /// Items still waiting to upload.
     pub fn pending_uploads(&self) -> usize {
         self.queue.pending_count()
+    }
+
+    /// URL sessions waiting to sync.
+    pub fn pending_url_sessions(&self) -> usize {
+        self.url.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |u| u.pending())
+    }
+
+    /// Sleep and wake, for URL time (it never accrues while asleep).
+    pub fn set_awake(&self, awake: bool) {
+        if let Some(capture) = self.url.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            capture.set_awake(awake);
+        }
     }
 
     /// Screenshots, and everything else, waiting to upload.
@@ -279,7 +364,22 @@ impl Agent {
     /// Best effort, backoff ignored: push out what's queued. Returns what's left.
     pub fn flush_now(&self) -> usize {
         self.queue.flush_all_now();
-        self.queue.pending_count()
+        self.sync_urls_now();
+        self.queue.pending_count() + self.pending_url_sessions()
+    }
+
+    /// Closes the open URL session and syncs everything ended (sign-out).
+    fn sync_urls_now(&self) {
+        let capture = self.url.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(capture) = capture {
+            capture.set_timer_running(false);
+            let keep_titles = self.settings().is_some_and(|s| s.window_tracking_enabled);
+            while capture.pending() > 0 {
+                if !matches!(capture.sync(keep_titles, |batch| url_upload(&self.api, &self.token, batch)), SyncAttempt::Acked(ref ids) if !ids.is_empty()) {
+                    break;
+                }
+            }
+        }
     }
 
     pub fn stop(&self) {
@@ -293,6 +393,19 @@ impl Agent {
     pub fn stop_and_flush(&self) {
         self.stop();
         self.queue.flush_all_now();
+        self.sync_urls_now();
+    }
+}
+
+/// One URL sync request; the older-backend fallback wraps this.
+fn url_upload(api: &ApiClient, token: &str, batch: &[crate::url::UrlSession]) -> SyncAttempt {
+    match api.sync_url_sessions(token, batch) {
+        Ok(acked) => SyncAttempt::Acked(acked),
+        Err(ApiError::Http { status, message }) => {
+            eprintln!("url sync: batch of {} refused with HTTP {status}: {message}", batch.len());
+            SyncAttempt::Failed { status: Some(status) }
+        }
+        Err(_) => SyncAttempt::Failed { status: None },
     }
 }
 

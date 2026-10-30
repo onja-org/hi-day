@@ -1,0 +1,292 @@
+//! URL capture for a signed-in session — the counterparts of
+//! `resolver-orchestrator.ts`, `url-capture-service.ts`,
+//! `heartbeat-scheduler.ts`, `power-adapter.ts` (its idle half) and
+//! `resolver-health.ts` / `url-capture-health.ts`.
+//!
+//! A focus event from the side-car reports `FocusChanged` and resolves the
+//! window at once; then every 5s while a browser is focused (single-page
+//! apps change the address bar without a focus change — this is how
+//! they're caught). Readings are normalized, then fed to the engine with
+//! the real clock; whatever it emits goes to the store, which syncs.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+
+use super::engine::{Clock, EngineOptions, Event, FocusTarget, Reading, SessionEngine};
+use super::normalize::{normalize, QueryPolicy};
+use super::resolver::{error_code, ManagerEvent, ResolverManager, SpawnConfig};
+use super::store::{sync_once, SyncAttempt, UrlStore, DB_FILE};
+use super::Source;
+use crate::capture::CaptureHealth;
+
+/// While a browser is focused (URL_TRACKING_CONTEXT.md "heartbeat re-read").
+const HEARTBEAT: Duration = Duration::from_secs(5);
+/// URL time stops accruing after this long without input — separate from
+/// the timer's own idle policy, as in the Electron agent's PowerAdapter.
+const IDLE_THRESHOLD: Duration = Duration::from_secs(120);
+const IDLE_POLL: Duration = Duration::from_secs(5);
+/// Failure codes that mean "a browser, but its address can't be read":
+/// kept as URL-unknown time rather than dropped (docs/adr/0027).
+const UNREADABLE_CODES: [&str; 3] = ["no-address-bar", "consent-denied", "unsupported-browser"];
+
+#[derive(Deserialize)]
+struct RegistryEntry {
+    #[serde(rename = "match", default)]
+    matches: std::collections::HashMap<String, String>,
+}
+
+/// The browser key for a focused app ("google-chrome" → "chrome"), from
+/// the shared registry; `None` for anything that isn't a known browser.
+pub fn identify_browser(app: &str) -> Option<String> {
+    static REGISTRY: OnceLock<std::collections::HashMap<String, RegistryEntry>> = OnceLock::new();
+    let registry = REGISTRY.get_or_init(|| serde_json::from_str(include_str!("data/browser-registry.json")).unwrap_or_default());
+    let platform = if cfg!(target_os = "windows") { "win32" } else if cfg!(target_os = "macos") { "darwin" } else { "linux" };
+    let name = if platform == "linux" { app.trim().to_lowercase().split_whitespace().collect::<Vec<_>>().join("-") } else { app.to_owned() };
+    registry.iter().find(|(_, e)| e.matches.get(platform).is_some_and(|m| *m == name)).map(|(k, _)| k.clone())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lifecycle {
+    Starting,
+    Ready,
+    Restarting,
+    Degraded,
+}
+
+struct Health {
+    state: Lifecycle,
+    caps: Option<Vec<String>>,
+    last_error_detail: Option<String>,
+}
+
+pub struct UrlCapture {
+    engine: Mutex<SessionEngine>,
+    store: UrlStore,
+    started: Instant,
+    manager: Mutex<Option<ResolverManager>>,
+    focus: Mutex<Option<(i64, i64, String)>>,
+    browser_focused: AtomicBool,
+    health: Mutex<Health>,
+    stopped: AtomicBool,
+    platform_source: Source,
+}
+
+impl UrlCapture {
+    /// Opens the store and starts the side-car. `timer_running` seeds the
+    /// engine so a capture started mid-timer accrues straight away.
+    pub fn start(data_dir: &std::path::Path, device_id: &str, resolver: SpawnConfig, timer_running: bool) -> Option<Arc<Self>> {
+        let store = UrlStore::open(&data_dir.join(DB_FILE)).map_err(|e| eprintln!("url capture: could not open its store: {e}")).ok()?;
+        let capture = Arc::new(Self {
+            engine: Mutex::new(SessionEngine::new(EngineOptions::new(device_id, || uuid::Uuid::new_v4().to_string()))),
+            store,
+            started: Instant::now(),
+            manager: Mutex::new(None),
+            focus: Mutex::new(None),
+            browser_focused: AtomicBool::new(false),
+            health: Mutex::new(Health { state: Lifecycle::Starting, caps: None, last_error_detail: None }),
+            stopped: AtomicBool::new(false),
+            platform_source: Source::Atspi,
+        });
+        capture.report(Event::TimerStateChanged { running: timer_running });
+
+        let weak = Arc::downgrade(&capture);
+        let manager = ResolverManager::start(resolver, move |event| {
+            if let Some(capture) = weak.upgrade() {
+                capture.on_manager_event(event);
+            }
+        });
+        *capture.manager.lock().unwrap_or_else(|e| e.into_inner()) = Some(manager);
+
+        // Heartbeat re-read, only while a browser is focused.
+        let weak = Arc::downgrade(&capture);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(HEARTBEAT);
+            let Some(capture) = weak.upgrade() else { return };
+            if capture.stopped.load(Ordering::SeqCst) {
+                return;
+            }
+            capture.report(Event::Heartbeat);
+            if capture.browser_focused.load(Ordering::SeqCst) {
+                capture.resolve_focused();
+            }
+        });
+
+        // Idle, from the same OS reading the timer's idle detection uses.
+        let weak = Arc::downgrade(&capture);
+        std::thread::spawn(move || {
+            let mut idle = false;
+            loop {
+                std::thread::sleep(IDLE_POLL);
+                let Some(capture) = weak.upgrade() else { return };
+                if capture.stopped.load(Ordering::SeqCst) {
+                    return;
+                }
+                let now_idle = crate::os::system_idle().is_some_and(|d| d >= IDLE_THRESHOLD);
+                if now_idle != idle {
+                    idle = now_idle;
+                    capture.report(Event::IdleChanged(idle));
+                }
+            }
+        });
+
+        // Sessions are cut at local midnight, for per-day reporting.
+        let weak = Arc::downgrade(&capture);
+        std::thread::spawn(move || loop {
+            let now = chrono::Local::now();
+            let midnight = (now.date_naive() + chrono::Days::new(1)).and_hms_opt(0, 0, 0).unwrap_or_default();
+            let wait = (midnight - now.naive_local()).to_std().unwrap_or(Duration::from_secs(60));
+            std::thread::sleep(wait.min(Duration::from_secs(60)));
+            let Some(capture) = weak.upgrade() else { return };
+            if capture.stopped.load(Ordering::SeqCst) {
+                return;
+            }
+            if chrono::Local::now().date_naive() != now.date_naive() {
+                capture.report(Event::DayBoundaryCrossed);
+            }
+        });
+        Some(capture)
+    }
+
+    fn clock(&self) -> Clock {
+        let now = chrono::Local::now();
+        Clock {
+            monotonic_ms: self.started.elapsed().as_millis() as i64,
+            wall_clock_ms: now.timestamp_millis(),
+            // As JS getTimezoneOffset(): UTC minus local, so UTC+3 is -180.
+            tz_offset_min: -now.offset().local_minus_utc() / 60,
+        }
+    }
+
+    /// Feeds one event to the engine and stores whatever it emits.
+    pub fn report(&self, event: Event) {
+        let outputs = self.engine.lock().unwrap_or_else(|e| e.into_inner()).process(&event, self.clock());
+        for output in outputs {
+            if let Err(e) = self.store.upsert(&output.session) {
+                eprintln!("url capture: {e}");
+            }
+            if std::env::var_os("HIDAY_DEBUG_URL").is_some() {
+                // Host only: full URLs never go to the log (URL_TRACKING_CONTEXT.md).
+                eprintln!(
+                    "url capture: {:?} {} host={} activeMs={} confidence={:?}",
+                    output.kind, output.session.id, output.session.host, output.session.active_ms, output.session.confidence
+                );
+            }
+        }
+    }
+
+    pub fn set_timer_running(&self, running: bool) {
+        self.report(Event::TimerStateChanged { running });
+    }
+
+    pub fn set_awake(&self, awake: bool) {
+        self.report(Event::PowerStateChanged { awake });
+    }
+
+    fn on_manager_event(&self, event: ManagerEvent) {
+        match event {
+            ManagerEvent::Ready { caps, .. } => {
+                let mut h = self.health.lock().unwrap_or_else(|e| e.into_inner());
+                h.state = Lifecycle::Ready;
+                h.caps = Some(caps);
+                h.last_error_detail = None;
+            }
+            ManagerEvent::Focus { pid, hwnd, app } => {
+                *self.focus.lock().unwrap_or_else(|e| e.into_inner()) = Some((pid, hwnd, app.clone()));
+                self.report(Event::FocusChanged(Some(FocusTarget { browser: app, pid, hwnd })));
+                self.browser_focused.store(true, Ordering::SeqCst);
+                self.resolve_focused();
+            }
+            ManagerEvent::Error { detail, .. } => {
+                self.health.lock().unwrap_or_else(|e| e.into_inner()).last_error_detail = Some(detail);
+            }
+            ManagerEvent::Restarting { .. } => self.health.lock().unwrap_or_else(|e| e.into_inner()).state = Lifecycle::Restarting,
+            ManagerEvent::Degraded { reason } => {
+                eprintln!("url capture: {reason}");
+                self.health.lock().unwrap_or_else(|e| e.into_inner()).state = Lifecycle::Degraded;
+                self.browser_focused.store(false, Ordering::SeqCst);
+            }
+        }
+    }
+
+    fn resolve_focused(&self) {
+        let Some((pid, hwnd, app)) = self.focus.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
+        let Some(manager) = self.manager.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
+        match manager.resolve(pid, hwnd) {
+            Ok(resolved) => {
+                let Ok(normalized) = normalize(&resolved.url, QueryPolicy::Keep) else { return };
+                self.report(Event::UrlResolved(Reading {
+                    pid,
+                    hwnd,
+                    url: normalized.url,
+                    host: normalized.host,
+                    path: normalized.path,
+                    title: Some(resolved.title).filter(|t| !t.is_empty()),
+                    browser: resolved.browser,
+                    private: resolved.private,
+                    source: resolved.source,
+                    confidence: resolved.confidence,
+                }));
+            }
+            Err(message) => {
+                let code = error_code(&message);
+                if UNREADABLE_CODES.contains(&code.as_str()) {
+                    if let Some(browser) = identify_browser(&app) {
+                        self.report(Event::UrlUnreadable { pid, hwnd, browser, source: self.platform_source });
+                    }
+                }
+            }
+        }
+    }
+
+    /// For the heartbeat's URL-capture fields; `None` while starting.
+    pub fn health(&self) -> Option<CaptureHealth> {
+        let h = self.health.lock().unwrap_or_else(|e| e.into_inner());
+        match h.state {
+            Lifecycle::Starting => None,
+            Lifecycle::Degraded => Some(CaptureHealth {
+                status: "unavailable",
+                detail: Some("The website reader kept stopping and has been switched off until the app restarts.".into()),
+            }),
+            _ if h.caps.as_ref().is_some_and(|c| !c.iter().any(|c| c == "url")) => Some(CaptureHealth {
+                status: "unavailable",
+                detail: Some(h.last_error_detail.clone().unwrap_or_else(|| "Website tracking is not available on this device.".into())),
+            }),
+            _ => Some(CaptureHealth { status: "ok", detail: None }),
+        }
+    }
+
+    pub fn pending(&self) -> usize {
+        self.store.count_pending()
+    }
+
+    /// One sync pass through `send`.
+    pub fn sync(&self, keep_titles: bool, send: impl FnMut(&[super::UrlSession]) -> SyncAttempt) -> SyncAttempt {
+        sync_once(&self.store, keep_titles, send)
+    }
+
+    /// Closes whatever is open (as a timer stop) and stops the side-car.
+    pub fn stop(&self) {
+        self.report(Event::TimerStateChanged { running: false });
+        self.stopped.store(true, Ordering::SeqCst);
+        if let Some(manager) = self.manager.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            manager.stop();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identifies_browsers_from_the_shared_registry() {
+        if cfg!(target_os = "linux") {
+            assert_eq!(identify_browser("google-chrome").as_deref(), Some("chrome"));
+            assert_eq!(identify_browser("Google Chrome").as_deref(), Some("chrome"));
+            assert_eq!(identify_browser("gnome-terminal"), None);
+        }
+    }
+}
