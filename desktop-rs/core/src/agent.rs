@@ -28,8 +28,15 @@ fn resolver_spawn_config() -> Option<SpawnConfig> {
         let command = parts.next()?.into();
         return Some(SpawnConfig { command, args: parts.map(str::to_owned).collect() });
     }
-    // current_exe, never a relative path: an AppImage's mount point moves.
-    Some(SpawnConfig { command: std::env::current_exe().ok()?, args: vec!["--resolver".into()] })
+    // Never a relative path (an AppImage's mount point moves). On Linux,
+    // /proc/self/exe rather than current_exe(): once an update replaces the
+    // binary on disk, current_exe() names a deleted file and every restart
+    // of the side-car fails; /proc/self/exe still opens the running one.
+    #[cfg(target_os = "linux")]
+    let command = std::path::PathBuf::from("/proc/self/exe");
+    #[cfg(not(target_os = "linux"))]
+    let command = std::env::current_exe().ok()?;
+    Some(SpawnConfig { command, args: vec!["--resolver".into()] })
 }
 
 const QUEUE_FILE: &str = "offline-queue.db";
@@ -218,6 +225,7 @@ impl Agent {
                 (stopped.clone(), settings.clone(), tracker.clone(), url.clone(), api.clone(), token.clone());
             let data_dir = data_dir.to_path_buf();
             let device_id = tracker.session().device_id.clone();
+            let owner = owner.clone();
             std::thread::spawn(move || {
                 let mut was_tracking = None;
                 let mut last_sync = Instant::now();
@@ -229,7 +237,7 @@ impl Agent {
                     let mut slot = url.lock().unwrap_or_else(|e| e.into_inner());
                     match (wanted, slot.as_ref()) {
                         (true, None) => {
-                            *slot = resolver_spawn_config().and_then(|r| UrlCapture::start(&data_dir, &device_id, r, tracking));
+                            *slot = resolver_spawn_config().and_then(|r| UrlCapture::start(&data_dir, &device_id, &owner, r, tracking));
                             was_tracking = Some(tracking);
                         }
                         (false, Some(capture)) => {

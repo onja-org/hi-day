@@ -33,6 +33,13 @@ const MIGRATIONS: &[(&str, &str)] = &[(
        synced_at INTEGER
      );
      CREATE INDEX idx_url_sessions_pending_sync ON url_sessions(ended_at, synced_at);",
+), (
+    // Whose browsing this is. The backend files a session under whichever
+    // device uploads it (it ignores the payload's deviceId), so an unsynced
+    // session must never go up under another person's sign-in. Nullable:
+    // rows written before this (or by the Electron agent) have none.
+    "0002_add_owner",
+    "ALTER TABLE url_sessions ADD COLUMN owner TEXT;",
 )];
 
 pub struct UrlStore {
@@ -84,6 +91,11 @@ impl UrlStore {
     /// Refuses a private session that still carries a URL: the engine must
     /// have stripped it, and storing it anyway is the one unforgivable leak.
     pub fn upsert(&self, s: &UrlSession) -> Result<(), String> {
+        self.upsert_owned(s, None)
+    }
+
+    /// As `upsert`, recording whose session it is (the account's email).
+    pub fn upsert_owned(&self, s: &UrlSession, owner: Option<&str>) -> Result<(), String> {
         if s.private == Some(true) && (!s.url.is_empty() || !s.host.is_empty()) {
             return Err(format!("refusing to store private session {} with a url/host", s.id));
         }
@@ -91,17 +103,17 @@ impl UrlStore {
             .execute(
                 "INSERT INTO url_sessions
                    (id, url, host, path, title, browser, is_private, device_id,
-                    started_at, ended_at, active_ms, tz_offset_min, source, confidence, synced_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL)
+                    started_at, ended_at, active_ms, tz_offset_min, source, confidence, synced_at, owner)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL, ?15)
                  ON CONFLICT(id) DO UPDATE SET
                    url = excluded.url, host = excluded.host, path = excluded.path, title = excluded.title,
                    browser = excluded.browser, is_private = excluded.is_private, device_id = excluded.device_id,
                    started_at = excluded.started_at, ended_at = excluded.ended_at, active_ms = excluded.active_ms,
                    tz_offset_min = excluded.tz_offset_min, source = excluded.source,
-                   confidence = excluded.confidence, synced_at = NULL",
+                   confidence = excluded.confidence, synced_at = NULL, owner = excluded.owner",
                 params![
                     s.id, s.url, s.host, s.path, s.title, s.browser, s.private.map(i64::from), s.device_id,
-                    s.started_at, s.ended_at, s.active_ms, s.tz_offset_min, wire(&s.source), wire(&s.confidence)
+                    s.started_at, s.ended_at, s.active_ms, s.tz_offset_min, wire(&s.source), wire(&s.confidence), owner
                 ],
             )
             .map(|_| ())
@@ -157,6 +169,19 @@ impl UrlStore {
     pub fn clear(&self) {
         let _ = self.conn().execute("DELETE FROM url_sessions", []);
     }
+
+    /// Deletes unsynced sessions that aren't `owner`'s: they can never be
+    /// uploaded safely. Untagged rows count as `owner`'s only when they're
+    /// from this same device (written before owners were recorded).
+    pub fn drop_foreign(&self, owner: &str, device_id: &str) -> usize {
+        self.conn()
+            .execute(
+                "DELETE FROM url_sessions WHERE synced_at IS NULL
+                   AND NOT (owner IS ?1 OR (owner IS NULL AND device_id IS ?2))",
+                params![owner, device_id],
+            )
+            .unwrap_or(0)
+    }
 }
 
 /// What one upload attempt said.
@@ -193,7 +218,11 @@ pub fn sync_with_older_backend_fallback(batch: &[UrlSession], mut send: impl FnM
 
 /// One sync pass: a batch of pending sessions up, the acked ones marked.
 /// Titles are left out when the org has window titles off, as they promise.
-pub fn sync_once(store: &UrlStore, keep_titles: bool, mut send: impl FnMut(&[UrlSession]) -> SyncAttempt) -> SyncAttempt {
+pub fn sync_once(store: &UrlStore, owner: &str, device_id: &str, keep_titles: bool, mut send: impl FnMut(&[UrlSession]) -> SyncAttempt) -> SyncAttempt {
+    let dropped = store.drop_foreign(owner, device_id);
+    if dropped > 0 {
+        eprintln!("url sync: dropped {dropped} unsynced session(s) recorded under another account");
+    }
     let mut batch = store.pending(SYNC_BATCH);
     if batch.is_empty() {
         return SyncAttempt::Acked(Vec::new());
@@ -267,12 +296,30 @@ mod tests {
         let store = UrlStore::in_memory().unwrap();
         store.upsert(&session("a", Some(2))).unwrap();
         let mut seen = Vec::new();
-        sync_once(&store, false, |batch| {
+        sync_once(&store, "o", "d", false, |batch| {
             seen = batch.to_vec();
             SyncAttempt::Acked(vec!["a".into()])
         });
         assert_eq!(seen[0].title, None);
         assert_eq!(store.count_pending(), 0);
+    }
+
+    #[test]
+    fn never_syncs_another_accounts_sessions_and_keeps_its_own_across_re_pairing() {
+        let store = UrlStore::in_memory().unwrap();
+        store.upsert_owned(&session("ada-1", Some(2)), Some("ada@x")).unwrap();
+        store.upsert_owned(&session("bob-1", Some(2)), Some("bob@x")).unwrap();
+        // Written before owners were recorded, on this device and another.
+        store.upsert(&UrlSession { device_id: "this".into(), ..session("old-here", Some(2)) }).unwrap();
+        store.upsert(&UrlSession { device_id: "elsewhere".into(), ..session("old-there", Some(2)) }).unwrap();
+        let mut sent = Vec::new();
+        sync_once(&store, "ada@x", "this", true, |batch| {
+            sent = batch.iter().map(|s| s.id.clone()).collect();
+            SyncAttempt::Acked(sent.clone())
+        });
+        sent.sort();
+        assert_eq!(sent, vec!["ada-1", "old-here"]);
+        assert_eq!(store.count_pending(), 0, "bob's and the other device's are gone, not waiting");
     }
 
     #[test]

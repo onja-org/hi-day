@@ -63,6 +63,9 @@ struct Health {
 }
 
 pub struct UrlCapture {
+    /// The signed-in account (email): stamped on every session stored.
+    owner: String,
+    device_id: String,
     engine: Mutex<SessionEngine>,
     store: UrlStore,
     started: Instant,
@@ -72,14 +75,18 @@ pub struct UrlCapture {
     health: Mutex<Health>,
     stopped: AtomicBool,
     platform_source: Source,
+    /// Itself, for handing work to other threads from a callback.
+    this: Mutex<std::sync::Weak<UrlCapture>>,
 }
 
 impl UrlCapture {
     /// Opens the store and starts the side-car. `timer_running` seeds the
     /// engine so a capture started mid-timer accrues straight away.
-    pub fn start(data_dir: &std::path::Path, device_id: &str, resolver: SpawnConfig, timer_running: bool) -> Option<Arc<Self>> {
+    pub fn start(data_dir: &std::path::Path, device_id: &str, owner: &str, resolver: SpawnConfig, timer_running: bool) -> Option<Arc<Self>> {
         let store = UrlStore::open(&data_dir.join(DB_FILE)).map_err(|e| eprintln!("url capture: could not open its store: {e}")).ok()?;
         let capture = Arc::new(Self {
+            owner: owner.to_owned(),
+            device_id: device_id.to_owned(),
             engine: Mutex::new(SessionEngine::new(EngineOptions::new(device_id, || uuid::Uuid::new_v4().to_string()))),
             store,
             started: Instant::now(),
@@ -89,7 +96,9 @@ impl UrlCapture {
             health: Mutex::new(Health { state: Lifecycle::Starting, caps: None, last_error_detail: None }),
             stopped: AtomicBool::new(false),
             platform_source: Source::Atspi,
+            this: Mutex::new(std::sync::Weak::new()),
         });
+        *capture.this.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&capture);
         capture.report(Event::TimerStateChanged { running: timer_running });
 
         let weak = Arc::downgrade(&capture);
@@ -164,7 +173,7 @@ impl UrlCapture {
     pub fn report(&self, event: Event) {
         let outputs = self.engine.lock().unwrap_or_else(|e| e.into_inner()).process(&event, self.clock());
         for output in outputs {
-            if let Err(e) = self.store.upsert(&output.session) {
+            if let Err(e) = self.store.upsert_owned(&output.session, Some(&self.owner)) {
                 eprintln!("url capture: {e}");
             }
             if std::env::var_os("HIDAY_DEBUG_URL").is_some() {
@@ -194,10 +203,17 @@ impl UrlCapture {
                 h.last_error_detail = None;
             }
             ManagerEvent::Focus { pid, hwnd, app } => {
+                if std::env::var_os("HIDAY_DEBUG_URL").is_some() {
+                    eprintln!("url capture: focus {app}");
+                }
                 *self.focus.lock().unwrap_or_else(|e| e.into_inner()) = Some((pid, hwnd, app.clone()));
                 self.report(Event::FocusChanged(Some(FocusTarget { browser: app, pid, hwnd })));
                 self.browser_focused.store(true, Ordering::SeqCst);
-                self.resolve_focused();
+                // Never on this thread: it's the manager's stdout reader, the
+                // only one that can deliver the reply this resolve waits for.
+                if let Some(capture) = self.this.lock().unwrap_or_else(|e| e.into_inner()).upgrade() {
+                    std::thread::spawn(move || capture.resolve_focused());
+                }
             }
             ManagerEvent::Error { detail, .. } => {
                 self.health.lock().unwrap_or_else(|e| e.into_inner()).last_error_detail = Some(detail);
@@ -216,7 +232,15 @@ impl UrlCapture {
         let Some(manager) = self.manager.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
         match manager.resolve(pid, hwnd) {
             Ok(resolved) => {
-                let Ok(normalized) = normalize(&resolved.url, QueryPolicy::Keep) else { return };
+                let normalized = match normalize(&resolved.url, QueryPolicy::Keep) {
+                    Ok(n) => n,
+                    Err(reason) => {
+                        if std::env::var_os("HIDAY_DEBUG_URL").is_some() {
+                            eprintln!("url capture: reading rejected ({reason:?}) for {app}");
+                        }
+                        return;
+                    }
+                };
                 self.report(Event::UrlResolved(Reading {
                     pid,
                     hwnd,
@@ -232,6 +256,9 @@ impl UrlCapture {
             }
             Err(message) => {
                 let code = error_code(&message);
+                if std::env::var_os("HIDAY_DEBUG_URL").is_some() {
+                    eprintln!("url capture: resolve failed [{code}] for {app}");
+                }
                 if UNREADABLE_CODES.contains(&code.as_str()) {
                     if let Some(browser) = identify_browser(&app) {
                         self.report(Event::UrlUnreadable { pid, hwnd, browser, source: self.platform_source });
@@ -264,7 +291,7 @@ impl UrlCapture {
 
     /// One sync pass through `send`.
     pub fn sync(&self, keep_titles: bool, send: impl FnMut(&[super::UrlSession]) -> SyncAttempt) -> SyncAttempt {
-        sync_once(&self.store, keep_titles, send)
+        sync_once(&self.store, &self.owner, &self.device_id, keep_titles, send)
     }
 
     /// Closes whatever is open (as a timer stop) and stops the side-car.
