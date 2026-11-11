@@ -11,7 +11,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::{CompletedTotals, IdlePolicy, Project, TimeEntry};
+use crate::api::{CompletedTotals, IdlePolicy, Project, Task, TimeEntry};
 use crate::pending::RunningEntryStore;
 
 const FILE_NAME: &str = "offline-cache.json";
@@ -32,6 +32,8 @@ pub struct CacheState {
     /// to: offline shows what was tracked, and a new morning shows nothing
     /// rather than yesterday's.
     pub today: Option<TodayTotals>,
+    /// Each project's open tasks, as last listed.
+    pub tasks: std::collections::HashMap<String, Vec<Task>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

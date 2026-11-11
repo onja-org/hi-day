@@ -1,4 +1,4 @@
-import { ListView, AboutSlint, Spinner, Palette } from "std-widgets.slint";
+import { ListView, AboutSlint, Spinner, Palette, LineEdit } from "std-widgets.slint";
 
 // Brand tokens, from desktop/src/renderer/styles.css.
 global Theme {
@@ -80,6 +80,50 @@ component LinkText inherits Text {
     accessible-action-default => { root.clicked(); }
     color: touch.has-hover ? Theme.volt : Theme.ink-muted;
     font-size: 13px;
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export struct TaskItem {
+    id: string,
+    name: string,
+    /// Description, or when it was created and updated.
+    detail: string,
+    selected: bool,
+}
+
+component TaskRow inherits Rectangle {
+    in property <TaskItem> task;
+    callback clicked();
+    accessible-role: list-item;
+    accessible-label: root.task.name;
+    accessible-item-selected: root.task.selected;
+    accessible-action-default => { root.clicked(); }
+    min-height: 40px;
+    border-radius: 8px;
+    background: root.task.selected ? #eef1ff : touch.has-hover ? #f1efe9 : transparent;
+    VerticalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        alignment: center;
+        Text {
+            text: root.task.name;
+            color: Theme.ink;
+            font-size: 14px;
+            font-weight: root.task.selected ? 600 : 400;
+            overflow: elide;
+        }
+        if root.task.detail != "": Text {
+            text: root.task.detail;
+            color: Theme.ink-muted;
+            font-size: 12px;
+            overflow: elide;
+        }
+    }
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
@@ -208,6 +252,16 @@ export component AppWindow inherits Window {
     in property <string> clock-label;
     /// Every project's time today; empty while it isn't known.
     in property <string> today-total;
+    /// The task the clock is on, or play would start on: "No task".
+    in property <string> task-label;
+    in property <bool> task-panel;
+    in property <string> task-panel-project;
+    in property <[TaskItem]> task-items;
+    callback open-task-panel();
+    callback close-task-panel();
+    /// "" is "No task".
+    callback choose-task(string);
+    callback task-search(string);
 
     // Offline: actions are queued and replayed once the server is back.
     in property <bool> offline;
@@ -542,6 +596,20 @@ export component AppWindow inherits Window {
                         font-weight: 700;
                         horizontal-alignment: center;
                     }
+                    if root.projects-enabled && root.clock-label != "": Text {
+                        text: root.task-label + "  ▾";
+                        color: #e8e6f0;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        accessible-role: button;
+                        accessible-label: "Task: " + root.task-label;
+                        accessible-description: "Choose a task";
+                        accessible-action-default => { root.open-task-panel(); }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-task-panel(); }
+                        }
+                    }
                     // With Projects off the clock already is the day's total.
                     if root.projects-enabled && root.today-total != "": Text {
                         text: "Today " + root.today-total;
@@ -572,6 +640,50 @@ export component AppWindow inherits Window {
                     selected: project.id == root.selected-project-id;
                     tracking: root.running && project.id == root.tracking-project-id;
                     clicked => { root.select-project(project.id); }
+                }
+            }
+        }
+    }
+
+    // Over everything, as the Electron agent's task panel is.
+    if root.view == "main" && root.task-panel: Rectangle {
+        background: #12111766;
+        TouchArea { clicked => { root.close-task-panel(); } }
+        Rectangle {
+            x: 16px;
+            y: 60px;
+            width: parent.width - 32px;
+            height: parent.height - 90px;
+            background: white;
+            border-radius: 14px;
+            TouchArea { }
+            VerticalLayout {
+                padding: 14px;
+                spacing: 10px;
+                HorizontalLayout {
+                    Text {
+                        text: root.task-panel-project;
+                        color: Theme.ink;
+                        font-size: 15px;
+                        font-weight: 700;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    LinkText {
+                        text: "Close";
+                        clicked => { root.close-task-panel(); }
+                    }
+                }
+                LineEdit {
+                    placeholder-text: "Search tasks";
+                    edited(text) => { root.task-search(text); }
+                }
+                ListView {
+                    vertical-stretch: 1;
+                    for task in root.task-items: TaskRow {
+                        task: task;
+                        clicked => { root.choose-task(task.id); }
+                    }
                 }
             }
         }

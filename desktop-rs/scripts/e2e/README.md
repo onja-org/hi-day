@@ -93,6 +93,17 @@ About 1½ minutes, needs `HIDAY_E2E_PROJECT_2`.
 - **E.** After a relaunch, play still resumes the last project.
 - **F.** The organisation's zone is set to one whose day began 30–100 minutes ago, and the running entry is moved back 2 hours. The next refresh splits it, as Electron does at midnight. The zone is restored on exit.
 
+## Tasks: `tasks.sh`
+
+About 40 s. It adds two tasks ("E2E task Alpha" and "E2E task Beta") to the project for the run, and removes them and their entries on exit.
+
+- **A.** A row starts with no task.
+- **B.** Choosing a task while running switches to it, so the time so far stays on the old one.
+- **C.** A task chosen while stopped is what play starts on.
+- **D.** After a relaunch, play resumes the last project's task.
+
+The task line's accessible name is "Task: <name>". `ui.py click-prefix "Task: "` clicks it whatever the task.
+
 ## Signing out with unsent changes: `signout-warning.sh`
 
 Covers:

@@ -35,10 +35,11 @@ def main():
             extra += " [disabled]" if not states.contains(Atspi.StateType.ENABLED) and role == "push button" else ""
             if name or role in ("frame", "window", "list", "list item", "push button"):
                 print("  " * d + f"{role}: {name!r}{extra}")
-    elif cmd == "click":
+    elif cmd in ("click", "click-prefix"):
         target = sys.argv[3]
+        matches = (lambda name: name.startswith(target)) if cmd == "click-prefix" else (lambda name: name == target)
         for n, _ in walk(app):
-            if n.get_name() == target and n.get_role_name() in ("push button", "list item"):
+            if matches(n.get_name() or "") and n.get_role_name() in ("push button", "list item"):
                 ai = n.get_action_iface()
                 if ai and ai.get_n_actions() > 0:
                     ai.do_action(0)

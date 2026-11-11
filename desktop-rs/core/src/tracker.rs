@@ -378,6 +378,21 @@ impl Tracker {
         Ok(Fetched { projects_enabled: enabled, projects, current, idle_policy: policy, day_start_ms, totals })
     }
 
+    /// A project's open tasks; offline, as last listed (none if never).
+    pub fn tasks(&self, project_id: &str) -> ApiResult<Vec<crate::api::Task>> {
+        match self.api.list_tasks(self.token(), project_id) {
+            Ok(tasks) => {
+                let open: Vec<_> = tasks.into_iter().filter(|t| t.status != "closed").collect();
+                self.cache.update(|c| {
+                    c.tasks.insert(project_id.to_owned(), open.clone());
+                });
+                Ok(open)
+            }
+            Err(ApiError::Unreachable(_)) => Ok(self.cache.read().tasks.get(project_id).cloned().unwrap_or_default()),
+            Err(e) => Err(e),
+        }
+    }
+
     /// The project (and task) the timer last ran on for this person.
     pub fn last_project(&self) -> Option<(String, Option<String>)> {
         let last: LastProject = serde_json::from_slice(&std::fs::read(self.data_dir.join(LAST_PROJECT_FILE)).ok()?).ok()?;

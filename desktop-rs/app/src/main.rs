@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use hiday_core::agent::Agent;
-use hiday_core::api::{ApiClient, ApiError, CompletedTotals, CurrentTimer, IdlePolicy, PairingPoll, Project, TimeEntry};
+use hiday_core::api::{ApiClient, ApiError, CompletedTotals, CurrentTimer, IdlePolicy, PairingPoll, Project, Task, TimeEntry};
 use hiday_core::capture::{self, CaptureSettings};
 use hiday_core::idle::{self, IdleAction, IdleDetector, IdleHold};
 use hiday_core::session::{Session, SessionStore};
@@ -115,6 +115,13 @@ struct State {
     last_project: Option<(String, Option<String>)>,
     /// A day-boundary split is on its way: don't ask for another.
     splitting: bool,
+    /// The open tasks of `tasks_project`, as last listed.
+    tasks: Vec<Task>,
+    tasks_project: Option<String>,
+    tasks_loading: Option<String>,
+    /// A task chosen while stopped: the next play on its project starts on it.
+    pending_task: Option<(String, Option<String>)>,
+    task_query: String,
     pairing_cancelled: Option<Arc<AtomicBool>>,
 }
 
@@ -188,10 +195,14 @@ fn show_login(error: &str) {
         s.blocked = None;
         s.totals = None;
         s.last_project = None;
+        s.tasks.clear();
+        s.tasks_project = None;
+        s.pending_task = None;
     });
     let w = window();
     w.set_busy(false);
     w.set_idle_prompt(false);
+    w.set_task_panel(false);
     w.set_sign_out_warning("".into());
     w.set_screenshots_need_grant(false);
     w.set_offline(false);
@@ -385,6 +396,7 @@ fn render_timer() {
         let project_id = s.running.as_ref().and_then(|r| r.entry.project_id.clone()).unwrap_or_default();
         (s.running.is_some(), elapsed, project_id, day, label, s.hold.clone(), notice_expired, shown.unwrap_or_default())
     });
+    render_task_label(&shown);
     if notice_expired {
         w.set_notice("".into());
     }
@@ -418,6 +430,131 @@ fn render_timer() {
         let away = format_hms(Duration::from_secs(idle::away_seconds(&hold, now_ms)));
         if w.get_idle_away() != away.as_str() {
             w.set_idle_away(away.into());
+        }
+    }
+}
+
+// --- Tasks -----------------------------------------------------------------
+
+/// The task the timer is on for `project_id` — or, stopped, the one play
+/// would start on.
+fn current_task_for(s: &State, project_id: &str) -> Option<String> {
+    if let Some(r) = s.running.as_ref().filter(|r| r.entry.project_id.as_deref() == Some(project_id)) {
+        return r.entry.task_id.clone();
+    }
+    if let Some((_, task)) = s.pending_task.as_ref().filter(|(p, _)| p == project_id) {
+        return task.clone();
+    }
+    s.last_project.as_ref().filter(|(p, _)| p == project_id).and_then(|(_, task)| task.clone())
+}
+
+/// The task line under the clock, loading the project's tasks for names.
+fn render_task_label(project_id: &str) {
+    if project_id.is_empty() {
+        return;
+    }
+    let (label, need_load) = with_state(|s| {
+        let loaded = s.tasks_project.as_deref() == Some(project_id);
+        let label = current_task_for(s, project_id)
+            .map(|id| s.tasks.iter().find(|t| t.id == id).map(|t| t.name.clone()).unwrap_or_else(|| if loaded { "No task".into() } else { "Task".into() }))
+            .unwrap_or_else(|| "No task".into());
+        (label, !loaded && s.tasks_loading.as_deref() != Some(project_id))
+    });
+    let w = window();
+    if w.get_task_label() != label.as_str() {
+        w.set_task_label(label.into());
+    }
+    if need_load {
+        load_tasks(project_id.to_owned());
+    }
+}
+
+fn load_tasks(project_id: String) {
+    with_state(|s| s.tasks_loading = Some(project_id.clone()));
+    with_tracker(
+        {
+            let project_id = project_id.clone();
+            move |t| t.tasks(&project_id)
+        },
+        move |result| {
+            with_state(|s| {
+                if s.tasks_loading.as_deref() == Some(&project_id) {
+                    s.tasks_loading = None;
+                }
+            });
+            match result {
+                Ok(tasks) => {
+                    with_state(|s| {
+                        s.tasks = tasks;
+                        s.tasks_project = Some(project_id);
+                    });
+                    render_task_items();
+                    render_timer();
+                }
+                // Tasks are optional: only a sign-out is worth acting on.
+                Err(err @ ApiError::Unauthorized(_)) => handle_api_error(err),
+                Err(e) => eprintln!("could not list tasks: {}", e.message()),
+            }
+        },
+    );
+}
+
+fn open_task_panel() {
+    let Some(project_id) = Some(window().get_selected_project_id().to_string()).filter(|p| !p.is_empty()) else { return };
+    let name = project_name(Some(&project_id));
+    with_state(|s| s.task_query.clear());
+    let w = window();
+    w.set_task_panel_project(name.into());
+    w.set_task_panel(true);
+    // Always re-read on opening: a task added on the web shows up.
+    load_tasks(project_id);
+    render_task_items();
+}
+
+fn render_task_items() {
+    let items = with_state(|s| {
+        let Some(project_id) = s.tasks_project.clone() else { return Vec::new() };
+        let current = current_task_for(s, &project_id);
+        let query = s.task_query.trim().to_lowercase();
+        let mut items = vec![TaskItem { id: "".into(), name: "No task".into(), detail: "".into(), selected: current.is_none() }];
+        items.extend(
+            s.tasks
+                .iter()
+                .filter(|t| query.is_empty() || t.name.to_lowercase().contains(&query) || t.description.as_deref().unwrap_or("").to_lowercase().contains(&query))
+                .map(|t| TaskItem {
+                    id: t.id.clone().into(),
+                    name: t.name.clone().into(),
+                    detail: t.description.clone().filter(|d| !d.trim().is_empty()).unwrap_or_else(|| {
+                        format!("Created {} · Updated {}", short_date(&t.created_at), short_date(&t.updated_at))
+                    }).into(),
+                    selected: current.as_deref() == Some(t.id.as_str()),
+                }),
+        );
+        items
+    });
+    window().set_task_items(ModelRc::new(VecModel::from(items)));
+}
+
+/// "Nov 3", in local time.
+fn short_date(iso: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(iso).map(|d| d.with_timezone(&chrono::Local).format("%b %-d").to_string()).unwrap_or_default()
+}
+
+/// Puts the timer on a task. Running, that's a switch — the time so far
+/// stays on the old task; stopped, the next play starts on it.
+fn choose_task(task_id: String) {
+    window().set_task_panel(false);
+    let task_id = Some(task_id).filter(|t| !t.is_empty());
+    let Some(project_id) = with_state(|s| s.tasks_project.clone()) else { return };
+    let running = with_state(|s| s.running.as_ref().map(|r| (r.entry.project_id.clone(), r.entry.task_id.clone())));
+    match running {
+        Some((Some(p), current)) if p == project_id && current != task_id => {
+            run_timer_action(TimerAction::Switch { project_id, task_id }, false);
+        }
+        Some(_) => {}
+        None => {
+            with_state(|s| s.pending_task = Some((project_id.clone(), task_id)));
+            render_timer();
         }
     }
 }
@@ -664,8 +801,9 @@ fn cancel_pairing() {
 enum TimerAction {
     Stop,
     Start { project_id: Option<String>, task_id: Option<String> },
-    /// Another project while one runs: one request ends it and starts this.
-    Switch { project_id: String },
+    /// Another project or task while one runs: one request ends it and
+    /// starts this.
+    Switch { project_id: String, task_id: Option<String> },
 }
 
 /// The play button (and the tray's): stop what runs, or start the project
@@ -686,6 +824,12 @@ fn toggle_timer(from_tray: bool) {
         let remembered = s.last_project.clone().filter(|(id, _)| s.projects.iter().any(|p| &p.id == id));
         remembered.or_else(|| s.projects.first().map(|p| (p.id.clone(), None)))
     });
+    // A task picked while stopped is what play starts on, for its project.
+    let pending = with_state(|s| s.pending_task.take());
+    let target = target.map(|(project_id, task_id)| match pending {
+        Some((p, task)) if p == project_id => (project_id, task),
+        _ => (project_id, task_id),
+    });
     match target {
         Some((project_id, task_id)) => run_timer_action(TimerAction::Start { project_id: Some(project_id), task_id }, from_tray),
         None => {
@@ -699,14 +843,13 @@ fn toggle_timer(from_tray: bool) {
 /// switches to it, and with nothing running it starts.
 fn select_project(project_id: String) {
     let running = with_state(|s| s.running.as_ref().map(|r| r.entry.project_id.clone().unwrap_or_default()));
+    // A row starts with no task, as in the Electron agent; the task line
+    // under the clock puts it on one.
+    with_state(|s| s.pending_task = None);
     let action = match running {
         Some(current) if current == project_id => TimerAction::Stop,
-        Some(_) => TimerAction::Switch { project_id },
-        None => {
-            // Back to the last project: back to its task too.
-            let task_id = with_state(|s| s.last_project.clone()).filter(|(id, _)| *id == project_id).and_then(|(_, task)| task);
-            TimerAction::Start { project_id: Some(project_id), task_id }
-        }
+        Some(_) => TimerAction::Switch { project_id, task_id: None },
+        None => TimerAction::Start { project_id: Some(project_id), task_id: None },
     };
     run_timer_action(action, false);
 }
@@ -717,7 +860,7 @@ fn run_timer_action(action: TimerAction, from_tray: bool) {
         let kind = match &action {
             TimerAction::Stop => "stop".to_owned(),
             TimerAction::Start { project_id, .. } => format!("start {project_id:?}"),
-            TimerAction::Switch { project_id } => format!("switch {project_id}"),
+            TimerAction::Switch { project_id, task_id } => format!("switch {project_id} {task_id:?}"),
         };
         eprintln!("{} timer action: {kind}{}", unix_now(), if from_tray { " (tray)" } else { "" });
     }
@@ -734,7 +877,7 @@ fn run_timer_action(action: TimerAction, from_tray: bool) {
             let result = match &action {
                 TimerAction::Stop => t.stop(),
                 TimerAction::Start { project_id, task_id } => t.start(project_id.as_deref(), task_id.as_deref(), None),
-                TimerAction::Switch { project_id } => t.switch_to(Some(project_id), None),
+                TimerAction::Switch { project_id, task_id } => t.switch_to(Some(project_id), task_id.as_deref()),
             };
             (result, t.now_ms(), t.queued(), t.last_project())
         },
@@ -1079,6 +1222,13 @@ fn main() -> Result<(), slint::PlatformError> {
     main_window.on_show_about(show_about);
     main_window.on_toggle_timer(|| toggle_timer(false));
     main_window.on_select_project(|id| select_project(id.to_string()));
+    main_window.on_open_task_panel(open_task_panel);
+    main_window.on_close_task_panel(|| window().set_task_panel(false));
+    main_window.on_choose_task(|id| choose_task(id.to_string()));
+    main_window.on_task_search(|query| {
+        with_state(|s| s.task_query = query.to_string());
+        render_task_items();
+    });
     main_window.on_confirm_sign_out(confirm_sign_out);
     #[cfg(target_os = "linux")]
     {

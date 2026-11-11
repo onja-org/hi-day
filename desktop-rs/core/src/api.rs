@@ -54,6 +54,19 @@ pub struct ProjectsSetting {
     pub projects_enabled: bool,
 }
 
+/// A project's task, as `/device/projects/:id/tasks` lists it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Task {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    /// "open" or "closed".
+    pub status: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub id: String,
@@ -364,6 +377,15 @@ impl ApiClient {
 
     pub fn idle_policy(&self, device_token: &str) -> ApiResult<IdlePolicy> {
         self.device_request("GET", "/device/idle-policy", device_token, None)
+    }
+
+    pub fn list_tasks(&self, device_token: &str, project_id: &str) -> ApiResult<Vec<Task>> {
+        #[derive(Deserialize)]
+        struct Listed {
+            tasks: Vec<Task>,
+        }
+        let path = format!("/device/projects/{}/tasks", encode_path_segment(project_id));
+        self.device_request::<Listed>("GET", &path, device_token, None).map(|l| l.tasks)
     }
 
     pub fn completed_totals(&self, device_token: &str, from: &str, to: &str) -> ApiResult<CompletedTotals> {
