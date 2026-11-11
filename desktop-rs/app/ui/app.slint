@@ -316,6 +316,10 @@ export component AppWindow inherits Window {
     callback reminder-dismiss();
     /// Unsent, with no answer from the server for a while.
     in property <string> backlog;
+    /// A new version: ready to restart into, or available to download.
+    in property <string> update-message;
+    in property <string> update-action;
+    callback update-clicked();
     /// Set when the timer started by itself at power-on: what it's on.
     in property <string> auto-started;
     callback auto-start-ok();
@@ -324,6 +328,29 @@ export component AppWindow inherits Window {
     VerticalLayout {
         padding: 20px;
         spacing: 16px;
+
+        // On every view: an update ready or available.
+        if root.update-message != "": Rectangle {
+            background: #eef1ff;
+            border-radius: 12px;
+            HorizontalLayout {
+                padding: 10px;
+                spacing: 10px;
+                Text {
+                    text: root.update-message;
+                    color: Theme.ink;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                if root.update-action != "": SecondaryButton {
+                    text: root.update-action;
+                    width: 96px;
+                    clicked => { root.update-clicked(); }
+                }
+            }
+        }
 
         // Header, on every view: the About screen must stay reachable.
         HorizontalLayout {

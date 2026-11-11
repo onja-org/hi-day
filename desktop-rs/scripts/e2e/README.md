@@ -153,6 +153,17 @@ About 6 minutes. The reminder interval is set to 1 minute straight in the databa
 - **C.** With delivery set to "notification", a desktop notification comes instead of the alert.
 - **D.** Signed out, the last reminder settings heard still remind, with "Open Hi Day and log in to start tracking."
 
+## The updater: `update.sh`
+
+About a minute plus a package build. It needs no backend, and nothing is published. A local web server plays the update channel, and a test-only helper signs builds with a throwaway key it makes for the run.
+
+- **A.** A newer AppImage, signed for its version, is downloaded beside the running one, verified, and offered as "Version 9.9.9 is ready — restart to apply".
+- **B.** Restart installs it with one rename and starts the new copy.
+- **C.** A signature that doesn't match the file is refused, and nothing is left waiting.
+- **D.** An old build signed for its own version, offered as 9.9.9, is refused.
+
+The real channel and key are deliberately unset (`core/src/updater.rs`), so updates are off until the team decides where Rust builds live. `packaging/sign-release.sh` is the release side, for whoever holds the key.
+
 ## Signing out with unsent changes: `signout-warning.sh`
 
 Covers:

@@ -201,6 +201,8 @@ struct State {
     stopped_by_agent: bool,
     /// The backlog warning is up (it's announced once, as it appears).
     backlog_warned: bool,
+    /// Where a package install gets the next version.
+    update_link: Option<String>,
     pairing_cancelled: Option<Arc<AtomicBool>>,
 }
 
@@ -1599,6 +1601,7 @@ fn main() -> Result<(), slint::PlatformError> {
     main_window.on_server_save(|value| save_server(value.to_string()));
     main_window.on_server_reset(reset_server);
     main_window.on_auto_start_ok(|| window().set_auto_started("".into()));
+    main_window.on_update_clicked(update_action);
     main_window.on_reminder_dismiss(|| window().set_reminder("".into()));
     main_window.on_reminder_start(|| {
         window().set_reminder("".into());
@@ -1743,6 +1746,109 @@ fn main() -> Result<(), slint::PlatformError> {
     #[cfg(not(target_os = "linux"))]
     continue_to_session();
 
+    #[cfg(unix)]
+    start_updater();
+
     main_window.show()?;
-    slint::run_event_loop_until_quit()
+    let ran = slint::run_event_loop_until_quit();
+    // An update waiting goes in now, so the next launch is the new version;
+    // "Restart to update" then starts it — after the single-instance lock
+    // is let go, or the new copy would find this one still holding it.
+    #[cfg(unix)]
+    if let hiday_core::updater::Installation::AppImage(appimage) = hiday_core::updater::installation() {
+        match hiday_core::updater::install_pending(&appimage) {
+            Ok(true) => eprintln!("update installed; it runs from the next launch"),
+            Ok(false) => {}
+            Err(e) => eprintln!("could not install the update: {e}"),
+        }
+        if RESTART_AFTER_QUIT.load(Ordering::SeqCst) {
+            #[cfg(unix)]
+            drop(_instance_lock);
+            if let Err(e) = std::process::Command::new(&appimage).spawn() {
+                eprintln!("could not restart: {e}");
+            }
+        }
+    }
+    ran
+}
+
+/// Set by "Restart to update": start the new version once this one is done.
+static RESTART_AFTER_QUIT: AtomicBool = AtomicBool::new(false);
+
+/// Looks for updates a minute after start and every four hours, when this
+/// copy is installed and there is a channel and key to update with (there
+/// aren't yet: see `hiday_core::updater`).
+#[cfg(unix)]
+fn start_updater() {
+    use hiday_core::updater::{self, Installation};
+    let Some(config) = updater::config() else { return };
+    let installation = updater::installation();
+    if installation == Installation::Development {
+        return;
+    }
+    let first_wait = std::env::var("HIDAY_UPDATE_FIRST_CHECK_MS").ok().and_then(|v| v.parse().ok()).map_or(Duration::from_secs(60), Duration::from_millis);
+    std::thread::spawn(move || {
+        std::thread::sleep(first_wait);
+        let mut announced: Option<String> = None;
+        loop {
+            match updater::check(&config, APP_VERSION) {
+                Ok(Some(manifest)) if announced.as_deref() != Some(manifest.version.as_str()) => {
+                    let version = manifest.version.clone();
+                    let ready = match &installation {
+                        Installation::AppImage(appimage) => match updater::download(&config, &manifest, appimage) {
+                            Ok(_) => true,
+                            Err(e) => {
+                                eprintln!("update {version}: {e}");
+                                false
+                            }
+                        },
+                        _ => false,
+                    };
+                    let link = manifest.release_notes_url.clone().or(manifest.deb.as_ref().map(|d| d.url.clone()));
+                    let show = ready || installation == Installation::Package;
+                    if show {
+                        announced = Some(version.clone());
+                        let _ = slint::invoke_from_event_loop(move || show_update(&version, ready, link));
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => eprintln!("update check: {e}"),
+            }
+            std::thread::sleep(updater::CHECK_INTERVAL);
+        }
+    });
+}
+
+/// "Version X is ready — restart to apply" (an AppImage, already verified
+/// and waiting), or "Version X is available" with where to get it (a
+/// package). Announced like Electron's: a notification for someone busy,
+/// the window otherwise.
+fn show_update(version: &str, ready: bool, link: Option<String>) {
+    let w = window();
+    let message = if ready {
+        format!("Version {version} is ready — restart to apply.")
+    } else {
+        format!("Version {version} is available.")
+    };
+    w.set_update_message(message.clone().into());
+    w.set_update_action(if ready { "Restart" } else if link.is_some() { "Download" } else { "" }.into());
+    with_state(|s| s.update_link = link);
+    background(hiday_core::os::idle_seconds, move |idle| {
+        if idle.is_some_and(|s| s < SURFACE_ACTIVE_SECONDS) {
+            notify(&message);
+        } else {
+            show_window();
+        }
+    });
+}
+
+fn update_action() {
+    if window().get_update_action() == "Restart" {
+        RESTART_AFTER_QUIT.store(true, Ordering::SeqCst);
+        quit();
+    } else if let Some(link) = with_state(|s| s.update_link.clone()) {
+        if let Err(e) = open::that_detached(link) {
+            show_error(format!("Could not open your browser: {e}"));
+        }
+    }
 }

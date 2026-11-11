@@ -29,6 +29,8 @@ pub mod server;
 pub mod session;
 pub mod timer;
 pub mod tracker;
+#[cfg(unix)]
+pub mod updater;
 pub mod url;
 
 use std::path::{Path, PathBuf};

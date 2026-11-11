@@ -14,6 +14,9 @@ uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 # The organisation's day boundary, in its own zone (Intl in the Electron agent).
 chrono-tz = "0.10"
+# Updates are accepted only when signed with the team's minisign key.
+minisign-verify = "0.2"
+semver = "1"
 directories = "6"
 gethostname = "1"
 # Bundled: no system libsqlite3 version to match on 20.04.
@@ -39,4 +42,6 @@ keyring = { version = "3", features = ["windows-native"] }
 keyring = { version = "3", features = ["apple-native"] }
 
 [dev-dependencies]
+# Signs test updates, as the release script will with the real key.
+minisign = "0.7"
 tempfile = "3"
