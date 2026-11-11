@@ -899,6 +899,13 @@ fn continue_to_session() {
     );
 }
 
+/// Brings the window back from the tray, or from minimised.
+fn show_window() {
+    let w = window();
+    let _ = w.show();
+    w.window().set_minimized(false);
+}
+
 fn show_about() {
     let about = with_state(|s| s.about.as_ref().map(|a| a.clone_strong()));
     let about = match about {
@@ -1013,6 +1020,23 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         std::process::exit(0);
     }
+    // One agent per person: a second launch shows the first one's window
+    // and leaves — before it sweeps launchers or touches anything else.
+    #[cfg(unix)]
+    let instance = {
+        use hiday_core::instance::{self, Claim};
+        match instance::claim(&instance::dir(&hiday_core::data_dir()), instance::SHOW) {
+            Ok(Claim::Second) => {
+                eprintln!("Hi Day is already running: showing its window instead.");
+                std::process::exit(0);
+            }
+            Ok(Claim::First { lock, listener }) => Some((lock, listener)),
+            Err(e) => {
+                eprintln!("single instance: could not take the lock, carrying on: {e}");
+                None
+            }
+        }
+    };
     // Shadow browsers' launchers so every browser opened from now on is
     // readable — at every start, like the Electron agent, and best-effort:
     // a failure here must never stop time tracking. The browsers open just
@@ -1094,12 +1118,21 @@ fn main() -> Result<(), slint::PlatformError> {
         eprintln!("no logind: the timer won't be stopped automatically on sleep or shutdown");
     }
 
+    // A second launch asks for the window, as opening it from the tray does.
+    #[cfg(unix)]
+    let _instance_lock = instance.map(|(lock, listener)| {
+        if let Some(listener) = listener {
+            hiday_core::instance::listen(listener, |_| {
+                let _ = slint::invoke_from_event_loop(show_window);
+            });
+        }
+        lock
+    });
+
     #[cfg(target_os = "linux")]
     let tray = tray::spawn(|command| {
         let _ = slint::invoke_from_event_loop(move || match command {
-            TrayCommand::Show => {
-                let _ = window().show();
-            }
+            TrayCommand::Show => show_window(),
             TrayCommand::ToggleTimer => toggle_timer(true),
             TrayCommand::About => show_about(),
             TrayCommand::Quit => quit(),

@@ -13,6 +13,8 @@ pub mod capture;
 pub mod day;
 pub mod device;
 pub mod idle;
+#[cfg(unix)]
+pub mod instance;
 pub mod os;
 pub mod pending;
 pub mod queue;
