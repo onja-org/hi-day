@@ -30,6 +30,8 @@ const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Same cadence and patience as the Electron renderer's pairing poll.
 const PAIRING_POLL_INTERVAL: Duration = Duration::from_secs(3);
 const PAIRING_POLL_MAX_ATTEMPTS: u32 = 210;
+/// How long a just-opened task panel ignores clicks: a double-click's span.
+const TASK_PANEL_SETTLE: Duration = Duration::from_millis(400);
 /// Picks up a timer started or stopped elsewhere, and replays offline actions.
 const STATUS_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 /// As the Electron renderer's `IDLE_POLL_INTERVAL_MS`; overridable for tests.
@@ -119,9 +121,15 @@ struct State {
     tasks: Vec<Task>,
     tasks_project: Option<String>,
     tasks_loading: Option<String>,
+    /// Listing this project's tasks failed: not asked again until the next
+    /// status refresh or the panel opening, rather than on every tick.
+    tasks_failed: Option<String>,
     /// A task chosen while stopped: the next play on its project starts on it.
     pending_task: Option<(String, Option<String>)>,
     task_query: String,
+    /// When the task panel last opened: its rows appear right over the task
+    /// line, so a double-click on the line would otherwise pick a task.
+    task_panel_opened_at: Option<Instant>,
     pairing_cancelled: Option<Arc<AtomicBool>>,
 }
 
@@ -297,6 +305,7 @@ fn apply_status(status: Status, now_ms: i64, last_project: Option<(String, Optio
         s.totals = status.totals;
         s.day_start_ms = status.day_start_ms;
         s.last_project = last_project;
+        s.tasks_failed = None;
     });
     render_projects();
     render_timer();
@@ -458,7 +467,7 @@ fn render_task_label(project_id: &str) {
         let label = current_task_for(s, project_id)
             .map(|id| s.tasks.iter().find(|t| t.id == id).map(|t| t.name.clone()).unwrap_or_else(|| if loaded { "No task".into() } else { "Task".into() }))
             .unwrap_or_else(|| "No task".into());
-        (label, !loaded && s.tasks_loading.as_deref() != Some(project_id))
+        (label, !loaded && s.tasks_loading.as_deref() != Some(project_id) && s.tasks_failed.as_deref() != Some(project_id))
     });
     let w = window();
     if w.get_task_label() != label.as_str() {
@@ -493,7 +502,10 @@ fn load_tasks(project_id: String) {
                 }
                 // Tasks are optional: only a sign-out is worth acting on.
                 Err(err @ ApiError::Unauthorized(_)) => handle_api_error(err),
-                Err(e) => eprintln!("could not list tasks: {}", e.message()),
+                Err(e) => {
+                    eprintln!("could not list tasks: {}", e.message());
+                    with_state(|s| s.tasks_failed = Some(project_id));
+                }
             }
         },
     );
@@ -502,7 +514,11 @@ fn load_tasks(project_id: String) {
 fn open_task_panel() {
     let Some(project_id) = Some(window().get_selected_project_id().to_string()).filter(|p| !p.is_empty()) else { return };
     let name = project_name(Some(&project_id));
-    with_state(|s| s.task_query.clear());
+    with_state(|s| {
+        s.task_query.clear();
+        s.tasks_failed = None;
+        s.task_panel_opened_at = Some(Instant::now());
+    });
     let w = window();
     w.set_task_panel_project(name.into());
     w.set_task_panel(true);
@@ -543,6 +559,11 @@ fn short_date(iso: &str) -> String {
 /// Puts the timer on a task. Running, that's a switch — the time so far
 /// stays on the old task; stopped, the next play starts on it.
 fn choose_task(task_id: String) {
+    // The second click of a double-click on the task line, landing on
+    // whatever row the panel just put under the pointer: not a choice.
+    if with_state(|s| s.task_panel_opened_at.is_some_and(|t| t.elapsed() < TASK_PANEL_SETTLE)) {
+        return;
+    }
     window().set_task_panel(false);
     let task_id = Some(task_id).filter(|t| !t.is_empty());
     let Some(project_id) = with_state(|s| s.tasks_project.clone()) else { return };
