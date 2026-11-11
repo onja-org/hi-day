@@ -76,9 +76,13 @@ show "$t"
 
 step "E. Record activity switched off, then on, while the timer runs: the entry splits at each change, no samples while off"
 setting(){ q "update organisations set settings = jsonb_set(settings, '{activityTrackingEnabled}', '$1') where id='$ORG_ID'" >/dev/null; }
-t=$(mark)
+t=$(mark); t_utc=$(date -u +%Y-%m-%dT%H:%M:%S)
 ui click "$P1" >/dev/null; wait_s 0.3; ui click "Start" >/dev/null; wait_s 5
-setting false; wait_s 17; off=$(mark); before=$(samples); wait_s 14
+setting false; wait_s 17; off_utc=$(date -u +%Y-%m-%dT%H:%M:%S); before=$(samples); wait_s 14
+measured=$(grep -E "^activity [0-9]+% " "$OUT/activity.log" | awk -v a="$t_utc" -v b="$off_utc" '$3 >= a && $3 < b' | wc -l)
+kept=$(q "select count(*) from activity_samples where \"deviceId\"='$(device)' and \"periodStart\" >= '${t_utc}Z' and \"periodStart\" < '${off_utc}Z'")
+echo "   measured while on, before the agent noticed the switch: $measured queued, $kept in DB"
+echo "   (main's backend drops samples that arrive after the switch, however they were measured)"
 echo "   samples while off: $(( $(samples) - before )) (DB) — expect 0"
 setting true; wait_s 17; wait_s 13
 ui click "Stop" >/dev/null 2>&1; wait_s 5

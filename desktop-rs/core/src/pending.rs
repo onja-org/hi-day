@@ -98,6 +98,9 @@ pub struct FlushResult {
     /// brings the token back — and the caller signs out locally rather
     /// than retry a dead token in silence.
     pub signed_out: bool,
+    /// Stopped because the server couldn't be reached at all — not by a
+    /// backoff or a 5xx, which say nothing about being offline.
+    pub unreachable: bool,
 }
 
 /// The outcome of a timer action: the entry it produced, and whether it only
@@ -344,11 +347,12 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
     pub fn flush(&self, token: &str, api: &impl TimerApi) -> FlushResult {
         let mut ops = self.load();
         let mut refused = Vec::new();
+        let unsettled = |refused, unreachable| FlushResult { settled: false, refused, signed_out: false, unreachable };
         if ops.is_empty() {
-            return FlushResult { settled: true, refused, signed_out: false };
+            return FlushResult { settled: true, refused, signed_out: false, unreachable: false };
         }
         if !self.is_due() {
-            return FlushResult { settled: false, refused, signed_out: false };
+            return unsettled(refused, false);
         }
         while let Some(op) = ops.first().cloned() {
             let result = match &op {
@@ -369,7 +373,7 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
                 // person's: their next sign-in replays it.
                 Verdict::SignedOut => {
                     self.save(&ops);
-                    return FlushResult { settled: false, refused, signed_out: true };
+                    return FlushResult { settled: false, refused, signed_out: true, unreachable: false };
                 }
                 Verdict::Undecided => {
                     // A server that answered (503, 429) is asking to be left
@@ -378,7 +382,8 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
                     if result.as_ref().err().is_some_and(ApiError::answered) {
                         self.back_off();
                     }
-                    break;
+                    self.save(&ops);
+                    return unsettled(refused, matches!(result, Err(ApiError::Unreachable(_))));
                 }
                 Verdict::Accepted | Verdict::Rejected => {}
             }
@@ -402,7 +407,7 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
             self.save(&ops);
         }
         self.save(&ops);
-        FlushResult { settled: ops.is_empty(), refused, signed_out: false }
+        FlushResult { settled: ops.is_empty(), refused, signed_out: false, unreachable: false }
     }
 
     /// Replays what's waiting before an action of this person's own: a lone
@@ -761,7 +766,7 @@ mod tests {
         let queued = ops(dir.path(), running.clone(), "x").load();
         let online = FakeApi::answering(vec![Ok(entry("e1", T8, None)), Ok(entry("e1", T8, Some(T9)))]);
         let flushed = ops(dir.path(), running.clone(), "x").flush("t", &online);
-        assert_eq!(flushed, FlushResult { settled: true, refused: vec![], signed_out: false });
+        assert_eq!(flushed, FlushResult { settled: true, refused: vec![], signed_out: false, unreachable: false });
         let (PendingOp::Start { op_id: start_id, .. }, PendingOp::Stop { op_id: stop_id, entry_id, .. }) = (&queued[0], &queued[1]) else {
             panic!("expected start then stop, got {queued:?}");
         };
@@ -804,7 +809,8 @@ mod tests {
 
         // The start lands, then the connection drops again.
         let flaky = FakeApi::answering(vec![Ok(entry("e1", T8, None))]);
-        assert!(!p.flush("t", &flaky).settled);
+        let r = p.flush("t", &flaky);
+        assert!(!r.settled && r.unreachable);
         assert_eq!(p.load(), before[1..].to_vec());
         assert!(p.is_due(), "an outage sets no wait: only trying notices the reconnect");
     }
@@ -821,7 +827,7 @@ mod tests {
 
         let busy = FakeApi::answering(vec![Err(http(503, "Service Unavailable"))]);
         let r = p.flush("t", &busy);
-        assert_eq!((r.settled, r.refused.len()), (false, 0));
+        assert_eq!((r.settled, r.refused.len(), r.unreachable), (false, 0, false));
         assert_eq!(p.load().len(), 1);
         assert!(!p.is_due(), "a server that answered is left alone for a while");
         // Nothing is sent while waiting…

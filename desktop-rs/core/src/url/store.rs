@@ -38,7 +38,7 @@ const MIGRATIONS: &[(&str, &str)] = &[(
     // device uploads it (it ignores the payload's deviceId), so an unsynced
     // session must never go up under another person's sign-in. Nullable:
     // rows written before this (or by the Electron agent) have none.
-    "0002_add_owner",
+    "0002_add_url_sessions_owner", // Electron's id: one database, one ledger
     "ALTER TABLE url_sessions ADD COLUMN owner TEXT;",
 )];
 

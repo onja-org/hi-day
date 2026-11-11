@@ -236,7 +236,7 @@ impl Tracker {
         // The replay holds the lock (short requests: a timeout just leaves an
         // op for next time, and its opId makes the retry safe); the fetch
         // doesn't, so a sleep or quit never queues behind a slow network.
-        let (refused, backlog_stuck, generation) = {
+        let (refused, backlog_unreachable, generation) = {
             let _guard = self.lock();
             let pending = self.pending();
             let (refused, stuck) = if pending.has_pending() {
@@ -246,14 +246,17 @@ impl Tracker {
                 if flushed.signed_out {
                     return Err(ApiError::Unauthorized("You've been signed out — please log in to continue.".into()));
                 }
-                (flushed.refused, !flushed.settled)
+                // Only an outage skips the fetch below. Waiting out a backoff,
+                // or a 503, says nothing about being offline: the server is
+                // asked, and a pending queue keeps the local view anyway.
+                (flushed.refused, flushed.unreachable)
             } else {
                 (Vec::new(), false)
             };
             (refused, stuck, self.generation.load(Ordering::SeqCst))
         };
 
-        let fetched = if backlog_stuck { Err(ApiError::Unreachable(String::new())) } else { self.fetch() };
+        let fetched = if backlog_unreachable { Err(ApiError::Unreachable(String::new())) } else { self.fetch() };
 
         let _guard = self.lock();
         let pending = self.pending();
@@ -347,7 +350,10 @@ impl Tracker {
     /// next launch if needed. `at_local_ms` is when the event arrived.
     pub fn pause_durably(&self, at_local_ms: i64) -> ApiResult<Settled> {
         let _guard = self.act();
-        self.pending_at(at_local_ms).pause_durably(self.token(), &self.parting_api, None)
+        let pending = self.pending_at(at_local_ms);
+        // Somebody quitting is asking for one last try, backoff or not.
+        pending.retry_now();
+        pending.pause_durably(self.token(), &self.parting_api, None)
     }
 
     pub fn queued(&self) -> usize {
