@@ -296,6 +296,10 @@ export component AppWindow inherits Window {
     callback cancel-sign-out();
     callback idle-keep();
     callback idle-discard();
+    /// Set when the timer started by itself at power-on: what it's on.
+    in property <string> auto-started;
+    callback auto-start-ok();
+    callback auto-start-stop();
 
     VerticalLayout {
         padding: 20px;
@@ -533,6 +537,47 @@ export component AppWindow inherits Window {
                         SecondaryButton {
                             text: "Sign out anyway";
                             clicked => { root.confirm-sign-out(); }
+                        }
+                    }
+                }
+            }
+
+            if root.auto-started != "": Rectangle {
+                background: #eef1ff;
+                border-radius: 14px;
+                border-width: 1px;
+                border-color: Theme.volt;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 8px;
+                    Text {
+                        text: "Your timer has automatically started";
+                        color: Theme.ink;
+                        font-size: 16px;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: root.auto-started;
+                        color: Theme.ink;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: "Change this under Preferences in the Hi Day tray menu.";
+                        color: Theme.ink-muted;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        SecondaryButton {
+                            text: "Stop timer";
+                            clicked => { root.auto-start-stop(); }
+                        }
+                        PrimaryButton {
+                            text: "OK";
+                            clicked => { root.auto-start-ok(); }
                         }
                     }
                 }

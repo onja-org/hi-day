@@ -50,6 +50,7 @@ const NOTICE_DWELL: Duration = Duration::from_secs(12);
 pub enum TrayCommand {
     Show,
     ToggleTimer,
+    ToggleAutoStartTimer,
     About,
     Quit,
 }
@@ -76,6 +77,23 @@ fn tracker() -> Option<Arc<Tracker>> {
 
 fn set_tracker(tracker: Option<Arc<Tracker>>) {
     *TRACKER.lock().unwrap_or_else(|e| e.into_inner()) = tracker;
+}
+
+/// The tray, when there's a host for it: its menu follows the session.
+#[cfg(target_os = "linux")]
+static TRAY: Mutex<Option<ksni::blocking::Handle<tray::HidayTray>>> = Mutex::new(None);
+
+fn update_tray(signed_in: bool) {
+    #[cfg(target_os = "linux")]
+    if let Some(handle) = TRAY.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        let auto_start = hiday_core::power_on::enabled(&core().data_dir);
+        handle.update(move |t| {
+            t.signed_in = signed_in;
+            t.auto_start_timer = auto_start;
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = signed_in;
 }
 
 /// The session's capture, uploads and heartbeat; `None` while signed out.
@@ -130,6 +148,10 @@ struct State {
     /// When the task panel last opened: its rows appear right over the task
     /// line, so a double-click on the line would otherwise pick a task.
     task_panel_opened_at: Option<Instant>,
+    /// Ask once the next status lands whether the timer should start by
+    /// itself (after sign-in and after a wake), as the Electron agent does
+    /// once its tracking has initialised.
+    auto_start_check: bool,
     pairing_cancelled: Option<Arc<AtomicBool>>,
 }
 
@@ -215,8 +237,10 @@ fn show_login(error: &str) {
     w.set_screenshots_need_grant(false);
     w.set_offline(false);
     w.set_notice("".into());
+    w.set_auto_started("".into());
     w.set_error(error.into());
     w.set_view("login".into());
+    update_tray(false);
 }
 
 fn show_main(session: Session) {
@@ -237,7 +261,11 @@ fn show_main(session: Session) {
             let _ = slint::invoke_from_event_loop(move || apply_capture_settings(&settings));
         }),
     )));
-    with_state(|s| s.session = Some(session));
+    with_state(|s| {
+        s.session = Some(session);
+        s.auto_start_check = true;
+    });
+    update_tray(true);
     refresh_status();
     // A hold left from before a quit, crash or sleep is settled once we know where things stand.
     settle_hold();
@@ -312,6 +340,27 @@ fn apply_status(status: Status, now_ms: i64, last_project: Option<(String, Optio
     if crossed_midnight {
         split_at_day_boundary();
     }
+    if with_state(|s| std::mem::take(&mut s.auto_start_check)) {
+        auto_start_if_due();
+    }
+}
+
+/// Starts the timer when the computer has just come on (or a new day has
+/// begun), for someone who left that on in Preferences — through play's
+/// own path, so it can only start what play would.
+fn auto_start_if_due() {
+    with_tracker(
+        |t| t.auto_start_due(),
+        |due| {
+            // Asked first, checked after: the occasion is spent either way,
+            // and a question may have come up meanwhile.
+            let w = window();
+            let busy = with_state(|s| s.running.is_some() || s.hold.is_some()) || w.get_idle_prompt() || w.get_task_panel() || w.get_sign_out_warning() != "";
+            if due && !busy {
+                toggle_timer(Origin::Auto);
+            }
+        },
+    );
 }
 
 /// The running entry began before the organisation's day did: it's split
@@ -570,7 +619,7 @@ fn choose_task(task_id: String) {
     let running = with_state(|s| s.running.as_ref().map(|r| (r.entry.project_id.clone(), r.entry.task_id.clone())));
     match running {
         Some((Some(p), current)) if p == project_id && current != task_id => {
-            run_timer_action(TimerAction::Switch { project_id, task_id }, false);
+            run_timer_action(TimerAction::Switch { project_id, task_id }, Origin::Row);
         }
         Some(_) => {}
         None => {
@@ -818,6 +867,16 @@ fn cancel_pairing() {
 
 // --- Timer -------------------------------------------------------------------
 
+/// Who asked: the play button and the tray confirm with a notification,
+/// as the window may not be on screen; the automatic start shows a card.
+#[derive(Clone, Copy, PartialEq)]
+enum Origin {
+    Button,
+    Tray,
+    Row,
+    Auto,
+}
+
 /// What a click asks of the timer.
 enum TimerAction {
     Stop,
@@ -829,17 +888,17 @@ enum TimerAction {
 
 /// The play button (and the tray's): stop what runs, or start the project
 /// last tracked — the first one when there's none.
-fn toggle_timer(from_tray: bool) {
+fn toggle_timer(origin: Origin) {
     if tracker().is_none() {
         // Nothing to start before signing in: bring the window up instead.
         let _ = window().show();
         return;
     }
     if with_state(|s| s.running.is_some()) {
-        return run_timer_action(TimerAction::Stop, from_tray);
+        return run_timer_action(TimerAction::Stop, origin);
     }
     if !window().get_projects_enabled() {
-        return run_timer_action(TimerAction::Start { project_id: None, task_id: None }, from_tray);
+        return run_timer_action(TimerAction::Start { project_id: None, task_id: None }, origin);
     }
     let target = with_state(|s| {
         let remembered = s.last_project.clone().filter(|(id, _)| s.projects.iter().any(|p| &p.id == id));
@@ -852,7 +911,8 @@ fn toggle_timer(from_tray: bool) {
         _ => (project_id, task_id),
     });
     match target {
-        Some((project_id, task_id)) => run_timer_action(TimerAction::Start { project_id: Some(project_id), task_id }, from_tray),
+        Some((project_id, task_id)) => run_timer_action(TimerAction::Start { project_id: Some(project_id), task_id }, origin),
+        None if origin == Origin::Auto => notify("Your timer did not start automatically. No projects are available to track time against."),
         None => {
             let _ = window().show();
             show_error("No projects are available to track time against.");
@@ -872,10 +932,10 @@ fn select_project(project_id: String) {
         Some(_) => TimerAction::Switch { project_id, task_id: None },
         None => TimerAction::Start { project_id: Some(project_id), task_id: None },
     };
-    run_timer_action(action, false);
+    run_timer_action(action, Origin::Row);
 }
 
-fn run_timer_action(action: TimerAction, from_tray: bool) {
+fn run_timer_action(action: TimerAction, origin: Origin) {
     let is_stop = matches!(action, TimerAction::Stop);
     if std::env::var_os("HIDAY_DEBUG_TIMER").is_some() {
         let kind = match &action {
@@ -883,10 +943,20 @@ fn run_timer_action(action: TimerAction, from_tray: bool) {
             TimerAction::Start { project_id, .. } => format!("start {project_id:?}"),
             TimerAction::Switch { project_id, task_id } => format!("switch {project_id} {task_id:?}"),
         };
-        eprintln!("{} timer action: {kind}{}", unix_now(), if from_tray { " (tray)" } else { "" });
+        let from = match origin {
+            Origin::Button => "",
+            Origin::Tray => " (tray)",
+            Origin::Row => " (row)",
+            Origin::Auto => " (automatic)",
+        };
+        eprintln!("{} timer action: {kind}{from}", unix_now());
     }
     if let (false, Some(blocked)) = (is_stop, with_state(|s| s.blocked)) {
-        show_error(blocked);
+        if origin == Origin::Auto {
+            notify(&format!("Your timer did not start automatically. {blocked}"));
+        } else {
+            show_error(blocked);
+        }
         return;
     }
     // Starting by hand answers a waiting idle question: the stretch goes uncounted.
@@ -933,17 +1003,30 @@ fn run_timer_action(action: TimerAction, from_tray: bool) {
                     w.set_queued(queued as i32);
                     render_projects();
                     render_timer();
-                    if from_tray {
-                        notify(&match (started, name) {
+                    match origin {
+                        Origin::Button | Origin::Tray => notify(&match (started, &name) {
                             (true, Some(name)) => format!("Started timer for {name}"),
                             (true, None) => "Started timer".to_owned(),
                             (false, Some(name)) => format!("Stopped timer for {name}"),
                             (false, None) => "Stopped timer".to_owned(),
-                        });
+                        }),
+                        Origin::Auto if started => w.set_auto_started(
+                            match &name {
+                                Some(name) => format!("You're now tracking time to {name}."),
+                                None => "You're now tracking time.".to_owned(),
+                            }
+                            .into(),
+                        ),
+                        _ => {}
                     }
                     if !was_queued {
                         refresh_status();
                     }
+                }
+                // Nobody clicked anything: the refusal goes to the
+                // notification shelf rather than a line nobody is watching.
+                Err(err) if origin == Origin::Auto && !matches!(err, ApiError::Unauthorized(_)) => {
+                    notify(&format!("Your timer did not start automatically. {}", err.message()));
                 }
                 Err(err) => handle_api_error(err),
             }
@@ -1140,6 +1223,7 @@ fn on_power_event(event: hiday_core::os::PowerEvent) {
             }
             t.mark_woke();
             let _ = slint::invoke_from_event_loop(|| {
+                with_state(|s| s.auto_start_check = true);
                 refresh_status();
                 settle_hold();
             });
@@ -1254,7 +1338,14 @@ fn main() -> Result<(), slint::PlatformError> {
     main_window.on_cancel_pairing(cancel_pairing);
     main_window.on_sign_out(sign_out);
     main_window.on_show_about(show_about);
-    main_window.on_toggle_timer(|| toggle_timer(false));
+    main_window.on_toggle_timer(|| toggle_timer(Origin::Button));
+    main_window.on_auto_start_ok(|| window().set_auto_started("".into()));
+    main_window.on_auto_start_stop(|| {
+        window().set_auto_started("".into());
+        if with_state(|s| s.running.is_some()) {
+            toggle_timer(Origin::Button);
+        }
+    });
     main_window.on_select_project(|id| select_project(id.to_string()));
     main_window.on_open_task_panel(open_task_panel);
     main_window.on_close_task_panel(|| window().set_task_panel(false));
@@ -1317,13 +1408,23 @@ fn main() -> Result<(), slint::PlatformError> {
     let tray = tray::spawn(|command| {
         let _ = slint::invoke_from_event_loop(move || match command {
             TrayCommand::Show => show_window(),
-            TrayCommand::ToggleTimer => toggle_timer(true),
+            TrayCommand::ToggleTimer => toggle_timer(Origin::Tray),
+            TrayCommand::ToggleAutoStartTimer => {
+                let data_dir = &core().data_dir;
+                hiday_core::power_on::set_enabled(data_dir, !hiday_core::power_on::enabled(data_dir));
+                update_tray(tracker().is_some());
+            }
             TrayCommand::About => show_about(),
             TrayCommand::Quit => quit(),
         });
     });
     #[cfg(target_os = "linux")]
     let has_tray = tray.is_some();
+    #[cfg(target_os = "linux")]
+    {
+        *TRAY.lock().unwrap_or_else(|e| e.into_inner()) = tray;
+        update_tray(tracker().is_some());
+    }
     #[cfg(not(target_os = "linux"))]
     let has_tray = false;
 

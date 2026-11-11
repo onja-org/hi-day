@@ -104,6 +104,19 @@ About 40 s. It adds two tasks ("E2E task Alpha" and "E2E task Beta") to the proj
 
 The task line's accessible name is "Task: <name>". `ui.py click-prefix "Task: "` clicks it whatever the task.
 
+## Starting the timer at power-on: `poweron.sh`
+
+About 40 s. It simulates a new power-on by changing the remembered boot in `setup-state.json`.
+
+- **A.** Signing in on a fresh install is a first occasion. The timer starts, and a card says so.
+- **B.** The card's "Stop timer" stops it.
+- **C.** Relaunching in the same power-on and day starts nothing.
+- **D.** A new power-on starts it again.
+- **E.** Quitting pauses the timer, so the next power-on starts it again.
+- **F.** With the setting switched off (`autoStartTimer: false`), a new power-on starts nothing.
+
+The tray's Preferences → "Start timer when the computer starts" writes that setting.
+
 ## Signing out with unsent changes: `signout-warning.sh`
 
 Covers:

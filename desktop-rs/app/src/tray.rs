@@ -3,11 +3,14 @@
 
 use crate::TrayCommand;
 
-pub struct HidayTray<F: Fn(TrayCommand) + Send + 'static> {
-    on_command: F,
+pub struct HidayTray {
+    on_command: Box<dyn Fn(TrayCommand) + Send>,
+    /// Preferences that only mean something while signed in are shown then.
+    pub signed_in: bool,
+    pub auto_start_timer: bool,
 }
 
-impl<F: Fn(TrayCommand) + Send + 'static> ksni::Tray for HidayTray<F> {
+impl ksni::Tray for HidayTray {
     fn id(&self) -> String {
         "io.hiday.app".into()
     }
@@ -36,6 +39,22 @@ impl<F: Fn(TrayCommand) + Send + 'static> ksni::Tray for HidayTray<F> {
             StandardItem {
                 label: "Start / Stop timer".into(),
                 activate: Box::new(|tray: &mut Self| (tray.on_command)(TrayCommand::ToggleTimer)),
+                ..Default::default()
+            }
+            .into(),
+            ksni::menu::SubMenu {
+                label: "Preferences".into(),
+                submenu: if self.signed_in {
+                    vec![ksni::menu::CheckmarkItem {
+                        label: "Start timer when the computer starts".into(),
+                        checked: self.auto_start_timer,
+                        activate: Box::new(|tray: &mut Self| (tray.on_command)(TrayCommand::ToggleAutoStartTimer)),
+                        ..Default::default()
+                    }
+                    .into()]
+                } else {
+                    vec![StandardItem { label: "Sign in to change preferences".into(), enabled: false, ..Default::default() }.into()]
+                },
                 ..Default::default()
             }
             .into(),
@@ -74,11 +93,9 @@ fn dot_icon(size: i32) -> ksni::Icon {
 /// Registers the tray icon; returns `None` (and logs) when no
 /// StatusNotifier host is running, e.g. GNOME without the AppIndicator
 /// extension — the app must keep working without a tray.
-pub fn spawn<F: Fn(TrayCommand) + Send + 'static>(
-    on_command: F,
-) -> Option<ksni::blocking::Handle<HidayTray<F>>> {
+pub fn spawn(on_command: impl Fn(TrayCommand) + Send + 'static) -> Option<ksni::blocking::Handle<HidayTray>> {
     use ksni::blocking::TrayMethods;
-    match (HidayTray { on_command }).spawn() {
+    match (HidayTray { on_command: Box::new(on_command), signed_in: false, auto_start_timer: true }).spawn() {
         Ok(handle) => Some(handle),
         Err(err) => {
             eprintln!("tray unavailable: {err}");

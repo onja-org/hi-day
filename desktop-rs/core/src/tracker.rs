@@ -378,6 +378,13 @@ impl Tracker {
         Ok(Fetched { projects_enabled: enabled, projects, current, idle_policy: policy, day_start_ms, totals })
     }
 
+    /// Whether the timer should start by itself now: a new power-on or day,
+    /// with nothing running or waiting for an answer. Spends the occasion.
+    pub fn auto_start_due(&self) -> bool {
+        let running = self.cache.read().running_entry.is_some();
+        crate::power_on::due(&self.data_dir, true, running, self.holds.load().is_some())
+    }
+
     /// A project's open tasks; offline, as last listed (none if never).
     pub fn tasks(&self, project_id: &str) -> ApiResult<Vec<crate::api::Task>> {
         match self.api.list_tasks(self.token(), project_id) {

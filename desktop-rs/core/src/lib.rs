@@ -19,6 +19,7 @@ pub mod idle;
 pub mod instance;
 pub mod os;
 pub mod pending;
+pub mod power_on;
 pub mod queue;
 pub mod screenshot;
 pub mod session;
