@@ -2,7 +2,8 @@
 # Activity levels against a local backend: 200 ms segments make a 12 s
 # period, and a fake idle file decides which segments saw input. Covers a
 # busy and an idle period, the part-period on Stop, a period closed while
-# offline, the part-period on quit (sent at the next launch) and on sleep.
+# offline, the part-period on quit (sent at the next launch) and on sleep,
+# and Record activity switched off and on mid-entry (it splits there).
 # Same env as e2e.sh; see README.md.
 set -u
 D=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$D/../.." && pwd)
@@ -32,7 +33,8 @@ launch(){
   pid=$!; wait_s 2.5
 }
 
-trap 'proxy_down; kill $pid 2>/dev/null' EXIT
+ORG_ID=$(q "select m.\"organisationId\" from memberships m where m.\"userId\"='$USER_ID' limit 1")
+trap 'q "update organisations set settings = jsonb_set(settings, '"'"'{activityTrackingEnabled}'"'"', '"'"'true'"'"') where id='"'"'$ORG_ID'"'"'" >/dev/null; proxy_down; kill $pid 2>/dev/null' EXIT
 : > "$OUT/activity.log"
 proxy_up; launch
 
@@ -71,6 +73,17 @@ ui click "$P1" >/dev/null; wait_s 0.3; ui click "Start" >/dev/null; wait_s 5
 kill -USR1 $pid; wait_s 8; kill -USR2 $pid; wait_s 3
 ui click "Stop" >/dev/null 2>&1; wait_s 5
 show "$t"
+
+step "E. Record activity switched off, then on, while the timer runs: the entry splits at each change, no samples while off"
+setting(){ q "update organisations set settings = jsonb_set(settings, '{activityTrackingEnabled}', '$1') where id='$ORG_ID'" >/dev/null; }
+t=$(mark)
+ui click "$P1" >/dev/null; wait_s 0.3; ui click "Start" >/dev/null; wait_s 5
+setting false; wait_s 17; off=$(mark); before=$(samples); wait_s 14
+echo "   samples while off: $(( $(samples) - before )) (DB) — expect 0"
+setting true; wait_s 17; wait_s 13
+ui click "Stop" >/dev/null 2>&1; wait_s 5
+show "$t"
+q "select '   entry: '||to_char(\"startedAt\",'HH24:MI:SS')||' → '||coalesce(to_char(\"endedAt\",'HH24:MI:SS'),'running') from time_entries where \"deviceId\"='$(device)' and \"startedAt\" >= '$t' order by \"startedAt\""
 
 step "Sign out"
 ui click "Sign out" >/dev/null; wait_s 3

@@ -86,6 +86,13 @@ fn set_agent(agent: Option<Agent>) {
     }
 }
 
+/// Ends the agent's loops (no network) ahead of the process ending.
+fn stop_capture() {
+    if let Some(agent) = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        agent.stop();
+    }
+}
+
 #[derive(Default)]
 struct State {
     window: Option<slint::Weak<AppWindow>>,
@@ -696,6 +703,10 @@ fn quit() {
     match tracker() {
         Some(t) => background(
             move || {
+                // Capture stops first: a send cut off by the exit would have
+                // landed without being taken off the queue, and gone again
+                // at the next launch.
+                stop_capture();
                 if let Err(e) = t.pause_durably(at) {
                     eprintln!("pause on quit failed: {}", e.message());
                 }
@@ -781,6 +792,7 @@ fn on_power_event(event: hiday_core::os::PowerEvent) {
             });
         }
         PowerEvent::ShuttingDown => {
+            stop_capture();
             if let Err(e) = t.pause_durably(at) {
                 eprintln!("pause on shutdown failed: {}", e.message());
             }
