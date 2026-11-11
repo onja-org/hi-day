@@ -296,6 +296,17 @@ export component AppWindow inherits Window {
     callback cancel-sign-out();
     callback idle-keep();
     callback idle-discard();
+    // The login screen's server section.
+    in property <string> server-url;
+    in property <string> server-summary: "Self-hosted? Change server";
+    in property <bool> server-is-default: true;
+    in property <bool> server-can-edit: true;
+    in property <bool> server-busy;
+    in property <string> server-error;
+    in property <string> server-note;
+    in-out property <bool> server-open;
+    callback server-save(string);
+    callback server-reset();
     /// Set when the timer started by itself at power-on: what it's on.
     in property <string> auto-started;
     callback auto-start-ok();
@@ -430,6 +441,56 @@ export component AppWindow inherits Window {
                 text: root.busy ? "Opening your browser…" : "Sign in";
                 enabled: !root.busy;
                 clicked => { root.sign-in(); }
+            }
+            // Hi Day is self-hostable. Collapsed: the address is right for
+            // nearly everybody, and named for the only people it's for.
+            LinkText {
+                text: root.server-summary + (root.server-open ? "  ▴" : "  ▾");
+                horizontal-alignment: center;
+                accessible-role: button;
+                accessible-label: root.server-summary;
+                accessible-action-default => { root.server-open = !root.server-open; }
+                clicked => { root.server-open = !root.server-open; }
+            }
+            if root.server-open: VerticalLayout {
+                spacing: 8px;
+                Text {
+                    text: "Only if your company runs its own Hi Day. Otherwise leave this alone and just log in.";
+                    color: Theme.ink-muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                server-input := LineEdit {
+                    text: root.server-url;
+                    placeholder-text: "https://hiday.example.com";
+                    enabled: root.server-can-edit && !root.server-busy;
+                    accessible-label: "Server address";
+                }
+                if root.server-error != "": Text {
+                    text: root.server-error;
+                    color: Theme.error;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                if root.server-note != "": Text {
+                    text: root.server-note;
+                    color: Theme.ink-muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    SecondaryButton {
+                        text: "Save";
+                        enabled: root.server-can-edit && !root.server-busy;
+                        clicked => { root.server-save(server-input.text); }
+                    }
+                    if !root.server-is-default && root.server-can-edit: SecondaryButton {
+                        text: "Use the default";
+                        clicked => { root.server-reset(); }
+                    }
+                }
             }
         }
 

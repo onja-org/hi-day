@@ -22,6 +22,7 @@ pub mod pending;
 pub mod power_on;
 pub mod queue;
 pub mod screenshot;
+pub mod server;
 pub mod session;
 pub mod timer;
 pub mod tracker;
@@ -29,7 +30,7 @@ pub mod url;
 
 use std::path::{Path, PathBuf};
 
-const DEV_API_URL: &str = "http://localhost:3001";
+pub(crate) const DEV_API_URL: &str = "http://localhost:3001";
 
 /// `DESKTOP_API_URL` always wins, as in the Electron agent. Otherwise this
 /// spike talks to a local backend, release build or not: it has no

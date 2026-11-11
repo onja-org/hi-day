@@ -46,6 +46,15 @@ def main():
                     print(f"clicked {target!r}")
                     return
         sys.exit(f"no clickable {target!r}")
+    elif cmd == "type":
+        target, text = sys.argv[3], sys.argv[4]
+        for n, _ in walk(app):
+            if n.get_name() == target:
+                editable = n.get_editable_text_iface()
+                if editable and editable.set_text_contents(text):
+                    print(f"typed into {target!r}")
+                    return
+        sys.exit(f"no editable {target!r}")
     elif cmd == "texts":
         print([n.get_name() for n, _ in walk(app) if n.get_role_name() in ("label", "text", "static") and n.get_name()])
 

@@ -56,10 +56,19 @@ pub enum TrayCommand {
 }
 
 struct Core {
-    api: ApiClient,
-    api_base_url: String,
     store: SessionStore,
     data_dir: PathBuf,
+}
+
+impl Core {
+    /// The server, resolved on every use: it's changed on the login screen.
+    fn api_base_url(&self) -> String {
+        hiday_core::server::current(&self.data_dir)
+    }
+
+    fn api(&self) -> ApiClient {
+        ApiClient::new(&self.api_base_url())
+    }
 }
 
 static CORE: OnceLock<Core> = OnceLock::new();
@@ -239,6 +248,7 @@ fn show_login(error: &str) {
     w.set_notice("".into());
     w.set_auto_started("".into());
     w.set_error(error.into());
+    render_server(true);
     w.set_view("login".into());
     update_tray(false);
 }
@@ -249,10 +259,11 @@ fn show_main(session: Session) {
     w.set_organisation_name(session.organisation_name.clone().into());
     w.set_view("main".into());
     clear_error();
-    let tracker = Arc::new(Tracker::new(&core().api_base_url, &core().data_dir, session.clone()));
+    let api_base_url = core().api_base_url();
+    let tracker = Arc::new(Tracker::new(&api_base_url, &core().data_dir, session.clone()));
     set_tracker(Some(tracker.clone()));
     set_agent(Some(Agent::start(
-        &core().api_base_url,
+        &api_base_url,
         &core().data_dir,
         tracker,
         APP_VERSION,
@@ -799,7 +810,7 @@ fn sign_in() {
         || {
             let request = hiday_core::device::pairing_request(&core().data_dir, APP_VERSION)
                 .map_err(|e| format!("Could not prepare this device: {e}"))?;
-            let started = core().api.start_pairing(&request)?;
+            let started = core().api().start_pairing(&request)?;
             open::that_detached(&started.approval_url)
                 .map_err(|e| format!("Could not open your browser: {e}"))?;
             Ok::<_, String>(started.code)
@@ -829,7 +840,7 @@ fn poll_pairing(code: String) {
             if cancelled.load(Ordering::Relaxed) {
                 return;
             }
-            match core().api.poll_pairing(&code) {
+            match core().api().poll_pairing(&code) {
                 PairingPoll::Pending => continue,
                 PairingPoll::Approved(device) => {
                     let session = Session::from(device);
@@ -1134,6 +1145,64 @@ fn quit() {
     }
 }
 
+// --- Server (self-hosted) ----------------------------------------------------
+
+/// The login screen's server section. Opened on its own where this install
+/// points somewhere custom, so whoever changed it can see where.
+fn render_server(open_if_custom: bool) {
+    let state = hiday_core::server::state(&core().data_dir);
+    let w = window();
+    w.set_server_url(state.url.clone().into());
+    w.set_server_is_default(state.is_default);
+    w.set_server_can_edit(state.can_edit);
+    w.set_server_summary(
+        if state.is_default {
+            "Self-hosted? Change server".to_owned()
+        } else {
+            format!("Server: {}", hiday_core::server::host_of(&state.url))
+        }
+        .into(),
+    );
+    w.set_server_note(if state.can_edit { "" } else { "Set by DESKTOP_API_URL in this environment, so it cannot be changed here." }.into());
+    if open_if_custom && !state.is_default {
+        w.set_server_open(true);
+    }
+}
+
+fn save_server(value: String) {
+    let w = window();
+    w.set_server_error("".into());
+    w.set_server_note("Checking that server…".into());
+    w.set_server_busy(true);
+    let data_dir = core().data_dir.clone();
+    background(
+        move || hiday_core::server::save(&data_dir, &value),
+        |result| {
+            let w = window();
+            w.set_server_busy(false);
+            match result {
+                Ok(_) => {
+                    // Any sign-in under way was with the old server.
+                    cancel_pairing();
+                    render_server(false);
+                    window().set_server_note("Saved. You can log in now.".into());
+                }
+                Err(message) => {
+                    w.set_server_note("".into());
+                    w.set_server_error(message.into());
+                }
+            }
+        },
+    );
+}
+
+fn reset_server() {
+    window().set_server_error("".into());
+    hiday_core::server::reset(&core().data_dir);
+    cancel_pairing();
+    render_server(false);
+}
+
 /// The keyring lookup can block on D-Bus: done off the UI thread.
 fn continue_to_session() {
     window().set_view("loading".into());
@@ -1323,10 +1392,7 @@ fn main() -> Result<(), slint::PlatformError> {
     .flatten();
 
     let data_dir = hiday_core::data_dir();
-    let api_base_url = hiday_core::api_base_url();
     let _ = CORE.set(Core {
-        api: ApiClient::new(&api_base_url),
-        api_base_url,
         store: SessionStore::new(&data_dir),
         data_dir,
     });
@@ -1339,6 +1405,8 @@ fn main() -> Result<(), slint::PlatformError> {
     main_window.on_sign_out(sign_out);
     main_window.on_show_about(show_about);
     main_window.on_toggle_timer(|| toggle_timer(Origin::Button));
+    main_window.on_server_save(|value| save_server(value.to_string()));
+    main_window.on_server_reset(reset_server);
     main_window.on_auto_start_ok(|| window().set_auto_started("".into()));
     main_window.on_auto_start_stop(|| {
         window().set_auto_started("".into());

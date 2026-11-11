@@ -117,6 +117,19 @@ About 40 s. It simulates a new power-on by changing the remembered boot in `setu
 
 The tray's Preferences → "Start timer when the computer starts" writes that setting.
 
+## The self-hosted server setting: `server.sh`
+
+About 40 s. It runs without `DESKTOP_API_URL`, except in F.
+
+Slint's text field can't be typed into over AT-SPI, and synthetic keystrokes could land in another window. So each address goes into the field the way the app puts one there: the test saves it in `setup-state.json`, relaunches, and then presses Save. Save checks whatever the field holds, through the real validate, probe and save path.
+
+- **A.** The section starts collapsed: "Self-hosted? Change server".
+- **B.** Save refuses a plain-http internet address and an unreachable one, and says why.
+- **C.** An address where a Hi Day server answers is saved and shown as "Server: host". Sign-in then pairs with that server.
+- **D.** The saved address survives a relaunch, and the section opens on its own.
+- **E.** "Use the default" undoes it.
+- **F.** `DESKTOP_API_URL` locks the setting, and says so.
+
 ## Signing out with unsent changes: `signout-warning.sh`
 
 Covers:
