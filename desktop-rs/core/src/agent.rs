@@ -237,7 +237,10 @@ impl Agent {
                 loop {
                     let tracking = tracker.is_tracking();
                     if tracking {
-                        let sample = activity.lock().unwrap_or_else(|e| e.into_inner()).tick(tracker.now_ms(), crate::os::idle_seconds());
+                        // Read before taking the lock: the idle read is a
+                        // D-Bus call, and sleep and quit take this lock.
+                        let (at, idle) = (tracker.now_ms(), crate::os::idle_seconds());
+                        let sample = activity.lock().unwrap_or_else(|e| e.into_inner()).tick(at, idle);
                         enqueue_activity(&queue, &owner, sample);
                     } else if was_tracking {
                         // Emit the part-finished period rather than lose the
@@ -394,8 +397,9 @@ impl Agent {
     }
 
     /// Ends the open activity period where measuring stopped and queues it
-    /// (local, no network): before a sleep, a shutdown or quitting, so it
-    /// isn't stretched across the gap or lost with the process.
+    /// (local, no network): on sleep, shutdown or quit — after the timer's
+    /// own write, which must never wait on this — so the period isn't
+    /// stretched across the gap or lost with the process.
     pub fn close_activity(&self) {
         close_activity(&self.activity, &self.queue, &self.owner);
     }

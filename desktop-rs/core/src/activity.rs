@@ -51,7 +51,9 @@ impl ActivitySampler {
     }
 
     /// One segment, read at `at_ms`. `idle_seconds` is `None` when no idle
-    /// source answered: the segment then counts as neither active nor seen.
+    /// source answered: the segment can't count as active, so — the
+    /// denominator being sixty regardless — it scores as inactive. Only a
+    /// period with no readings at all is left unreported.
     pub fn tick(&mut self, at_ms: i64, idle_seconds: Option<u64>) -> Option<ActivitySample> {
         // A segment went unmeasured (a suspend nobody announced, a stalled
         // thread): the open period ends where measuring stopped, and this

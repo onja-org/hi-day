@@ -696,11 +696,11 @@ fn quit() {
     match tracker() {
         Some(t) => background(
             move || {
-                if let Some(agent) = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                    agent.close_activity();
-                }
                 if let Err(e) = t.pause_durably(at) {
                     eprintln!("pause on quit failed: {}", e.message());
+                }
+                if let Some(agent) = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                    agent.close_activity();
                 }
             },
             |_| {
@@ -761,10 +761,12 @@ fn on_power_event(event: hiday_core::os::PowerEvent) {
     match event {
         PowerEvent::Sleeping => {
             if let Some(agent) = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                agent.close_activity();
                 agent.set_awake(false);
             }
             t.hold_for_sleep(at);
+            if let Some(agent) = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                agent.close_activity();
+            }
             if std::env::var_os("HIDAY_DEBUG_POWER").is_some() {
                 eprintln!(
                     "{} power handled in {} ms; hold from {:?}",
@@ -779,11 +781,11 @@ fn on_power_event(event: hiday_core::os::PowerEvent) {
             });
         }
         PowerEvent::ShuttingDown => {
-            if let Some(agent) = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                agent.close_activity();
-            }
             if let Err(e) = t.pause_durably(at) {
                 eprintln!("pause on shutdown failed: {}", e.message());
+            }
+            if let Some(agent) = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                agent.close_activity();
             }
         }
         PowerEvent::Woke => {
