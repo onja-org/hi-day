@@ -57,6 +57,7 @@ Test hooks in the app. Each one is off unless its variable is set:
 | `HIDAY_DEBUG_HTTP=1` | Logs each failed API request, with its error and duration. |
 | `HIDAY_QUEUE_FLUSH_MS=4000` | Runs the upload tick every 4 s instead of about every 60 s. |
 | `HIDAY_ACTIVITY_SEGMENT_MS=200` | Activity segments of 200 ms instead of 10 s, so a period is 12 s instead of 10 min. |
+| `HIDAY_BACKLOG_WARNING_MS=20000` | Warns about an unsent backlog after 20 s without an answer from the server, instead of 5 min. |
 | `HIDAY_FAKE_LOCK_FILE=<path>` | Reads the screen lock ("1" or "0") from that file every second, instead of the screensaver. |
 | `HIDAY_DEBUG_ACTIVITY=1` | Logs each activity sample as it's queued. |
 
@@ -142,6 +143,15 @@ About 50 s, and it needs a StatusNotifier host (GNOME with the AppIndicator exte
   - who is signed in, and Sign out…;
   - the web app's pages (dashboard, timesheet, notes), which open at the address the server reports.
 - **Preferences** has the power-on auto-start checkbox.
+
+## Reminders and the backlog warning: `reminders.sh`
+
+About 6 minutes. The reminder interval is set to 1 minute straight in the database, because the admin API holds it at 5 or more. The backlog threshold is shortened to 20 s with `HIDAY_BACKLOG_WARNING_MS`.
+
+- **A.** After a minute with nothing tracked, the alert appears ("You're not tracking time", with Electron's wording). Its Start timer starts the timer.
+- **B.** Offline with a queued stop, the backlog banner appears after 20 s without an answer from the server, and goes once everything is sent.
+- **C.** With delivery set to "notification", a desktop notification comes instead of the alert.
+- **D.** Signed out, the last reminder settings heard still remind, with "Open Hi Day and log in to start tracking."
 
 ## Signing out with unsent changes: `signout-warning.sh`
 

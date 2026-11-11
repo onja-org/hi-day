@@ -64,6 +64,8 @@ pub struct CaptureSettings {
     /// links into it. Absent from an older server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub web_app_url: Option<String>,
+    /// "You're not tracking time" reminders; off from an older server.
+    pub reminders: crate::reminder::Settings,
 }
 
 fn recorded_before_the_setting_existed() -> bool {

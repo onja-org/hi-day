@@ -309,6 +309,13 @@ export component AppWindow inherits Window {
     in-out property <bool> server-open;
     callback server-save(string);
     callback server-reset();
+    /// Not tracking time: what the reminder says, while it's up.
+    in property <string> reminder;
+    in property <bool> reminder-can-start: true;
+    callback reminder-start();
+    callback reminder-dismiss();
+    /// Unsent, with no answer from the server for a while.
+    in property <string> backlog;
     /// Set when the timer started by itself at power-on: what it's on.
     in property <string> auto-started;
     callback auto-start-ok();
@@ -607,6 +614,22 @@ export component AppWindow inherits Window {
                 }
             }
 
+            if root.backlog != "": Rectangle {
+                background: #fff4e5;
+                border-radius: 14px;
+                border-width: 1px;
+                border-color: Theme.sun;
+                Text {
+                    x: 14px;
+                    width: parent.width - 28px;
+                    text: root.backlog;
+                    color: Theme.ink;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                min-height: 64px;
+            }
+
             if root.auto-started != "": Rectangle {
                 background: #eef1ff;
                 border-radius: 14px;
@@ -750,6 +773,48 @@ export component AppWindow inherits Window {
                     selected: project.id == root.selected-project-id;
                     tracking: root.running && project.id == root.tracking-project-id;
                     clicked => { root.select-project(project.id); }
+                }
+            }
+        }
+    }
+
+    // Over every view, signed out too: "You're not tracking time".
+    if root.reminder != "": Rectangle {
+        background: #12111766;
+        TouchArea { }
+        Rectangle {
+            x: 16px;
+            y: (parent.height - self.height) / 2;
+            width: parent.width - 32px;
+            height: card.preferred-height;
+            background: white;
+            border-radius: 14px;
+            card := VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+                Text {
+                    text: "You're not tracking time";
+                    color: Theme.ink;
+                    font-size: 17px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.reminder;
+                    color: Theme.ink;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    if root.reminder-can-start: PrimaryButton {
+                        text: "Start timer";
+                        clicked => { root.reminder-start(); }
+                    }
+                    SecondaryButton {
+                        text: "Not now";
+                        clicked => { root.reminder-dismiss(); }
+                    }
                 }
             }
         }

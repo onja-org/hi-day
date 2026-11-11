@@ -407,6 +407,13 @@ impl Tracker {
         crate::power_on::due(&self.data_dir, true, running, self.holds.load().is_some())
     }
 
+    /// How long since the server last answered anything; `None` if never.
+    pub fn silent_for_ms(&self) -> Option<i64> {
+        let last = self.cache.read().last_contact_at?;
+        let at = chrono::DateTime::parse_from_rfc3339(&last).ok()?.timestamp_millis();
+        Some(self.now_ms() - at)
+    }
+
     /// A project's open tasks; offline, as last listed (none if never).
     pub fn tasks(&self, project_id: &str) -> ApiResult<Vec<crate::api::Task>> {
         match self.api.list_tasks(self.token(), project_id) {
