@@ -92,7 +92,7 @@ impl Agent {
             QueueStore::in_memory().expect("in-memory sqlite")
         });
         let queue = Arc::new(OfflineQueue::new(store));
-        let owner = tracker.session().email.clone();
+        let owner = tracker.owner().to_owned();
         queue.register(Arc::new(AppEventSender { api: api.clone(), token: token.clone(), owner: owner.clone() }));
         queue.register(Arc::new(ScreenshotSender { api: api.clone(), token: token.clone(), owner: owner.clone() }));
         queue.register(Arc::new(ActivitySender { api: api.clone(), token: token.clone(), owner: owner.clone() }));
@@ -108,10 +108,23 @@ impl Agent {
         #[cfg(target_os = "linux")]
         let atspi = wayland.then(crate::os::start_atspi_focus);
 
+        // The activity sampler, shared by its thread, the settings poll and
+        // the power/quit paths.
+        let segment = std::env::var("HIDAY_ACTIVITY_SEGMENT_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .map(Duration::from_millis)
+            .unwrap_or(crate::activity::SEGMENT);
+        let activity = Arc::new(Mutex::new(ActivitySampler::new(segment)));
+
         // Settings poll.
         {
             let (api, token, stopped, settings, tracker) =
                 (api.clone(), token.clone(), stopped.clone(), settings.clone(), tracker.clone());
+            let (activity, queue, owner) = (activity.clone(), queue.clone(), owner.clone());
+            // What this session's poll last said about Record activity: the
+            // cache and the first answer are never mistaken for a change.
+            let mut last_recording: Option<bool> = None;
             std::thread::spawn(move || loop {
                 let fetched = api.capture_settings(&token);
                 if std::env::var_os("HIDAY_DEBUG_SETTINGS").is_some() {
@@ -125,6 +138,18 @@ impl Agent {
                         if changed {
                             on_settings(&fresh);
                         }
+                        let recording = fresh.activity_tracking_enabled;
+                        if last_recording.is_some_and(|was| was != recording) && tracker.is_tracking() {
+                            // The time either side is now a different kind, so
+                            // the entry is split there, as midnight does. The
+                            // measured part-period goes first; best effort — an
+                            // entry left whole still reads correctly.
+                            close_activity(&activity, &queue, &owner);
+                            if let Some(Err(e)) = tracker.split_running() {
+                                eprintln!("activity: could not split the entry at the setting change: {}", e.message());
+                            }
+                        }
+                        last_recording = Some(recording);
                     }
                     // Signed out elsewhere: the shell's own refresh signs out locally.
                     Err(ApiError::Unauthorized(_)) => {}
@@ -224,12 +249,6 @@ impl Agent {
         // and "Record activity" is on. Rides neither app-capture setting:
         // activity is not an app, a URL or a window title. Until settings
         // are first heard it records, as Electron does.
-        let segment = std::env::var("HIDAY_ACTIVITY_SEGMENT_MS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .map(Duration::from_millis)
-            .unwrap_or(crate::activity::SEGMENT);
-        let activity = Arc::new(Mutex::new(ActivitySampler::new(segment)));
         {
             let (stopped, settings, tracker, queue, owner, activity) =
                 (stopped.clone(), settings.clone(), tracker.clone(), queue.clone(), owner.clone(), activity.clone());

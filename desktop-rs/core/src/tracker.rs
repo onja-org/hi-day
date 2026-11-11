@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use crate::api::{ApiClient, ApiError, ApiResult, IdleHandling, IdlePolicy, Project, TimeEntry};
 use crate::cache::OfflineCache;
 use crate::idle::{self, HoldReason, IdleHold, IdleHoldStore, IdleReading, ReturnDecision};
-use crate::pending::{PendingOps, RefusedOp, Settled};
+use crate::pending::{Backoff, PendingOps, RefusedOp, Settled};
 use crate::session::Session;
 
 /// Everything the main view shows, from the server or — offline — the cache.
@@ -55,11 +55,10 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 /// What signing out now would do to what hasn't reached the server, or
-/// `None` when everything has. Plain about consequences: timer changes are
-/// discarded (a stop replayed from a re-paired device can't end this
-/// device's entry, the backend scopes it to the device); captured activity
-/// stays and uploads at this person's next sign-in here; and a timer that
-/// can't be paused keeps running until stopped from the web app.
+/// `None` when everything has. Plain about consequences: timer changes and
+/// captured activity stay on this computer and are sent at this person's
+/// next sign-in here (someone else signing in discards them); and a timer
+/// that can't be paused keeps running until stopped from the web app.
 pub fn sign_out_warning(timer_changes: usize, screenshots: usize, activity: usize, timer_stranded: bool) -> Option<String> {
     let mut parts = Vec::new();
     if timer_stranded {
@@ -70,10 +69,12 @@ pub fn sign_out_warning(timer_changes: usize, screenshots: usize, activity: usiz
     }
     if timer_changes > 0 {
         parts.push(format!(
-            "{} made while offline {} reached Hi Day. Signing out now discards {}, so that time won't be recorded.",
+            "{} made while offline {} reached Hi Day. {} on this computer and {} sent the next time you sign in here — if someone else signs in first, {} lost.",
             plural(timer_changes, "timer change", "timer changes"),
             if timer_changes == 1 { "hasn't" } else { "haven't" },
-            if timer_changes == 1 { "it" } else { "them" },
+            if timer_changes == 1 { "It stays" } else { "They stay" },
+            if timer_changes == 1 { "is" } else { "are" },
+            if timer_changes == 1 { "it's" } else { "they're" },
         ));
     }
     let what = match (screenshots, activity) {
@@ -109,7 +110,7 @@ mod tests {
     #[test]
     fn each_kind_says_what_happens_to_it() {
         let text = sign_out_warning(1, 0, 0, false).unwrap();
-        assert!(text.starts_with("1 timer change made while offline hasn't reached Hi Day. Signing out now discards it,"));
+        assert!(text.starts_with("1 timer change made while offline hasn't reached Hi Day. It stays on this computer and is sent the next time you sign in here"));
         let text = sign_out_warning(0, 0, 12, false).unwrap();
         assert!(text.starts_with("12 activity records haven't uploaded yet. They stay on this computer and upload"));
         let text = sign_out_warning(0, 3, 2, false).unwrap();
@@ -141,6 +142,9 @@ pub struct Tracker {
     last_idle: Mutex<Option<IdleReading>>,
     /// Server clock minus ours, so idle timestamps line up with the server's.
     server_offset_ms: AtomicI64,
+    /// When queued timer changes may next be replayed.
+    backoff: Mutex<Backoff>,
+    owner: String,
 }
 
 /// Now on this machine's clock, in ms — what the power/quit paths capture
@@ -151,7 +155,21 @@ pub fn local_now_ms() -> i64 {
 
 impl Tracker {
     pub fn new(api_base_url: &str, data_dir: &Path, session: Session) -> Self {
+        let owner = session.owner();
+        {
+            let (cache, backoff) = (OfflineCache::new(data_dir, &session.device_id), Mutex::default());
+            let pending = PendingOps::new(data_dir, &cache, Some(&owner), &backoff);
+            // Queued before owners were recorded: whoever is signed in took them.
+            pending.adopt_unowned(&owner);
+            // Somebody else's offline hours never replay under this login.
+            let gone = pending.discard_other_owners(&owner);
+            if gone > 0 {
+                eprintln!("discarded {gone} timer change(s) queued under another account");
+            }
+        }
         Self {
+            owner,
+            backoff: Mutex::default(),
             api: ApiClient::new(api_base_url),
             parting_api: ApiClient::with_timeout(api_base_url, PARTING_TIMEOUT),
             cache: OfflineCache::new(data_dir, &session.device_id),
@@ -173,16 +191,23 @@ impl Tracker {
         &self.session.device_token
     }
 
-    fn pending(&self) -> PendingOps<&OfflineCache> {
+    fn pending(&self) -> PendingOps<'_, &OfflineCache> {
         let offset = self.server_offset_ms.load(Ordering::Relaxed);
-        PendingOps::with_clock(&self.data_dir, &self.cache, move || idle::iso_from_ms(local_now_ms() + offset))
+        PendingOps::with_clock(&self.data_dir, &self.cache, Some(&self.owner), &self.backoff, move || {
+            idle::iso_from_ms(local_now_ms() + offset)
+        })
     }
 
     /// Pending ops whose "now" is fixed at `at_local_ms` (server clock
     /// applied): the time a power event arrived, however late it's written.
-    fn pending_at(&self, at_local_ms: i64) -> PendingOps<&OfflineCache> {
+    fn pending_at(&self, at_local_ms: i64) -> PendingOps<'_, &OfflineCache> {
         let at = idle::iso_from_ms(at_local_ms + self.server_offset_ms.load(Ordering::Relaxed));
-        PendingOps::with_clock(&self.data_dir, &self.cache, move || at.clone())
+        PendingOps::with_clock(&self.data_dir, &self.cache, Some(&self.owner), &self.backoff, move || at.clone())
+    }
+
+    /// Whoever's queued data is this session's (see `Session::owner`).
+    pub fn owner(&self) -> &str {
+        &self.owner
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -216,6 +241,11 @@ impl Tracker {
             let pending = self.pending();
             let (refused, stuck) = if pending.has_pending() {
                 let flushed = pending.flush(self.token(), &self.parting_api);
+                // The session is gone: sign out locally rather than retry a
+                // dead token in silence. The queue stays for their next login.
+                if flushed.signed_out {
+                    return Err(ApiError::Unauthorized("You've been signed out — please log in to continue.".into()));
+                }
                 (flushed.refused, !flushed.settled)
             } else {
                 (Vec::new(), false)
@@ -291,7 +321,21 @@ impl Tracker {
 
     pub fn start(&self, project_id: Option<&str>, started_at: Option<&str>) -> ApiResult<Settled> {
         let _guard = self.act();
-        self.pending().start(self.token(), project_id, None, &self.api, started_at)
+        self.pending().start(self.token(), project_id, None, &self.api, started_at, None)
+    }
+
+    /// Changes project while the timer runs: one request ending this entry
+    /// and starting the next.
+    pub fn switch_to(&self, project_id: Option<&str>, task_id: Option<&str>) -> ApiResult<Settled> {
+        let _guard = self.act();
+        self.pending().switch_to(self.token(), project_id, task_id, &self.api)
+    }
+
+    /// Splits the running entry here (Record activity changed): the time
+    /// either side is a different kind. `None` when nothing runs.
+    pub fn split_running(&self) -> Option<ApiResult<Settled>> {
+        let _guard = self.act();
+        self.pending().split_running(self.token(), &self.api)
     }
 
     pub fn stop(&self) -> ApiResult<Settled> {
@@ -315,10 +359,12 @@ impl Tracker {
         !matches!(self.parting_api.current_timer(self.token()), Err(ApiError::Unreachable(_)))
     }
 
-    /// Tries to send queued timer changes now; returns how many are left.
+    /// Tries to send queued timer changes now, backoff or not (someone is
+    /// signing out or quitting); returns how many are left.
     pub fn flush_pending(&self) -> usize {
         let _guard = self.lock();
         let pending = self.pending();
+        pending.retry_now();
         if pending.has_pending() {
             for refused in pending.flush(self.token(), &self.parting_api).refused {
                 eprintln!("queued timer change refused: {}", refused.message);
@@ -487,7 +533,7 @@ impl Tracker {
             None => ReturnDecision::Ask,
         };
         Some(match decision {
-            ReturnDecision::Resume { started_at } => match self.restart_after_idle(&hold, &started_at) {
+            ReturnDecision::Resume { started_at } => match self.restart_after_idle(&hold, &started_at, None) {
                 Ok(settled) => HoldOutcome::Resumed(settled),
                 Err(_) => HoldOutcome::Ask(hold),
             },
@@ -505,12 +551,15 @@ impl Tracker {
             return Err(ApiError::Http { status: 0, message: "Nothing is waiting for an answer.".into() });
         };
         let started_at = if keep { idle::keep_started_at(&hold) } else { idle::discard_started_at(&hold, &self.now_iso()) };
-        self.restart_after_idle(&hold, &started_at)
+        // Kept time is idle time folded back in, and only the agent knows
+        // when input stopped; a discarded stretch begins at the return.
+        let idle_seconds = keep.then(|| idle::away_seconds(&hold, self.now_ms()));
+        self.restart_after_idle(&hold, &started_at, idle_seconds)
     }
 
     /// A refused restart (a work limit, say) keeps the hold, so the idle
     /// time can still be kept or discarded rather than vanishing.
-    fn restart_after_idle(&self, hold: &IdleHold, started_at: &str) -> ApiResult<Settled> {
+    fn restart_after_idle(&self, hold: &IdleHold, started_at: &str, idle_seconds: Option<u64>) -> ApiResult<Settled> {
         let _guard = self.act();
         let settled = self.pending().start(
             self.token(),
@@ -518,6 +567,7 @@ impl Tracker {
             hold.task_id.as_deref(),
             &self.api,
             Some(started_at),
+            idle_seconds,
         )?;
         self.holds.clear();
         Ok(settled)
@@ -538,6 +588,7 @@ impl Tracker {
         self.api.logout(self.token());
         self.cache.clear();
         self.holds.clear();
-        let _ = std::fs::remove_file(self.data_dir.join("pending-timer-ops.json"));
+        // Queued timer changes stay: they're this person's hours, stamped
+        // with them, and replay at their next sign-in here.
     }
 }

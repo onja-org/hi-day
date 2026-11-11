@@ -43,6 +43,9 @@ pub struct PairedDevice {
     pub email: String,
     pub name: String,
     pub organisation_name: String,
+    /// Who and where — absent from an older backend.
+    pub user_id: Option<String>,
+    pub organisation_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -116,6 +119,46 @@ impl ApiError {
             ApiError::Unreachable(m) | ApiError::Unauthorized(m) => m,
             ApiError::Http { message, .. } => message,
         }
+    }
+
+    /// What the server decided about a write — `serverVerdict` in the
+    /// Electron agent. Never `Accepted`: that's the `Ok` side.
+    pub fn verdict(&self) -> Verdict {
+        match self {
+            ApiError::Unauthorized(_) => Verdict::SignedOut,
+            ApiError::Http { status, .. } if REJECTION_STATUSES.contains(status) => Verdict::Rejected,
+            _ => Verdict::Undecided,
+        }
+    }
+
+    /// The server answered (a 503, a 429): it's asking to be left alone,
+    /// unlike an outage, where only trying again notices the reconnect.
+    pub fn answered(&self) -> bool {
+        matches!(self, ApiError::Http { status, .. } if *status != 0)
+    }
+}
+
+/// A refusal the server would repeat however often it's asked: a bad
+/// request (400), forbidden (403), no such project or entry (404), a timer
+/// already running or an end before its start (409), and two a proxy might
+/// send (410, 422). An allowlist rather than "any 4xx": self-hosted servers
+/// sit behind proxies and portals that answer anything, and mistaking one
+/// of those for a verdict deletes somebody's hours.
+const REJECTION_STATUSES: [u16; 6] = [400, 403, 404, 409, 410, 422];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Accepted,
+    Rejected,
+    SignedOut,
+    /// No answer, a 5xx, a 429, anything a proxy invents: try again later.
+    Undecided,
+}
+
+pub fn verdict<T>(result: &ApiResult<T>) -> Verdict {
+    match result {
+        Ok(_) => Verdict::Accepted,
+        Err(e) => e.verdict(),
     }
 }
 
@@ -305,24 +348,50 @@ impl ApiClient {
         task_id: Option<&str>,
         started_at: Option<&str>,
         op_id: Option<&str>,
+        idle_seconds: Option<u64>,
     ) -> ApiResult<TimeEntry> {
         let path = match project_id {
             Some(id) => format!("/device/projects/{}/time-entries/start", encode_path_segment(id)),
             None => "/device/time-entries/start".to_owned(),
         };
-        let body = optional_fields(&[("taskId", task_id), ("startedAt", started_at), ("opId", op_id)]);
+        let mut body = optional_fields(&[("taskId", task_id), ("startedAt", started_at), ("opId", op_id)]);
+        // Only when there is some: an older backend refuses unknown fields.
+        if let Some(seconds) = idle_seconds.filter(|s| *s > 0) {
+            body["idleSeconds"] = seconds.into();
+        }
         self.device_request("POST", &path, device_token, Some(body))
+    }
+
+    /// Ends the running entry and starts the next in one request; one op
+    /// id per row it writes, so a replay of either is recognised.
+    pub fn switch_timer(
+        &self,
+        device_token: &str,
+        project_id: Option<&str>,
+        task_id: Option<&str>,
+        stop_op_id: Option<&str>,
+        start_op_id: Option<&str>,
+    ) -> ApiResult<TimeEntry> {
+        let body = optional_fields(&[
+            ("projectId", project_id),
+            ("taskId", task_id),
+            ("stopOpId", stop_op_id),
+            ("startOpId", start_op_id),
+        ]);
+        self.device_request("POST", "/device/time-entries/switch", device_token, Some(body))
     }
 
     /// `ended_at`, when given, backdates the stop — the backend reads its
     /// presence as an idle discard, so pass it only when that is meant.
-    pub fn stop_timer(&self, device_token: &str, ended_at: Option<&str>, op_id: Option<&str>) -> ApiResult<TimeEntry> {
-        let body = optional_fields(&[("endedAt", ended_at), ("opId", op_id)]);
+    /// `entry_id` names the entry a replayed stop is about: without it the
+    /// server stops whatever runs now, after a night away a different one.
+    pub fn stop_timer(&self, device_token: &str, ended_at: Option<&str>, op_id: Option<&str>, entry_id: Option<&str>) -> ApiResult<TimeEntry> {
+        let body = optional_fields(&[("endedAt", ended_at), ("opId", op_id), ("entryId", entry_id)]);
         self.device_request("POST", "/device/time-entries/stop", device_token, Some(body))
     }
 
-    pub fn pause_timer(&self, device_token: &str) -> ApiResult<TimeEntry> {
-        self.device_request("POST", "/device/time-entries/pause", device_token, Some(serde_json::json!({})))
+    pub fn pause_timer(&self, device_token: &str, op_id: Option<&str>) -> ApiResult<TimeEntry> {
+        self.device_request("POST", "/device/time-entries/pause", device_token, Some(optional_fields(&[("opId", op_id)])))
     }
 
     fn device_request<T: DeserializeOwned>(
@@ -391,6 +460,8 @@ fn parse_pairing_poll(ok: bool, body: &str) -> PairingPoll {
         email: Option<String>,
         name: Option<String>,
         organisation_name: Option<String>,
+        user_id: Option<String>,
+        organisation_id: Option<String>,
     }
     let body: Body = serde_json::from_str(body).unwrap_or_default();
     if !ok {
@@ -407,7 +478,15 @@ fn parse_pairing_poll(ok: bool, body: &str) -> PairingPoll {
             body.organisation_name,
         ) {
             (Some(device_id), Some(device_token), Some(email), Some(name), Some(organisation_name)) => {
-                PairingPoll::Approved(PairedDevice { device_id, device_token, email, name, organisation_name })
+                PairingPoll::Approved(PairedDevice {
+                    device_id,
+                    device_token,
+                    email,
+                    name,
+                    organisation_name,
+                    user_id: body.user_id,
+                    organisation_id: body.organisation_id,
+                })
             }
             _ => PairingPoll::Error("Could not finish logging in.".to_owned()),
         },

@@ -21,8 +21,27 @@ pub struct Session {
     pub name: String,
     pub organisation_name: String,
     pub device_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organisation_id: Option<String>,
     #[serde(skip)]
     pub device_token: String,
+}
+
+impl Session {
+    /// Who queued data belongs to: one person in one organisation
+    /// (`sessionOwner` in the Electron agent). One Device serves everybody
+    /// on a machine, so a device token says nothing about who was at the
+    /// keyboard; everything queued is stamped with this, and only what
+    /// matches whoever is signed in now is ever sent.
+    pub fn owner(&self) -> String {
+        match (&self.user_id, &self.organisation_id) {
+            (Some(user), Some(org)) => format!("user:{user}|org:{org}"),
+            // A session saved before pairing returned ids; the next login stores them.
+            _ => format!("email:{}|orgName:{}", self.email.to_lowercase(), self.organisation_name),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -42,6 +61,8 @@ impl From<PairedDevice> for Session {
             name: d.name,
             organisation_name: d.organisation_name,
             device_id: d.device_id,
+            user_id: d.user_id,
+            organisation_id: d.organisation_id,
             device_token: d.device_token,
         }
     }
@@ -174,6 +195,8 @@ mod tests {
             name: "Ada".into(),
             organisation_name: "Onja".into(),
             device_id: "dev-1".into(),
+            user_id: Some("u1".into()),
+            organisation_id: Some("o1".into()),
             device_token: "secret-token".into(),
         }
     }
