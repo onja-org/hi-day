@@ -36,7 +36,7 @@ pid=$!; wait_s 2.5
 sign_in
 
 step "Offline with a running timer, two queued timer changes and queued activity → warning"
-ui click "$P1" >/dev/null; wait_s 0.3; ui click "Start" >/dev/null; wait_s 3
+ui click "$P1" >/dev/null; wait_s 3
 proxy_down
 ui click "Stop" >/dev/null; wait_s 2; ui click "Start" >/dev/null; wait_s 11
 ui click "Sign out" >/dev/null; wait_s 4
@@ -54,7 +54,7 @@ entries | sed 's/^/   db: /'
 
 step "Offline again → Sign out anyway does what the warning said"
 sign_in
-ui click "$P1" >/dev/null; wait_s 0.3; ui click "Start" >/dev/null; wait_s 3
+ui click "$P1" >/dev/null; wait_s 3
 proxy_down; ui click "Sign out" >/dev/null; wait_s 4
 warning | head -2
 ui click "Sign out anyway" >/dev/null; wait_s 4

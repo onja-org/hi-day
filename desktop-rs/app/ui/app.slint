@@ -18,6 +18,8 @@ export struct ProjectItem {
     name: string,
     client: string,
     colour: color,
+    /// Time on it today, "4:57".
+    today: string,
 }
 
 component PrimaryButton inherits Rectangle {
@@ -111,6 +113,7 @@ component ProjectRow inherits Rectangle {
         }
         VerticalLayout {
             alignment: center;
+            horizontal-stretch: 1;
             Text {
                 text: root.project.name;
                 color: Theme.ink;
@@ -124,6 +127,14 @@ component ProjectRow inherits Rectangle {
                 font-size: 12px;
                 overflow: elide;
             }
+        }
+        Text {
+            text: root.project.today;
+            color: root.tracking ? Theme.ink : Theme.ink-muted;
+            font-size: 13px;
+            font-weight: root.tracking ? 600 : 400;
+            vertical-alignment: center;
+            accessible-role: none;
         }
     }
     if root.tracking: Rectangle {
@@ -193,6 +204,10 @@ export component AppWindow inherits Window {
     in property <string> tracking-project-id;
     in property <bool> running;
     in property <string> elapsed: "00:00:00";
+    /// What the clock is counting: the project, or "Tracking time".
+    in property <string> clock-label;
+    /// Every project's time today; empty while it isn't known.
+    in property <string> today-total;
 
     // Offline: actions are queued and replayed once the server is back.
     in property <bool> offline;
@@ -513,6 +528,13 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     padding: 16px;
                     spacing: 10px;
+                    if root.clock-label != "": Text {
+                        text: root.clock-label;
+                        color: #c9c6d6;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        overflow: elide;
+                    }
                     Text {
                         text: root.elapsed;
                         color: root.running ? Theme.sun : white;
@@ -520,10 +542,17 @@ export component AppWindow inherits Window {
                         font-weight: 700;
                         horizontal-alignment: center;
                     }
+                    // With Projects off the clock already is the day's total.
+                    if root.projects-enabled && root.today-total != "": Text {
+                        text: "Today " + root.today-total;
+                        color: #c9c6d6;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                    }
                     PrimaryButton {
                         text: root.running ? "Stop" : "Start";
                         danger: root.running;
-                        enabled: !root.busy && (root.running || !root.projects-enabled || root.selected-project-id != "");
+                        enabled: !root.busy;
                         clicked => { root.toggle-timer(); }
                     }
                 }

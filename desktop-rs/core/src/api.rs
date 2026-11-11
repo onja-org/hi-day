@@ -89,11 +89,38 @@ pub enum IdleHandling {
     AutoSubtract,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IdlePolicy {
     pub handling: IdleHandling,
     pub threshold_minutes: u32,
+    /// The organisation's IANA zone: where its day begins. Absent from an
+    /// older backend, when the machine's own midnight stands in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+}
+
+/// Worked time in a window *beyond* what the open entries cover — the
+/// baseline a clock ticks the running entry up from, shared stretches
+/// counted once (ADR-0022).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CompletedTotals {
+    pub worked_seconds: u64,
+    pub projects: Vec<ProjectSeconds>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProjectSeconds {
+    pub project_id: Option<String>,
+    pub seconds: u64,
+}
+
+impl CompletedTotals {
+    pub fn for_project(&self, project_id: Option<&str>) -> u64 {
+        self.projects.iter().filter(|p| p.project_id.as_deref() == project_id).map(|p| p.seconds).sum()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -337,6 +364,11 @@ impl ApiClient {
 
     pub fn idle_policy(&self, device_token: &str) -> ApiResult<IdlePolicy> {
         self.device_request("GET", "/device/idle-policy", device_token, None)
+    }
+
+    pub fn completed_totals(&self, device_token: &str, from: &str, to: &str) -> ApiResult<CompletedTotals> {
+        let query = url::form_urlencoded::Serializer::new(String::new()).append_pair("from", from).append_pair("to", to).finish();
+        self.device_request("GET", &format!("/device/time-entries/totals?{query}"), device_token, None)
     }
 
     /// `started_at` backdates the start (Keep after idle, a replayed offline
@@ -601,7 +633,9 @@ mod tests {
     #[test]
     fn idle_policy_parses() {
         let p: IdlePolicy = parse_device_response(200, r#"{"handling":"auto_subtract","thresholdMinutes":5}"#).unwrap();
-        assert_eq!(p, IdlePolicy { handling: IdleHandling::AutoSubtract, threshold_minutes: 5 });
+        assert_eq!(p, IdlePolicy { handling: IdleHandling::AutoSubtract, threshold_minutes: 5, timezone: None });
+        let p: IdlePolicy = parse_device_response(200, r#"{"handling":"flag","thresholdMinutes":5,"timezone":"Indian/Antananarivo"}"#).unwrap();
+        assert_eq!(p.timezone.as_deref(), Some("Indian/Antananarivo"));
     }
 
     #[test]

@@ -21,7 +21,7 @@ curl -s -o /dev/null -w "approve: HTTP %{http_code}\n" -X POST -H "Cookie: acces
   -H "Content-Type: application/json" -d '{}' "localhost:3001/device-pairing/$code/approve"
 wait_s 4.5
 ui dump | grep -E "list item" | sed 's/^ */  /'
-ui click "$PROJECT"; wait_s 0.4; ui click "Start"; wait_s 2
+ui click "$PROJECT"; wait_s 2
 running(){ q "select extract(epoch from now()-te.\"startedAt\")::int from time_entries te join memberships m on m.id=te.\"membershipId\" where m.\"userId\"='$USER_ID' and te.\"endedAt\" is null"; }
 for i in 1 2 3; do echo "  shown $(ui dump | grep -oE "[0-9]{2}:[0-9]{2}:[0-9]{2}" | head -1)  server $(running)s"; wait_s 2; done
 cpu0=$(awk '{print $14+$15}' /proc/$pid/stat); wait_s "${HIDAY_E2E_CPU_SECONDS:-30}"; cpu1=$(awk '{print $14+$15}' /proc/$pid/stat)

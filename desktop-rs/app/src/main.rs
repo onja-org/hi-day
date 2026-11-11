@@ -13,11 +13,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use hiday_core::agent::Agent;
-use hiday_core::api::{ApiClient, ApiError, CurrentTimer, IdlePolicy, PairingPoll, Project, TimeEntry};
+use hiday_core::api::{ApiClient, ApiError, CompletedTotals, CurrentTimer, IdlePolicy, PairingPoll, Project, TimeEntry};
 use hiday_core::capture::{self, CaptureSettings};
 use hiday_core::idle::{self, IdleAction, IdleDetector, IdleHold};
 use hiday_core::session::{Session, SessionStore};
-use hiday_core::timer::{format_hms, RunningTimer};
+use hiday_core::timer::{self, format_hm, format_hms, RunningTimer};
 use hiday_core::tracker::{HoldOutcome, Status, Tracker};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
@@ -107,6 +107,14 @@ struct State {
     notice_until: Option<Instant>,
     /// Set while the organisation doesn't allow tracking from this agent.
     blocked: Option<&'static str>,
+    /// The day's finished time, per project; `None` while unknown.
+    totals: Option<CompletedTotals>,
+    /// When the organisation's day began (server clock, ms).
+    day_start_ms: i64,
+    /// What the timer last ran on, for the clock while stopped and for play.
+    last_project: Option<(String, Option<String>)>,
+    /// A day-boundary split is on its way: don't ask for another.
+    splitting: bool,
     pairing_cancelled: Option<Arc<AtomicBool>>,
 }
 
@@ -178,6 +186,8 @@ fn show_login(error: &str) {
         s.hold = None;
         s.idle.reset();
         s.blocked = None;
+        s.totals = None;
+        s.last_project = None;
     });
     let w = window();
     w.set_busy(false);
@@ -246,21 +256,17 @@ fn apply_capture_settings(settings: &CaptureSettings) {
 // --- Status: projects + running timer --------------------------------------
 
 fn refresh_status() {
-    with_tracker(|t| (t.status(), t.now_ms()), |(result, now_ms)| match result {
-        Ok(status) => apply_status(status, now_ms),
+    with_tracker(|t| (t.status(), t.now_ms(), t.last_project()), |(result, now_ms, last)| match result {
+        Ok(status) => apply_status(status, now_ms, last),
         Err(err) => handle_api_error(err),
     });
 }
 
-fn apply_status(status: Status, now_ms: i64) {
+fn apply_status(status: Status, now_ms: i64, last_project: Option<(String, Option<String>)>) {
     let w = window();
     w.set_projects_enabled(status.projects_enabled);
-    w.set_projects(ModelRc::new(VecModel::from(status.projects.iter().map(project_item).collect::<Vec<_>>())));
     w.set_offline(status.offline);
     w.set_queued(status.queued as i32);
-    if let Some(project_id) = status.running.as_ref().and_then(|e| e.project_id.clone()) {
-        w.set_selected_project_id(project_id.into());
-    }
     clear_error();
     if !status.refused.is_empty() {
         let first = &status.refused[0].message;
@@ -272,20 +278,59 @@ fn apply_status(status: Status, now_ms: i64) {
     // Offline the server's clock is unknown: ours, offset as last seen, is the best guess.
     let now = status.server_now.unwrap_or_else(|| idle::iso_from_ms(now_ms));
     let running = RunningTimer::from_current(&CurrentTimer { entry: status.running, now });
+    let crossed_midnight = running.as_ref().is_some_and(|r| !r.is_paused() && timer::started_before(&r.entry, status.day_start_ms));
     with_state(|s| {
         s.projects = status.projects;
         s.running = running;
         s.idle_policy = status.idle_policy;
+        s.totals = status.totals;
+        s.day_start_ms = status.day_start_ms;
+        s.last_project = last_project;
     });
+    render_projects();
     render_timer();
+    if crossed_midnight {
+        split_at_day_boundary();
+    }
 }
 
-fn project_item(p: &Project) -> ProjectItem {
+/// The running entry began before the organisation's day did: it's split
+/// there, on the same project, so each day holds its own time — as the
+/// Electron agent does at midnight. The next refresh shows the new day.
+fn split_at_day_boundary() {
+    if with_state(|s| std::mem::replace(&mut s.splitting, true)) {
+        return;
+    }
+    if std::env::var_os("HIDAY_DEBUG_TIMER").is_some() {
+        eprintln!("{} timer action: split at the day boundary", unix_now());
+    }
+    with_tracker(
+        |t| t.split_running(),
+        |result| {
+            with_state(|s| s.splitting = false);
+            if let Some(Err(e)) = result {
+                eprintln!("could not split the entry at the day boundary: {}", e.message());
+            }
+            refresh_status();
+        },
+    );
+}
+
+/// The project list, each row with its time today.
+fn render_projects() {
+    let items: Vec<ProjectItem> = with_state(|s| {
+        s.projects.iter().map(|p| project_item(p, timer::project_today(s.totals.as_ref(), Some(&p.id), s.running.as_ref()))).collect()
+    });
+    window().set_projects(ModelRc::new(VecModel::from(items)));
+}
+
+fn project_item(p: &Project, today: Duration) -> ProjectItem {
     ProjectItem {
         id: p.id.clone().into(),
         name: p.name.clone().into(),
         client: p.client.clone().unwrap_or_default().into(),
         colour: project_colour(&p.colour),
+        today: format_hm(today).into(),
     }
 }
 
@@ -311,21 +356,54 @@ fn running_from(entry: TimeEntry, now_ms: i64) -> Option<RunningTimer> {
 
 fn render_timer() {
     let w = window();
-    let (running, elapsed, project_id, hold, notice_expired) = with_state(|s| {
+    let projects_enabled = w.get_projects_enabled();
+    let (running, elapsed, project_id, day, label, hold, notice_expired, shown) = with_state(|s| {
         let notice_expired = s.notice_until.is_some_and(|t| Instant::now() >= t);
         if notice_expired {
             s.notice_until = None;
         }
-        match &s.running {
-            Some(r) => (true, r.elapsed(), r.entry.project_id.clone().unwrap_or_default(), s.hold.clone(), notice_expired),
-            None => (false, Duration::ZERO, String::new(), s.hold.clone(), notice_expired),
-        }
+        // The clock is a project's day — the running one's, or while
+        // stopped the last one's — and with Projects off, the whole day.
+        let shown = match &s.running {
+            Some(r) => r.entry.project_id.clone(),
+            None => s.last_project.as_ref().map(|(id, _)| id.clone()).filter(|id| s.projects.iter().any(|p| &p.id == id)),
+        };
+        let day = timer::day_total(s.totals.as_ref(), s.running.as_ref());
+        let elapsed = if projects_enabled {
+            match &shown {
+                Some(id) => timer::project_today(s.totals.as_ref(), Some(id), s.running.as_ref()),
+                None => Duration::ZERO,
+            }
+        } else {
+            day.unwrap_or_else(|| s.running.as_ref().map_or(Duration::ZERO, RunningTimer::elapsed))
+        };
+        let label = match (&shown, projects_enabled, &s.running) {
+            (Some(id), true, _) => s.projects.iter().find(|p| &p.id == id).map(|p| p.name.clone()).unwrap_or_default(),
+            (_, false, Some(_)) => "Tracking time".to_owned(),
+            _ => String::new(),
+        };
+        let project_id = s.running.as_ref().and_then(|r| r.entry.project_id.clone()).unwrap_or_default();
+        (s.running.is_some(), elapsed, project_id, day, label, s.hold.clone(), notice_expired, shown.unwrap_or_default())
     });
     if notice_expired {
         w.set_notice("".into());
     }
     w.set_running(running);
-    w.set_tracking_project_id(project_id.into());
+    w.set_tracking_project_id(project_id.clone().into());
+    if w.get_selected_project_id() != shown.as_str() {
+        w.set_selected_project_id(shown.into());
+    }
+    if w.get_clock_label() != label.as_str() {
+        w.set_clock_label(label.into());
+    }
+    let today = day.map(format_hms).unwrap_or_default();
+    if w.get_today_total() != today.as_str() {
+        w.set_today_total(today.into());
+    }
+    // The running project's row ticks over each minute.
+    if running {
+        refresh_row(&project_id);
+    }
     let text = format_hms(elapsed);
     // Ticks run 4×/s so the display turns over close to the real second
     // boundary; only a changed string costs a repaint.
@@ -341,6 +419,19 @@ fn render_timer() {
         if w.get_idle_away() != away.as_str() {
             w.set_idle_away(away.into());
         }
+    }
+}
+
+/// Re-renders one project's row when its minute has turned over.
+fn refresh_row(project_id: &str) {
+    use slint::Model;
+    let model = window().get_projects();
+    let Some(index) = (0..model.row_count()).find(|&i| model.row_data(i).is_some_and(|row| row.id == project_id)) else { return };
+    let Some(mut row) = model.row_data(index) else { return };
+    let today = with_state(|s| format_hm(timer::project_today(s.totals.as_ref(), Some(project_id), s.running.as_ref())));
+    if row.today != today.as_str() {
+        row.today = today.into();
+        model.set_row_data(index, row);
     }
 }
 
@@ -415,7 +506,7 @@ fn check_idle() {
             }
             let action = with_state(|s| {
                 let tracking = s.running.as_ref().is_some_and(|r| !r.is_paused());
-                let policy = s.idle_policy;
+                let policy = s.idle_policy.clone();
                 s.idle.check(seconds, policy.as_ref(), tracking)
             });
             match action {
@@ -569,40 +660,106 @@ fn cancel_pairing() {
 
 // --- Timer -------------------------------------------------------------------
 
+/// What a click asks of the timer.
+enum TimerAction {
+    Stop,
+    Start { project_id: Option<String>, task_id: Option<String> },
+    /// Another project while one runs: one request ends it and starts this.
+    Switch { project_id: String },
+}
+
+/// The play button (and the tray's): stop what runs, or start the project
+/// last tracked — the first one when there's none.
 fn toggle_timer(from_tray: bool) {
     if tracker().is_none() {
         // Nothing to start before signing in: bring the window up instead.
         let _ = window().show();
         return;
     }
-    let is_running = with_state(|s| s.running.is_some());
-    if let (false, Some(blocked)) = (is_running, with_state(|s| s.blocked)) {
-        show_error(blocked);
-        return;
+    if with_state(|s| s.running.is_some()) {
+        return run_timer_action(TimerAction::Stop, from_tray);
     }
-    let w = window();
-    let project_id = w.get_projects_enabled().then(|| w.get_selected_project_id().to_string());
-    if !is_running && project_id.as_deref() == Some("") {
-        let _ = w.show();
-        show_error("Pick a project first.");
+    if !window().get_projects_enabled() {
+        return run_timer_action(TimerAction::Start { project_id: None, task_id: None }, from_tray);
+    }
+    let target = with_state(|s| {
+        let remembered = s.last_project.clone().filter(|(id, _)| s.projects.iter().any(|p| &p.id == id));
+        remembered.or_else(|| s.projects.first().map(|p| (p.id.clone(), None)))
+    });
+    match target {
+        Some((project_id, task_id)) => run_timer_action(TimerAction::Start { project_id: Some(project_id), task_id }, from_tray),
+        None => {
+            let _ = window().show();
+            show_error("No projects are available to track time against.");
+        }
+    }
+}
+
+/// A project row: the running one stops (its row shows a pause), another
+/// switches to it, and with nothing running it starts.
+fn select_project(project_id: String) {
+    let running = with_state(|s| s.running.as_ref().map(|r| r.entry.project_id.clone().unwrap_or_default()));
+    let action = match running {
+        Some(current) if current == project_id => TimerAction::Stop,
+        Some(_) => TimerAction::Switch { project_id },
+        None => {
+            // Back to the last project: back to its task too.
+            let task_id = with_state(|s| s.last_project.clone()).filter(|(id, _)| *id == project_id).and_then(|(_, task)| task);
+            TimerAction::Start { project_id: Some(project_id), task_id }
+        }
+    };
+    run_timer_action(action, false);
+}
+
+fn run_timer_action(action: TimerAction, from_tray: bool) {
+    let is_stop = matches!(action, TimerAction::Stop);
+    if std::env::var_os("HIDAY_DEBUG_TIMER").is_some() {
+        let kind = match &action {
+            TimerAction::Stop => "stop".to_owned(),
+            TimerAction::Start { project_id, .. } => format!("start {project_id:?}"),
+            TimerAction::Switch { project_id } => format!("switch {project_id}"),
+        };
+        eprintln!("{} timer action: {kind}{}", unix_now(), if from_tray { " (tray)" } else { "" });
+    }
+    if let (false, Some(blocked)) = (is_stop, with_state(|s| s.blocked)) {
+        show_error(blocked);
         return;
     }
     // Starting by hand answers a waiting idle question: the stretch goes uncounted.
     let had_hold = with_state(|s| s.hold.is_some());
+    let w = window();
     w.set_busy(true);
     with_tracker(
         move |t| {
-            let result = if is_running { t.stop() } else { t.start(project_id.as_deref(), None) };
-            (result, t.now_ms(), t.queued())
+            let result = match &action {
+                TimerAction::Stop => t.stop(),
+                TimerAction::Start { project_id, task_id } => t.start(project_id.as_deref(), task_id.as_deref(), None),
+                TimerAction::Switch { project_id } => t.switch_to(Some(project_id), None),
+            };
+            (result, t.now_ms(), t.queued(), t.last_project())
         },
-        move |(result, now_ms, queued)| {
+        move |(result, now_ms, queued, last)| {
             let w = window();
             w.set_busy(false);
             match result {
                 Ok(settled) => {
                     let started = settled.entry.ended_at.is_none();
                     let was_queued = settled.queued;
-                    with_state(|s| s.running = if started { running_from(settled.entry, now_ms) } else { None });
+                    let name = with_state(|s| {
+                        // The entry that just ended is finished time now: on
+                        // the day's totals until the server's own arrive.
+                        if let (Some(ended), Some(totals)) = (s.running.take(), s.totals.as_mut()) {
+                            let secs = ended.elapsed().as_secs();
+                            totals.worked_seconds += secs;
+                            match totals.projects.iter_mut().find(|p| p.project_id == ended.entry.project_id) {
+                                Some(p) => p.seconds += secs,
+                                None => totals.projects.push(hiday_core::api::ProjectSeconds { project_id: ended.entry.project_id.clone(), seconds: secs }),
+                            }
+                        }
+                        s.running = if started { running_from(settled.entry.clone(), now_ms) } else { None };
+                        s.last_project = last;
+                        settled.entry.project_id.as_deref().and_then(|id| s.projects.iter().find(|p| p.id == id)).map(|p| p.name.clone())
+                    });
                     if had_hold && started {
                         hide_hold();
                         with_tracker(|t| t.clear_hold(), |_| {});
@@ -610,11 +767,17 @@ fn toggle_timer(from_tray: bool) {
                     clear_error();
                     w.set_offline(was_queued || (w.get_offline() && queued > 0));
                     w.set_queued(queued as i32);
+                    render_projects();
                     render_timer();
                     if from_tray {
-                        notify(if started { "Timer started" } else { "Timer stopped" });
+                        notify(&match (started, name) {
+                            (true, Some(name)) => format!("Started timer for {name}"),
+                            (true, None) => "Started timer".to_owned(),
+                            (false, Some(name)) => format!("Stopped timer for {name}"),
+                            (false, None) => "Stopped timer".to_owned(),
+                        });
                     }
-                    if started && !was_queued {
+                    if !was_queued {
                         refresh_status();
                     }
                 }
@@ -891,7 +1054,7 @@ fn main() -> Result<(), slint::PlatformError> {
     main_window.on_sign_out(sign_out);
     main_window.on_show_about(show_about);
     main_window.on_toggle_timer(|| toggle_timer(false));
-    main_window.on_select_project(|id| window().set_selected_project_id(id));
+    main_window.on_select_project(|id| select_project(id.to_string()));
     main_window.on_confirm_sign_out(confirm_sign_out);
     #[cfg(target_os = "linux")]
     {

@@ -49,7 +49,7 @@ code=$(sed -E 's/.*code=//' "$HIDAY_E2E_OPENED" | tail -1)
 jwt=$(python3 "$D/jwt.py" "$BACKEND_ENV" "$USER_ID")
 curl -s -o /dev/null -w "   approve: HTTP %{http_code}\n" -X POST -H "Cookie: access_token=$jwt" -H "Content-Type: application/json" -d '{}' "localhost:3001/device-pairing/$code/approve"
 wait_s 4.5
-ui click "$P1" >/dev/null; wait_s 0.3; ui click "Start" >/dev/null
+ui click "$P1" >/dev/null
 echo "   resolver started: $(grep -c . <(pgrep -f mock-resolver.mjs)) mock process"
 
 step "Let the script play out (~75s: pages, search phrase, unreadable, private, crash + restart)"

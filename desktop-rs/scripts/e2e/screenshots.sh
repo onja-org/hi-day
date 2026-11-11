@@ -39,7 +39,7 @@ code=$(sed -E 's/.*code=//' "$HIDAY_E2E_OPENED" | tail -1)
 jwt=$(python3 "$D/jwt.py" "$BACKEND_ENV" "$USER_ID")
 curl -s -o /dev/null -w "   approve: HTTP %{http_code}\n" -X POST -H "Cookie: access_token=$jwt" -H "Content-Type: application/json" -d '{}' "localhost:3001/device-pairing/$code/approve"
 wait_s 17   # the settings poll picks up screenshotsEnabled within 15s
-ui click "$P1" >/dev/null; wait_s 0.3; ui click "Start" >/dev/null; wait_s 18
+ui click "$P1" >/dev/null; wait_s 18
 echo "   recorded in DB: $(shots); queued locally: $(queued)"
 key=$(q "select \"storageKey\" from screenshots where \"deviceId\"='$(device)' order by \"capturedAt\" desc limit 1")
 curl -s "${HIDAY_E2E_S3_URL:-http://127.0.0.1:9090/hiday-test}/$key" > "$OUT/latest-screenshot.jpg"

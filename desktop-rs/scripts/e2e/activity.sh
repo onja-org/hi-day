@@ -47,7 +47,7 @@ wait_s 5
 
 step "A. A busy period, then an idle one, then Stop mid-period (expect ~100%, ~0%, a short part-period)"
 t=$(mark)
-ui click "$P1" >/dev/null; wait_s 0.3; ui click "Start" >/dev/null
+ui click "$P1" >/dev/null
 wait_s 12.4; echo 5 > "$IDLE"; wait_s 12; echo 0 > "$IDLE"; wait_s 4
 ui click "Stop" >/dev/null; wait_s 5
 show "$t"
@@ -69,7 +69,7 @@ show "$t"
 
 step "D. Sleep mid-period: the period ends where measuring stopped"
 t=$(mark)
-ui click "$P1" >/dev/null; wait_s 0.3; ui click "Start" >/dev/null; wait_s 5
+ui click "$P1" >/dev/null; wait_s 5
 kill -USR1 $pid; wait_s 8; kill -USR2 $pid; wait_s 3
 ui click "Stop" >/dev/null 2>&1; wait_s 5
 show "$t"
@@ -77,7 +77,7 @@ show "$t"
 step "E. Record activity switched off, then on, while the timer runs: the entry splits at each change, no samples while off"
 setting(){ q "update organisations set settings = jsonb_set(settings, '{activityTrackingEnabled}', '$1') where id='$ORG_ID'" >/dev/null; }
 t=$(mark); t_utc=$(date -u +%Y-%m-%dT%H:%M:%S)
-ui click "$P1" >/dev/null; wait_s 0.3; ui click "Start" >/dev/null; wait_s 5
+ui click "$P1" >/dev/null; wait_s 5
 setting false; wait_s 17; off_utc=$(date -u +%Y-%m-%dT%H:%M:%S); before=$(samples); wait_s 14
 measured=$(grep -E "^activity [0-9]+% " "$OUT/activity.log" | awk -v a="$t_utc" -v b="$off_utc" '$3 >= a && $3 < b' | wc -l)
 kept=$(q "select count(*) from activity_samples where \"deviceId\"='$(device)' and \"periodStart\" >= '${t_utc}Z' and \"periodStart\" < '${off_utc}Z'")

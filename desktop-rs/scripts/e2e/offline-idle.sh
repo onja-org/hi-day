@@ -51,7 +51,7 @@ echo "   logind delay locks: $(systemd-inhibit --list 2>/dev/null | grep -c 'Hi 
 
 if want A; then
 step "A. Idle past the 1 min threshold → hold; input back → Discard"
-ui click "$P1" >/dev/null; wait_s 0.3; ui click "Start" >/dev/null; t0=$(date +%s.%N)
+ui click "$P1" >/dev/null; t0=$(date +%s.%N)
 wait_s 64; echo 61 > "$IDLE"; wait_s 3
 shows; entries | sed 's/^/   db: /'
 echo "   expected cut ≈ start + 3s"
@@ -81,14 +81,14 @@ fi
 if want D; then
 step "D. Offline: stop; start other project; quit + relaunch offline; start/stop again; reconnect"
 queued(){ python3 -c "import json;print([o['type'] for o in json.load(open('$HOME/.config/hiday/pending-timer-ops.json'))])" 2>/dev/null || echo "[]"; }
-ui click "$P1" >/dev/null; wait_s 0.3; ui click "Start" >/dev/null; wait_s 3
+ui click "$P1" >/dev/null; wait_s 3
 proxy_down
 ui click "Stop" >/dev/null; wait_s 1; t1=$(date +%T.%3N)
-ui click "$P2" >/dev/null; wait_s 0.3; ui click "Start" >/dev/null; wait_s 1; t2=$(date +%T.%3N)
+ui click "$P2" >/dev/null; wait_s 1; t2=$(date +%T.%3N)
 shows; echo "   queued: $(queued)"
 wait_s 3; echo "   quitting (SIGTERM pauses) and relaunching while offline…"; kill -TERM "$pid"; wait_s 2; t3=$(date +%T.%3N); launch
 shows; ui dump | grep -E "list item" | sed "s/^ */   ui (from cache): /"; echo "   queued: $(queued)"
-ui click "$P1" >/dev/null; wait_s 0.3; ui click "Start" >/dev/null; wait_s 1; t4=$(date +%T.%3N)
+ui click "$P1" >/dev/null; wait_s 1; t4=$(date +%T.%3N)
 wait_s 3; ui click "Stop" >/dev/null; wait_s 1; t5=$(date +%T.%3N)
 shows; echo "   queued: $(queued)"
 echo "   clicked: stop ~$t1, start P2 ~$t2, quit ~<$t3, start P1 ~$t4, stop ~$t5"
@@ -98,7 +98,7 @@ shows; entries | tail -3 | sed 's/^/   db: /'; echo "   queued: $(queued)"
 fi
 if want E; then
 step "E. SIGTERM while running → paused before exit"
-ui click "$P1" >/dev/null; wait_s 0.3; ui click "Start" >/dev/null; wait_s 3
+ui click "$P1" >/dev/null; wait_s 3
 kill -TERM "$pid"; wait_s 3
 echo "   process alive: $(kill -0 "$pid" 2>/dev/null && echo yes || echo no)"; entries | tail -1 | sed 's/^/   db: /'
 
@@ -106,7 +106,7 @@ fi
 if want B2; then
 step "B′. Sleep while the network is down, back before wake → still resumes seamlessly"
 ensure_app
-ui click "$P1" >/dev/null; wait_s 0.3; ui click "Start" >/dev/null; wait_s 3; echo 0 > "$IDLE"; wait_s 1.5
+ui click "$P1" >/dev/null; wait_s 3; echo 0 > "$IDLE"; wait_s 1.5
 proxy_down; kill -USR1 "$pid"; wait_s 2
 echo "   queued while asleep: $(python3 -c "import json;print([o['type'] for o in json.load(open('$HOME/.config/hiday/pending-timer-ops.json'))])" 2>/dev/null || echo "[]")"
 wait_s 3; proxy_up; kill -USR2 "$pid"; wait_s 4
@@ -117,7 +117,7 @@ fi
 if want F; then
 step "F. Sleep while a startup refresh hangs → handled fast, at the signal time"
 ensure_app
-ui click "$P1" >/dev/null; wait_s 0.3; ui click "Start" >/dev/null; wait_s 3
+ui click "$P1" >/dev/null; wait_s 3
 kill -KILL "$pid"; wait_s 0.5; proxy_down; blackhole_up
 : > "$OUT/power.log"; launch_nowait; wait_s 0.9
 sig_at=$(date +%s.%3N); kill -USR1 "$pid"; wait_s 3

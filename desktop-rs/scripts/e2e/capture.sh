@@ -41,7 +41,7 @@ q "select '   device: capture='||coalesce(\"appCaptureStatus\"::text,'-')||' ses
 grep -m1 "^heartbeat" "$OUT/capture.log" | sed 's/^/   log: /'
 
 step "Timer running → window samples become app events"
-ui click "$P1" >/dev/null; wait_s 0.3; ui click "Start" >/dev/null; wait_s 16
+ui click "$P1" >/dev/null; wait_s 16
 echo "   app events in DB: $(events); queued locally: $(queued)"
 q "select '   '||\"appName\"||'  ×'||count(*)||'  titled: '||count(title)||'  unavailable: '||coalesce(max(\"titleUnavailableReason\"::text),'-') from app_events where \"deviceId\"='$(device)' group by \"appName\""
 grep -c "^sample:" "$OUT/capture.log" | sed 's/^/   samples taken: /'

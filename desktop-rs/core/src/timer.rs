@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 
-use crate::api::{CurrentTimer, TimeEntry};
+use crate::api::{CompletedTotals, CurrentTimer, TimeEntry};
 
 /// Worked time on `entry` as of the server's `now`: wall time since start,
 /// minus closed pauses, minus the open pause if there is one. Using the
@@ -60,6 +60,35 @@ impl RunningTimer {
     }
 }
 
+/// A project's time today: what's finished, plus the running entry if it's
+/// that project's. The big clock is the running project's own day, so
+/// coming back to a project carries on from its total rather than zero.
+pub fn project_today(totals: Option<&CompletedTotals>, project_id: Option<&str>, running: Option<&RunningTimer>) -> Duration {
+    let recorded = Duration::from_secs(totals.map_or(0, |t| t.for_project(project_id)));
+    match running {
+        Some(r) if r.entry.project_id.as_deref() == project_id => recorded + r.elapsed(),
+        _ => recorded,
+    }
+}
+
+/// Every project's time today, the running entry included; `None` while
+/// the day's finished time isn't known.
+pub fn day_total(totals: Option<&CompletedTotals>, running: Option<&RunningTimer>) -> Option<Duration> {
+    totals.map(|t| Duration::from_secs(t.worked_seconds) + running.map_or(Duration::ZERO, RunningTimer::elapsed))
+}
+
+/// Whether `entry` began before the organisation's day did, so belongs
+/// split: the time either side of midnight is a different day's.
+pub fn started_before(entry: &TimeEntry, day_start_ms: i64) -> bool {
+    parse(&entry.started_at).is_some_and(|started| started.timestamp_millis() < day_start_ms)
+}
+
+/// "4:57" — hours and minutes, for the per-project rows.
+pub fn format_hm(elapsed: Duration) -> String {
+    let secs = elapsed.as_secs();
+    format!("{}:{:02}", secs / 3600, (secs / 60) % 60)
+}
+
 pub fn format_hms(elapsed: Duration) -> String {
     let secs = elapsed.as_secs();
     format!("{:02}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60)
@@ -106,7 +135,35 @@ mod tests {
     }
 
     #[test]
+    fn a_projects_day_carries_on_from_its_finished_time() {
+        let totals = CompletedTotals {
+            worked_seconds: 5400,
+            projects: vec![
+                crate::api::ProjectSeconds { project_id: Some("p1".into()), seconds: 3600 },
+                crate::api::ProjectSeconds { project_id: Some("p2".into()), seconds: 1800 },
+            ],
+        };
+        let mut e = entry(None, 0);
+        e.project_id = Some("p1".into());
+        let running = RunningTimer::from_current(&CurrentTimer { entry: Some(e), now: "2026-10-30T08:10:00.000Z".into() }).unwrap();
+        let p1 = project_today(Some(&totals), Some("p1"), Some(&running));
+        assert!((4200..4202).contains(&p1.as_secs()), "{p1:?}");
+        assert_eq!(project_today(Some(&totals), Some("p2"), Some(&running)).as_secs(), 1800);
+        let day = day_total(Some(&totals), Some(&running)).unwrap();
+        assert!((6000..6002).contains(&day.as_secs()));
+        assert_eq!(day_total(None, Some(&running)), None, "unknown is not zero");
+    }
+
+    #[test]
+    fn an_entry_from_before_the_days_start_is_split_at_it() {
+        let start = chrono::DateTime::parse_from_rfc3339("2026-10-30T09:00:00.000Z").unwrap().timestamp_millis();
+        assert!(started_before(&entry(None, 0), start));
+        assert!(!started_before(&entry(None, 0), start - 3 * 3_600_000));
+    }
+
+    #[test]
     fn formats_hours_minutes_seconds() {
+        assert_eq!(format_hm(Duration::from_secs(4 * 3600 + 57 * 60 + 59)), "4:57");
         assert_eq!(format_hms(Duration::from_secs(3 * 3600 + 7 * 60 + 9)), "03:07:09");
     }
 }

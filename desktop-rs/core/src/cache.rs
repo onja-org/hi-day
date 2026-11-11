@@ -11,7 +11,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::{IdlePolicy, Project, TimeEntry};
+use crate::api::{CompletedTotals, IdlePolicy, Project, TimeEntry};
 use crate::pending::RunningEntryStore;
 
 const FILE_NAME: &str = "offline-cache.json";
@@ -28,6 +28,17 @@ pub struct CacheState {
     /// The entry believed to be running, so a restart offline can still stop it.
     pub running_entry: Option<TimeEntry>,
     pub capture_settings: Option<crate::capture::CaptureSettings>,
+    /// The day's totals, stamped with the organisation's day they belong
+    /// to: offline shows what was tracked, and a new morning shows nothing
+    /// rather than yesterday's.
+    pub today: Option<TodayTotals>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TodayTotals {
+    pub day: String,
+    pub totals: CompletedTotals,
 }
 
 pub struct OfflineCache {

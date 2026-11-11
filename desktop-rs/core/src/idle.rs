@@ -211,8 +211,8 @@ impl IdleDetector {
 mod tests {
     use super::*;
 
-    const FLAG_5: IdlePolicy = IdlePolicy { handling: IdleHandling::Flag, threshold_minutes: 5 };
-    const SUBTRACT_5: IdlePolicy = IdlePolicy { handling: IdleHandling::AutoSubtract, threshold_minutes: 5 };
+    const FLAG_5: IdlePolicy = IdlePolicy { handling: IdleHandling::Flag, threshold_minutes: 5, timezone: None };
+    const SUBTRACT_5: IdlePolicy = IdlePolicy { handling: IdleHandling::AutoSubtract, threshold_minutes: 5, timezone: None };
 
     fn hold(reason: HoldReason, started: &str, returned: Option<&str>) -> IdleHold {
         IdleHold {
@@ -237,7 +237,7 @@ mod tests {
     #[test]
     fn auto_subtract_stops_and_off_or_paused_does_nothing() {
         assert_eq!(IdleDetector::default().check(400, Some(&SUBTRACT_5), true), IdleAction::AutoStop { idle_seconds: 400 });
-        let off = IdlePolicy { handling: IdleHandling::Off, threshold_minutes: 5 };
+        let off = IdlePolicy { handling: IdleHandling::Off, threshold_minutes: 5, timezone: None };
         assert_eq!(IdleDetector::default().check(4000, Some(&off), true), IdleAction::Nothing);
         assert_eq!(IdleDetector::default().check(4000, None, true), IdleAction::Nothing);
         assert_eq!(IdleDetector::default().check(4000, Some(&FLAG_5), false), IdleAction::Nothing);

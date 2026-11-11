@@ -49,7 +49,7 @@ Test hooks in the app. Each one is off unless its variable is set:
 | `HIDAY_FAKE_IDLE_FILE=<path>` | Reads the idle seconds from that file instead of the OS. |
 | `HIDAY_IDLE_POLL_MS=1000` | Polls idle every second instead of every 10 s. |
 | `HIDAY_DEBUG_POWER=1` | SIGUSR1 / SIGUSR2 act as logind sleep / wake. |
-| `HIDAY_DEBUG_TIMER=1` | Logs each change to the clock. |
+| `HIDAY_DEBUG_TIMER=1` | Logs each change to the clock, and each timer action (start, stop, switch, day split) with what asked for it. |
 | `HIDAY_DEBUG_IDLE=1` | Logs each idle reading. |
 | `HIDAY_DEBUG_FOCUS=1` | Logs each window sample (app and title) and AT-SPI activation. |
 | `HIDAY_DEBUG_SETTINGS=1` | Logs each capture-settings poll. |
@@ -81,6 +81,17 @@ About 2½ minutes. It uses 200 ms segments (a 12 s period), and a fake idle file
 - **B.** Offline: a period closes and waits in SQLite, then uploads after the reconnect.
 - **C.** SIGTERM mid-period: the part-period is queued before exit and sent at the next launch.
 - **D.** Sleep mid-period (SIGUSR1/2): the period ends at the sleep, and a new one starts after the wake.
+
+## The day's totals and project clicks: `day.sh`
+
+About 1½ minutes, needs `HIDAY_E2E_PROJECT_2`.
+
+- **A.** Clicking a row starts its project.
+- **B.** Stop, then play. The clock is the project's day, so it carries on from its total, and play resumes the last project.
+- **C.** Clicking another row switches in one request.
+- **D.** Clicking the running row stops it.
+- **E.** After a relaunch, play still resumes the last project.
+- **F.** The organisation's zone is set to one whose day began 30–100 minutes ago, and the running entry is moved back 2 hours. The next refresh splits it, as Electron does at midnight. The zone is restored on exit.
 
 ## Signing out with unsent changes: `signout-warning.sh`
 

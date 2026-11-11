@@ -10,6 +10,7 @@ pub mod browsers;
 pub mod api;
 pub mod cache;
 pub mod capture;
+pub mod day;
 pub mod device;
 pub mod idle;
 pub mod os;

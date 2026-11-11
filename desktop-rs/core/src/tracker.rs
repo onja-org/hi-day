@@ -8,8 +8,11 @@ use std::path::Path;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use crate::api::{ApiClient, ApiError, ApiResult, IdleHandling, IdlePolicy, Project, TimeEntry};
-use crate::cache::OfflineCache;
+use serde::{Deserialize, Serialize};
+
+use crate::api::{ApiClient, ApiError, ApiResult, CompletedTotals, IdleHandling, IdlePolicy, Project, TimeEntry};
+use crate::cache::{OfflineCache, TodayTotals};
+use crate::day;
 use crate::idle::{self, HoldReason, IdleHold, IdleHoldStore, IdleReading, ReturnDecision};
 use crate::pending::{Backoff, PendingOps, RefusedOp, Settled};
 use crate::session::Session;
@@ -29,6 +32,38 @@ pub struct Status {
     pub queued: usize,
     /// Offline actions the server refused while this refresh replayed them.
     pub refused: Vec<RefusedOp>,
+    /// When the organisation's day began (server clock, ms).
+    pub day_start_ms: i64,
+    /// The day's finished time, per project and overall; `None` when it
+    /// isn't known (an older backend, or offline on a new day).
+    pub totals: Option<CompletedTotals>,
+}
+
+/// What one status fetch read from the server.
+struct Fetched {
+    projects_enabled: bool,
+    projects: Vec<Project>,
+    current: crate::api::CurrentTimer,
+    idle_policy: Option<IdlePolicy>,
+    day_start_ms: i64,
+    totals: Option<CompletedTotals>,
+}
+
+/// The organisation's zone, as last heard.
+fn zone_of(policy: Option<&IdlePolicy>) -> Option<&str> {
+    policy.and_then(|p| p.timezone.as_deref())
+}
+
+/// Where a "last project" is remembered: the project and task a play
+/// button starts when nothing is chosen, per person on this machine.
+const LAST_PROJECT_FILE: &str = "last-project.json";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LastProject {
+    owner: String,
+    project_id: String,
+    task_id: Option<String>,
 }
 
 /// What became of an idle hold found when the person is back.
@@ -264,7 +299,7 @@ impl Tracker {
         // predates it, so the local view of the running entry stands.
         let raced = self.generation.load(Ordering::SeqCst) != generation || pending.has_pending();
         match fetched {
-            Ok((projects_enabled, projects, current, idle_policy)) => {
+            Ok(Fetched { projects_enabled, projects, current, idle_policy, day_start_ms, totals }) => {
                 if let Some(server_ms) = chrono::DateTime::parse_from_rfc3339(&current.now).ok().map(|d| d.timestamp_millis()) {
                     self.server_offset_ms.store(server_ms - local_now_ms(), Ordering::Relaxed);
                 }
@@ -276,7 +311,11 @@ impl Tracker {
                         c.running_entry = current.entry.clone();
                     }
                     if idle_policy.is_some() {
-                        c.idle_policy = idle_policy;
+                        c.idle_policy = idle_policy.clone();
+                    }
+                    if let Some(totals) = &totals {
+                        let zone = zone_of(idle_policy.as_ref().or(c.idle_policy.as_ref()));
+                        c.today = Some(TodayTotals { day: day::day_key(day_start_ms, zone), totals: totals.clone() });
                     }
                 });
                 let cached = self.cache.read();
@@ -289,11 +328,19 @@ impl Tracker {
                     offline: false,
                     queued: pending.load().len(),
                     refused,
+                    day_start_ms,
+                    totals,
                 })
             }
             Err(ApiError::Unreachable(_)) => {
                 let c = self.cache.read();
+                let now_ms = self.now_ms();
+                let zone = zone_of(c.idle_policy.as_ref());
+                let today = day::day_key(now_ms, zone);
+                let totals = c.today.filter(|t| t.day == today).map(|t| t.totals);
                 Ok(Status {
+                    day_start_ms: day::start_of_day(now_ms, zone),
+                    totals,
                     projects_enabled: c.projects_enabled.unwrap_or(true),
                     projects: c.projects.unwrap_or_default(),
                     running: c.running_entry,
@@ -308,7 +355,7 @@ impl Tracker {
         }
     }
 
-    fn fetch(&self) -> ApiResult<(bool, Vec<Project>, crate::api::CurrentTimer, Option<IdlePolicy>)> {
+    fn fetch(&self) -> ApiResult<Fetched> {
         let token = self.token();
         let enabled = self.api.projects_setting(token)?.projects_enabled;
         let projects = if enabled { self.api.list_projects(token)? } else { Vec::new() };
@@ -319,19 +366,47 @@ impl Tracker {
             Err(ApiError::Unauthorized(m)) => return Err(ApiError::Unauthorized(m)),
             Err(_) => None,
         };
-        Ok((enabled, projects, current, policy))
+        // The day as the organisation counts it, on the server's clock.
+        let now_ms = chrono::DateTime::parse_from_rfc3339(&current.now).map_or_else(|_| self.now_ms(), |d| d.timestamp_millis());
+        let zone = policy.as_ref().and_then(|p| p.timezone.clone()).or_else(|| self.cache.read().idle_policy.and_then(|p| p.timezone));
+        let day_start_ms = day::start_of_day(now_ms, zone.as_deref());
+        let totals = match self.api.completed_totals(token, &idle::iso_from_ms(day_start_ms), &current.now) {
+            Ok(t) => Some(t),
+            Err(ApiError::Unauthorized(m)) => return Err(ApiError::Unauthorized(m)),
+            Err(_) => None,
+        };
+        Ok(Fetched { projects_enabled: enabled, projects, current, idle_policy: policy, day_start_ms, totals })
     }
 
-    pub fn start(&self, project_id: Option<&str>, started_at: Option<&str>) -> ApiResult<Settled> {
+    /// The project (and task) the timer last ran on for this person.
+    pub fn last_project(&self) -> Option<(String, Option<String>)> {
+        let last: LastProject = serde_json::from_slice(&std::fs::read(self.data_dir.join(LAST_PROJECT_FILE)).ok()?).ok()?;
+        (last.owner == self.owner).then_some((last.project_id, last.task_id))
+    }
+
+    fn remember_project(&self, settled: &ApiResult<Settled>) {
+        let Ok(Settled { entry, .. }) = settled else { return };
+        let Some(project_id) = entry.project_id.clone().filter(|_| entry.ended_at.is_none()) else { return };
+        let last = LastProject { owner: self.owner.clone(), project_id, task_id: entry.task_id.clone() };
+        if let Ok(json) = serde_json::to_vec(&last) {
+            let _ = crate::write_atomic(&self.data_dir.join(LAST_PROJECT_FILE), &json);
+        }
+    }
+
+    pub fn start(&self, project_id: Option<&str>, task_id: Option<&str>, started_at: Option<&str>) -> ApiResult<Settled> {
         let _guard = self.act();
-        self.pending().start(self.token(), project_id, None, &self.api, started_at, None)
+        let settled = self.pending().start(self.token(), project_id, task_id, &self.api, started_at, None);
+        self.remember_project(&settled);
+        settled
     }
 
     /// Changes project while the timer runs: one request ending this entry
     /// and starting the next.
     pub fn switch_to(&self, project_id: Option<&str>, task_id: Option<&str>) -> ApiResult<Settled> {
         let _guard = self.act();
-        self.pending().switch_to(self.token(), project_id, task_id, &self.api)
+        let settled = self.pending().switch_to(self.token(), project_id, task_id, &self.api);
+        self.remember_project(&settled);
+        settled
     }
 
     /// Splits the running entry here (Record activity changed): the time
