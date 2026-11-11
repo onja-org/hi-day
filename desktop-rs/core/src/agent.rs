@@ -220,9 +220,10 @@ impl Agent {
             });
         }
 
-        // Activity levels: one idle reading per segment while a timer runs.
-        // Rides neither capture setting: activity is not an app, a URL or a
-        // window title, so switching those off must not blank it out.
+        // Activity levels: one idle reading per segment while a timer runs
+        // and "Record activity" is on. Rides neither app-capture setting:
+        // activity is not an app, a URL or a window title. Until settings
+        // are first heard it records, as Electron does.
         let segment = std::env::var("HIDAY_ACTIVITY_SEGMENT_MS")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -230,12 +231,13 @@ impl Agent {
             .unwrap_or(crate::activity::SEGMENT);
         let activity = Arc::new(Mutex::new(ActivitySampler::new(segment)));
         {
-            let (stopped, tracker, queue, owner, activity) =
-                (stopped.clone(), tracker.clone(), queue.clone(), owner.clone(), activity.clone());
+            let (stopped, settings, tracker, queue, owner, activity) =
+                (stopped.clone(), settings.clone(), tracker.clone(), queue.clone(), owner.clone(), activity.clone());
             std::thread::spawn(move || {
                 let mut was_tracking = false;
                 loop {
-                    let tracking = tracker.is_tracking();
+                    let recording = settings.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_none_or(|s| s.activity_tracking_enabled);
+                    let tracking = recording && tracker.is_tracking();
                     if tracking {
                         // Read before taking the lock: the idle read is a
                         // D-Bus call, and sleep and quit take this lock.

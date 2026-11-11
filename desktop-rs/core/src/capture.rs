@@ -54,6 +54,16 @@ pub struct CaptureSettings {
     pub allowed_apps: AllowedApps,
     pub screenshots_enabled: bool,
     pub screenshot_frequency_seconds: u32,
+    /// "Record activity". Missing means **on** — wire compatibility, not
+    /// the organisation default (off): it's absent only from a server or a
+    /// cached copy that predates the setting, when activity was recorded
+    /// for everyone. Never "correct" this to off.
+    #[serde(default = "recorded_before_the_setting_existed")]
+    pub activity_tracking_enabled: bool,
+}
+
+fn recorded_before_the_setting_existed() -> bool {
+    true
 }
 
 impl CaptureSettings {
@@ -304,6 +314,16 @@ mod tests {
         Focus { app_name: app.into(), title: title.into() }
     }
     const AT: &str = "2026-10-30T08:00:00.000Z";
+
+    // An older server, or a cache written before the setting, recorded
+    // activity for everyone: absence must not switch it off.
+    #[test]
+    fn record_activity_missing_means_on_and_an_explicit_value_wins() {
+        let parse = |json: &str| serde_json::from_str::<CaptureSettings>(json).unwrap().activity_tracking_enabled;
+        assert!(parse(r#"{"windowTrackingEnabled":true}"#));
+        assert!(!parse(r#"{"activityTrackingEnabled":false}"#));
+        assert!(parse(r#"{"activityTrackingEnabled":true}"#));
+    }
 
     #[test]
     fn x11_wins_and_an_untitled_window_is_hidden_by_app() {
