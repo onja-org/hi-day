@@ -1,0 +1,113 @@
+//! Launch at login on Linux — the counterpart of `linux-autostart.ts`.
+//! Every modern desktop honours XDG Autostart: a `.desktop` file in
+//! `~/.config/autostart/` is started at login. Same file name and marker as
+//! the Electron agent, so at cutover this one takes over its entry rather
+//! than adding a second.
+#![cfg(target_os = "linux")]
+
+use std::path::{Path, PathBuf};
+
+pub const MARKER: &str = "# Written by Hi Day to start at login.";
+const FILE_NAME: &str = "io.hiday.app.desktop";
+
+pub fn file_path(config_home: &Path) -> PathBuf {
+    config_home.join("autostart").join(FILE_NAME)
+}
+
+/// `$XDG_CONFIG_HOME`, else `~/.config`.
+pub fn config_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+}
+
+/// What login should run. An AppImage runs from a mount that moves every
+/// launch: `$APPIMAGE` is the file the person actually opened.
+pub fn executable() -> Option<PathBuf> {
+    std::env::var_os("APPIMAGE").map(PathBuf::from).or_else(|| std::env::current_exe().ok())
+}
+
+/// Installed, as opposed to a build being worked on — which must never
+/// start itself at the next login (the Electron agent's `isPackaged`).
+pub fn installed(executable: &Path, appimage: bool) -> bool {
+    appimage || executable.starts_with("/opt") || executable.starts_with("/usr")
+}
+
+/// The desktop-entry spec double-quotes an Exec value with whitespace.
+fn quote(path: &str) -> String {
+    if path.chars().any(char::is_whitespace) {
+        format!("\"{path}\"")
+    } else {
+        path.to_owned()
+    }
+}
+
+pub fn entry(executable: &Path) -> String {
+    [
+        MARKER,
+        "[Desktop Entry]",
+        "Type=Application",
+        "Name=Hi Day",
+        "Comment=Starts the Hi Day time-tracking agent at login.",
+        &format!("Exec={}", quote(&executable.to_string_lossy())),
+        "X-GNOME-Autostart-enabled=true",
+        "NoDisplay=false",
+        "Terminal=false",
+        "",
+    ]
+    .join("\n")
+}
+
+/// Idempotent, so it runs every launch: an AppImage that updated itself
+/// lives at a new path, and a stale entry would run one that's gone.
+pub fn enable(config_home: &Path, executable: &Path) -> std::io::Result<()> {
+    let path = file_path(config_home);
+    let wanted = entry(executable);
+    if std::fs::read_to_string(&path).is_ok_and(|current| current == wanted) {
+        return Ok(());
+    }
+    crate::write_atomic(&path, wanted.as_bytes())
+}
+
+/// Removes the entry only if it's ours (the marker): never somebody else's.
+pub fn disable(config_home: &Path) {
+    let path = file_path(config_home);
+    if std::fs::read_to_string(&path).is_ok_and(|c| c.contains(MARKER)) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_an_entry_that_runs_this_binary_and_keeps_it_current() {
+        let home = tempfile::tempdir().unwrap();
+        enable(home.path(), Path::new("/opt/Hi Day/hiday")).unwrap();
+        let written = std::fs::read_to_string(file_path(home.path())).unwrap();
+        assert!(written.starts_with(MARKER));
+        assert!(written.contains("Exec=\"/opt/Hi Day/hiday\"\n"));
+        enable(home.path(), Path::new("/home/a/Apps/Hi_Day-2.AppImage")).unwrap();
+        assert!(std::fs::read_to_string(file_path(home.path())).unwrap().contains("Exec=/home/a/Apps/Hi_Day-2.AppImage\n"));
+    }
+
+    #[test]
+    fn only_an_install_starts_at_login() {
+        assert!(installed(Path::new("/opt/Hi Day/hiday"), false));
+        assert!(installed(Path::new("/usr/bin/hiday"), false));
+        assert!(installed(Path::new("/tmp/.mount_HiDayX/hiday"), true));
+        assert!(!installed(Path::new("/home/a/src/desktop-rs/target/release/hiday"), false));
+    }
+
+    #[test]
+    fn disabling_never_removes_someone_elses_entry() {
+        let home = tempfile::tempdir().unwrap();
+        let path = file_path(home.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "[Desktop Entry]\nExec=other\n").unwrap();
+        disable(home.path());
+        assert!(path.exists());
+        enable(home.path(), Path::new("/usr/bin/hiday")).unwrap();
+        disable(home.path());
+        assert!(!path.exists());
+    }
+}

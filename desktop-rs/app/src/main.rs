@@ -1201,6 +1201,19 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         }
     };
+    // Start at login — only as an install, never as a build being worked on.
+    #[cfg(target_os = "linux")]
+    {
+        use hiday_core::autostart;
+        let forced = std::env::var("HIDAY_LAUNCH_AT_LOGIN").is_ok_and(|v| v == "1");
+        if let (Some(exe), Some(config_home)) = (autostart::executable(), autostart::config_home()) {
+            if forced || autostart::installed(&exe, std::env::var_os("APPIMAGE").is_some()) {
+                if let Err(e) = autostart::enable(&config_home, &exe) {
+                    eprintln!("could not set Hi Day to start at login: {e}");
+                }
+            }
+        }
+    }
     // Shadow browsers' launchers so every browser opened from now on is
     // readable — at every start, like the Electron agent, and best-effort:
     // a failure here must never stop time tracking. The browsers open just

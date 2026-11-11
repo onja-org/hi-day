@@ -2,6 +2,8 @@
 //! UI shell calls into this; nothing here knows which UI toolkit is used.
 
 pub mod activity;
+#[cfg(target_os = "linux")]
+pub mod autostart;
 pub mod agent;
 #[cfg(target_os = "linux")]
 pub mod atspi;
