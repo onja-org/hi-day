@@ -1,7 +1,10 @@
 "use client";
 
+import { useProjectsEnabled } from "@/hooks/useProjectsEnabled";
 import { formatTimeInZone } from "@/lib/timezone";
 import { formatElapsed } from "@/lib/formatElapsed";
+import { activityCoverageLabel } from "@/lib/activityCoverageLabel";
+import { idleShareLabel } from "@/lib/idleShareLabel";
 import type { TimeEntryListItem } from "@/types/timeEntry";
 import { entryProjectColour, entryTitle } from "@/lib/entryProjectDisplay";
 import { ProjectAvatar } from "./ProjectAvatar";
@@ -27,6 +30,11 @@ export function TimesheetEntryRow({
   isSelected,
   onToggleSelected,
 }: TimesheetEntryRowProps) {
+  const projectsEnabled = useProjectsEnabled();
+  const title = entryTitle(entry);
+  const coverageLabel = activityCoverageLabel(entry);
+  const idleLabel = idleShareLabel(entry);
+
   return (
     <tr className="border-b border-input-border last:border-b-0">
       <td className="px-3 py-3">
@@ -34,39 +42,64 @@ export function TimesheetEntryRow({
           type="checkbox"
           checked={isSelected}
           onChange={() => onToggleSelected(entry.id)}
-          aria-label={`Select ${entryTitle(entry)} entry starting ${formatTimeInZone(entry.startedAt, zone)}`}
+          aria-label={`Select ${title && `${title} `}entry starting ${formatTimeInZone(entry.startedAt, zone)}`}
           className="h-4 w-4 cursor-pointer accent-primary"
         />
       </td>
-      <td className="px-3 py-3">
-        <span className="flex items-center gap-3">
-          {entry.projectId !== null && (
-            <ProjectAvatar name={entryTitle(entry)} colour={entryProjectColour(entry)} />
-          )}
+      {projectsEnabled && (
+        <td className="px-3 py-3">
+          <span className="flex items-center gap-3">
+            {entry.projectId !== null && (
+              <ProjectAvatar name={title} colour={entryProjectColour(entry)} />
+            )}
+            <span className="flex flex-col">
+              <span className="font-medium text-primary-dark">{title}</span>
+              {/* An entry with no project has no task either, so a "No task"
+                  line under it would only be noise. */}
+              {(entry.projectId !== null || entry.taskName !== null) && (
+                <span className="text-xs text-slate-900/60">
+                  {entry.taskName ?? "No task"}
+                </span>
+              )}
+            </span>
+          </span>
+        </td>
+      )}
+      {/* Null is "nothing measured", which a bare 0% would misreport. An
+          entry that does carry a percentage keeps it even once recording is
+          off, and is labelled when it covers materially less than the
+          entry. */}
+      <td className="px-3 py-3 tabular-nums text-slate-900">
+        {entry.activePercentage === null ? (
+          entry.activityRecorded === false ? (
+            <span className="text-xs text-slate-900/60">
+              Activity not recorded
+            </span>
+          ) : (
+            <span className="text-slate-900/40">—</span>
+          )
+        ) : (
           <span className="flex flex-col">
-            <span className="font-medium text-primary-dark">{entryTitle(entry)}</span>
-            {/* An entry with no project has no task either, so a "No task"
-                line under it would only be noise. */}
-            {(entry.projectId !== null || entry.taskName !== null) && (
+            <span>{entry.activePercentage}%</span>
+            {coverageLabel && (
               <span className="text-xs text-slate-900/60">
-                {entry.taskName ?? "No task"}
+                {coverageLabel}
               </span>
             )}
           </span>
-        </span>
-      </td>
-      {/* Null is "nothing measured", which a bare 0% would misreport. */}
-      <td className="px-3 py-3 tabular-nums text-slate-900">
-        {entry.activePercentage === null ? (
-          <span className="text-slate-900/40">—</span>
-        ) : (
-          `${entry.activePercentage}%`
         )}
       </td>
+      {/* The badge says the entry contains kept idle time; the line under
+          it says how much. */}
       <td className="px-3 py-3 text-slate-900">
         {entry.type === "idle" || entry.type === "resumed" ? (
-          <span className="rounded-full bg-cream px-2 py-0.5 text-xs text-primary-dark capitalize">
-            {entry.type}
+          <span className="flex flex-col items-start gap-1">
+            <span className="rounded-full bg-cream px-2 py-0.5 text-xs text-primary-dark capitalize">
+              {entry.type}
+            </span>
+            {idleLabel && (
+              <span className="text-xs text-slate-900/60">{idleLabel}</span>
+            )}
           </span>
         ) : (
           <span className="text-slate-900/40">—</span>

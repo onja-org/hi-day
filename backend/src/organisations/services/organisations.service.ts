@@ -1,8 +1,13 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, In, Repository } from 'typeorm';
 import { AuditLogService } from '../../audit-log/services/audit-log.service';
+import {
+  ENTITLEMENTS,
+  type Entitlements,
+} from '../../entitlements/entitlements';
 import { Membership } from '../../database/entities/membership.entity';
+import { actsAsManager } from '../../common/manager-scope.util';
 import { MembershipRole } from '../../database/entities/membership-role.enum';
 import { MembershipStatus } from '../../database/entities/membership-status.enum';
 import { Organisation } from '../../database/entities/organisation.entity';
@@ -15,7 +20,11 @@ import { AllowedApps, DEFAULT_ALLOWED_APPS } from '../allowed-apps';
 import { DEFAULT_WORK_TIME_LIMITS } from '../work-time-limits';
 import type { WorkTimeLimits } from '../work-time-limits';
 import { AppUrlTracking, DEFAULT_APP_URL_TRACKING } from '../app-url-tracking';
-import { CaptureSettings, DEFAULT_CAPTURE_SETTINGS } from '../capture-settings';
+import {
+  CaptureSettings,
+  DEFAULT_CAPTURE_SETTINGS,
+  resolveActivityTrackingEnabled,
+} from '../capture-settings';
 import { DEFAULT_WEEK_START } from '../company-profile';
 import { DEFAULT_WORKING_HOURS_PER_DAY } from '../working-hours-policy';
 import {
@@ -54,6 +63,8 @@ export interface CreateOrganisationInput {
   name: string;
   address?: string | null;
   website?: string | null;
+  /** The founder's own zone; `DEFAULT_TIMEZONE` when none was reported. */
+  timezone?: string | null;
 }
 
 export interface OrganisationProfile {
@@ -63,10 +74,25 @@ export interface OrganisationProfile {
   industry: Industry | null;
   taxId: string | null;
   website: string | null;
+  /** Null when nobody has set one — the owner's address answers instead. */
+  billingEmail: string | null;
+  /**
+   * The owner's own address, shown as the fallback wherever `billingEmail`
+   * is empty. Read-only: it follows whoever holds the Organisation, and
+   * changing where billing mail goes is what `billingEmail` is for.
+   */
+  ownerEmail: string | null;
   role: MembershipRole;
+  /** Whether this caller may see anyone else's data — an admin, or whoever
+   * manages a team. The resolved answer, since `role` alone no longer
+   * settles it (see CONTEXT.md's Team-scoping). */
+  canViewOthers: boolean;
   idleHandling: IdleHandling;
   idleThresholdMinutes: number;
   windowTrackingEnabled: boolean;
+  /** The organisation-wide "Record activity" default, whatever the caller's
+   * own override is — what the Record activity settings toggle shows. */
+  activityTrackingEnabled: boolean;
   appUrlTracking: AppUrlTracking;
   allowedApps: AllowedApps;
   /** The Organisation's default: may members delete their own screenshots. */
@@ -122,6 +148,7 @@ interface OrganisationSettings {
   idleHandling?: IdleHandling;
   idleThresholdMinutes?: number;
   windowTrackingEnabled?: boolean;
+  activityTrackingEnabled?: boolean;
   appUrlTracking?: AppUrlTracking;
   allowedApps?: AllowedApps;
   membersCanDeleteScreenshots?: boolean;
@@ -149,6 +176,7 @@ export interface TeamOverviewMember {
   name: string | null;
   email: string;
   isManager: boolean;
+  role: MembershipRole;
 }
 
 export interface TeamOverview {
@@ -169,6 +197,8 @@ export class OrganisationsService {
     private readonly teams: Repository<Team>,
     private readonly auditLogService: AuditLogService,
     private readonly timeEntriesService: TimeEntriesService,
+    @Inject(ENTITLEMENTS)
+    private readonly entitlements: Entitlements,
   ) {}
 
   async createForUser(
@@ -183,7 +213,7 @@ export class OrganisationsService {
         region: OrganisationRegion.US,
         ownerUserId: userId,
         settings: {
-          timezone: DEFAULT_TIMEZONE,
+          timezone: input.timezone ?? DEFAULT_TIMEZONE,
           currency: DEFAULT_CURRENCY,
           address: input.address ?? null,
           website: input.website ?? null,
@@ -219,6 +249,13 @@ export class OrganisationsService {
       }),
     );
 
+    // Signup asks for no card, so every new Organisation on Hi Day Cloud
+    // starts its 14-day trial here rather than anyone choosing to — same
+    // transaction, so an Organisation never exists without one (see
+    // CONTEXT.md's Trial entry). A self-hosted install starts none: this is
+    // the no-op half of Entitlements, not a branch in this service.
+    await this.entitlements.startTrial(manager, organisation.id);
+
     await this.auditLogService.record(manager, {
       action: 'organisation.created',
       organisationId: organisation.id,
@@ -233,7 +270,9 @@ export class OrganisationsService {
     // than one being deleted under them (ADR-0023).
     const membership = await this.memberships.findOne({
       where: { userId, status: MembershipStatus.ACTIVE },
-      relations: { organisation: true },
+      // `owner` for the billing email's fallback — the Billing page says
+      // which of the two addresses receipts actually reach.
+      relations: { organisation: { owner: true }, teamMemberships: true },
       order: {
         organisation: { suspendedAt: { direction: 'ASC', nulls: 'FIRST' } },
       },
@@ -247,6 +286,7 @@ export class OrganisationsService {
       membership.organisation,
       membership.role,
       userId,
+      membership.role === MembershipRole.ADMIN || actsAsManager(membership),
       membership.timesheetModifyTime,
       membership.canDeleteScreenshots,
       await this.projectsContext(
@@ -335,6 +375,7 @@ export class OrganisationsService {
         name: teamMembership.membership.user.name,
         email: teamMembership.membership.user.email,
         isManager: teamMembership.isManager,
+        role: teamMembership.membership.role,
       })),
       projectCount: (team.projectTeams ?? []).length,
     }));
@@ -352,10 +393,18 @@ export class OrganisationsService {
   ): Promise<OrganisationProfile> {
     const organisation = await this.organisations.findOneOrFail({
       where: { id: organisationId },
+      // `owner` for the billing email's fallback, same as the read above.
+      relations: { owner: true },
     });
 
     if (dto.name !== undefined) {
       organisation.name = dto.name;
+    }
+    // A real column rather than a `settings` key: this one is read to decide
+    // where mail goes, and `settings` is a jsonb blob nothing can query.
+    if (dto.billingEmail !== undefined) {
+      organisation.billingEmail =
+        (dto.billingEmail ?? '').trim().toLowerCase() || null;
     }
     organisation.settings = {
       ...organisation.settings,
@@ -386,6 +435,9 @@ export class OrganisationsService {
         : {}),
       ...(dto.windowTrackingEnabled !== undefined
         ? { windowTrackingEnabled: dto.windowTrackingEnabled }
+        : {}),
+      ...(dto.activityTrackingEnabled !== undefined
+        ? { activityTrackingEnabled: dto.activityTrackingEnabled }
         : {}),
       ...(dto.appUrlTracking !== undefined
         ? { appUrlTracking: dto.appUrlTracking }
@@ -459,6 +511,7 @@ export class OrganisationsService {
       organisation,
       MembershipRole.ADMIN,
       userId,
+      true,
       adminMembership?.timesheetModifyTime ?? null,
       adminMembership?.canDeleteScreenshots ?? null,
       await this.projectsContext(
@@ -483,6 +536,7 @@ export class OrganisationsService {
       handling: settings.idleHandling ?? DEFAULT_IDLE_POLICY.handling,
       thresholdMinutes:
         settings.idleThresholdMinutes ?? DEFAULT_IDLE_POLICY.thresholdMinutes,
+      timezone: settings.timezone ?? DEFAULT_IDLE_POLICY.timezone,
     };
   }
 
@@ -568,17 +622,23 @@ export class OrganisationsService {
   }
 
   /** Narrow, like `getIdlePolicy`: the dashboard services bucket time by
-   * week and need this without the whole `OrganisationProfile`. */
-  async getWeekStart(organisationId: string): Promise<WeekStart> {
+   * week, on the organisation's own calendar, and need this without the
+   * whole `OrganisationProfile`. */
+  async getWeekCalendar(
+    organisationId: string,
+  ): Promise<{ weekStartsOn: WeekStart; timezone: string }> {
     const organisation = await this.organisations.findOneOrFail({
       where: { id: organisationId },
     });
     const settings = organisation.settings as OrganisationSettings;
 
-    return settings.weekStartsOn ?? DEFAULT_WEEK_START;
+    return {
+      weekStartsOn: settings.weekStartsOn ?? DEFAULT_WEEK_START,
+      timezone: settings.timezone ?? DEFAULT_TIMEZONE,
+    };
   }
 
-  /** Narrow, like `getWeekStart`: time-entry and project routes gate on it
+  /** Narrow, like `getWeekCalendar`: time-entry and project routes gate on it
    * without needing the whole `OrganisationProfile`. Per person: their own
    * override, else the organisation default. */
   async getProjectsEnabled(
@@ -661,6 +721,10 @@ export class OrganisationsService {
       windowTrackingEnabled:
         settings.windowTrackingEnabled ??
         DEFAULT_CAPTURE_SETTINGS.windowTrackingEnabled,
+      activityTrackingEnabled: resolveActivityTrackingEnabled(
+        settings.activityTrackingEnabled,
+        membership?.activityTrackingEnabled,
+      ),
       appUrlTracking:
         membership?.appUrlTracking ??
         settings.appUrlTracking ??
@@ -686,6 +750,7 @@ export class OrganisationsService {
     organisation: Organisation,
     role: MembershipRole,
     userId: string,
+    canViewOthers: boolean,
     /** The caller's own override; `null`/omitted inherits the org default. */
     membershipModifyTime: TimesheetModifyTime | null = null,
     membershipCanDeleteScreenshots: boolean | null = null,
@@ -705,13 +770,22 @@ export class OrganisationsService {
       industry: settings.industry ?? null,
       taxId: settings.taxId ?? null,
       website: settings.website ?? null,
+      billingEmail: organisation.billingEmail ?? null,
+      ownerEmail: organisation.owner?.email ?? null,
       role,
+      canViewOthers,
       idleHandling: settings.idleHandling ?? DEFAULT_IDLE_POLICY.handling,
       idleThresholdMinutes:
         settings.idleThresholdMinutes ?? DEFAULT_IDLE_POLICY.thresholdMinutes,
       windowTrackingEnabled:
         settings.windowTrackingEnabled ??
         DEFAULT_CAPTURE_SETTINGS.windowTrackingEnabled,
+      // The org default alone — the settings page edits that, not the
+      // caller's own override.
+      activityTrackingEnabled: resolveActivityTrackingEnabled(
+        settings.activityTrackingEnabled,
+        null,
+      ),
       appUrlTracking: settings.appUrlTracking ?? DEFAULT_APP_URL_TRACKING,
       allowedApps: settings.allowedApps ?? DEFAULT_ALLOWED_APPS,
       membersCanDeleteScreenshots:

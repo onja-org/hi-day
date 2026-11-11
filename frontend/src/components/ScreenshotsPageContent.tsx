@@ -5,31 +5,52 @@ import clsx from "clsx";
 import { useActivityDayFilters } from "@/hooks/useActivityDayFilters";
 import { useActivityScreenshots } from "@/hooks/useActivityScreenshots";
 import { useCurrentOrganisation } from "@/hooks/useCurrentOrganisation";
-import { useProjects } from "@/hooks/useProjects";
 import { useDeleteScreenshots } from "@/hooks/useDeleteScreenshots";
 import { canDeleteShownScreenshots } from "@/lib/canDeleteShownScreenshots";
-import { describeScreenshotDeletion } from "@/lib/describeScreenshotDeletion";
 import { ActivityFilterToolbar } from "./ActivityFilterToolbar";
 import { ActivityQueryStatus } from "./ActivityQueryStatus";
-import { ConfirmDialog } from "./ConfirmDialog";
+import { ScreenshotDeleteDialog } from "./ScreenshotDeleteDialog";
+import { ScreenshotGrid } from "./ScreenshotGrid";
 import { ScreenshotSelectionBar } from "./ScreenshotSelectionBar";
-import { ScreenshotTile } from "./ScreenshotTile";
+import { Pagination } from "./Pagination";
+import { ScreenshotSlotsView } from "./ScreenshotSlotsView";
+import { SegmentedControl } from "./SegmentedControl";
 
 type ScreenshotsPageContentProps = {
   organisationId: string;
 };
+
+/** "Every 10 min" is the default — the images alone never said how active
+ * somebody was or how long they worked. */
+type ScreenshotsView = "slots" | "all";
+
+const VIEW_OPTIONS: { key: ScreenshotsView; label: string }[] = [
+  { key: "slots", label: "Every 10 min" },
+  { key: "all", label: "All screenshots" },
+];
 
 export function ScreenshotsPageContent({
   organisationId,
 }: ScreenshotsPageContentProps) {
   const { date, membershipId, projectId, canViewOthers } =
     useActivityDayFilters();
+  const [view, setView] = useState<ScreenshotsView>("slots");
 
-  const screenshotsQuery = useActivityScreenshots(organisationId, {
-    date,
-    membershipId,
-    projectId,
-  });
+  // Back to page 1 whenever the gallery itself changes — derived rather
+  // than reset in an effect, the same way the selection is below.
+  const galleryKey = [date, membershipId, projectId].join("|");
+  const [paging, setPaging] = useState({ galleryKey, page: 1 });
+  const requestedPage = paging.galleryKey === galleryKey ? paging.page : 1;
+
+  const screenshotsQuery = useActivityScreenshots(
+    organisationId,
+    { date, membershipId, projectId },
+    // Newest first, the order the 10-minute view pages its hours in.
+    { page: requestedPage, newestFirst: true },
+    // Presigned URLs and full-size downloads — not worth paying for while
+    // the other view is showing.
+    { enabled: view === "all" },
+  );
   const [tickedIds, setTickedIds] = useState<string[]>([]);
   /** What the open confirmation would delete — one id from a tile's
    * button, or the whole selection. */
@@ -49,7 +70,8 @@ export function ScreenshotsPageContent({
     setTickedIds([]);
   });
 
-  const screenshots = screenshotsQuery.data ?? [];
+  const screenshotsPage = screenshotsQuery.data;
+  const screenshots = screenshotsPage?.items ?? [];
   // Derived, not reset in an effect: a tick left over from another day
   // or filter would delete something the user can no longer see.
   const visibleIds = new Set(screenshots.map((screenshot) => screenshot.id));
@@ -58,69 +80,85 @@ export function ScreenshotsPageContent({
     ? new Set(deleteMutation.variables)
     : new Set<string>();
 
-  const pendingCount = pendingIds?.length ?? 0;
-  const pendingNoun = pendingCount === 1 ? "screenshot" : "screenshots";
-  // "all" so a since-archived project still resolves to its name.
-  const projects = useProjects(organisationId, { status: "all" }).data;
-  const pendingMessage = describeScreenshotDeletion(
-    screenshots.filter((screenshot) => pendingIds?.includes(screenshot.id)),
-    (projectId) =>
-      projects?.find((project) => project.id === projectId)?.name,
-  );
-
   return (
-    <div className="flex flex-col gap-4">
+    <div
+      className={clsx(
+        "flex flex-col gap-4",
+        // Room for the floating bar, so it never covers the last row or
+        // the pager under it.
+        selectedIds.length > 0 && "pb-20",
+      )}
+    >
       <ActivityFilterToolbar
         organisationId={organisationId}
         canViewOthers={canViewOthers}
       />
 
-      <ActivityQueryStatus
-        isLoading={screenshotsQuery.isLoading}
-        isError={screenshotsQuery.isError}
-        error={screenshotsQuery.error}
-        loadingLabel="Loading screenshots…"
-        errorFallback="Could not load screenshots."
+      <SegmentedControl
+        label="Screenshots view"
+        options={VIEW_OPTIONS}
+        value={view}
+        onChange={setView}
       />
 
-      {screenshotsQuery.data && screenshots.length === 0 && (
-        <p className="text-slate-900">
-          {projectId
-            ? "No screenshots match this filter for this day."
-            : "No screenshots captured this day yet — this fills in once screenshots are turned on and a timer is running."}
-        </p>
+      {view === "slots" && (
+        <ScreenshotSlotsView
+          organisationId={organisationId}
+          date={date}
+          membershipId={membershipId}
+          projectId={projectId}
+        />
       )}
 
-      {screenshots.length > 0 && (
-        <div
-          className={clsx(
-            "grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3",
-            // Room for the floating bar, so it never covers the last row.
-            selectedIds.length > 0 && "pb-20",
-          )}
-        >
-          {screenshots.map((screenshot, index) => (
-            <ScreenshotTile
-              key={screenshot.id}
-              organisationId={organisationId}
-              screenshot={screenshot}
-              priority={index < 3}
-              onDelete={
-                canDelete ? (id) => setPendingIds([id]) : undefined
-              }
-              isDeleting={deletingIds.has(screenshot.id)}
-              isSelected={selectedIds.includes(screenshot.id)}
-              isSelecting={selectedIds.length > 0}
-              onSelectedChange={(selected) =>
-                setTickedIds((ticked) =>
-                  selected
-                    ? [...ticked, screenshot.id]
-                    : ticked.filter((id) => id !== screenshot.id),
-                )
-              }
-            />
-          ))}
-        </div>
+      {view === "all" && (
+        <>
+        <ActivityQueryStatus
+          isLoading={screenshotsQuery.isLoading}
+          isError={screenshotsQuery.isError}
+          error={screenshotsQuery.error}
+          loadingLabel="Loading screenshots…"
+          errorFallback="Could not load screenshots."
+        />
+
+        {screenshotsPage && screenshots.length === 0 && (
+          <p className="text-slate-900">
+            {projectId
+              ? "No screenshots match this filter for this day."
+              : "No screenshots captured this day yet — this fills in once screenshots are turned on and a timer is running."}
+          </p>
+        )}
+
+        {screenshots.length > 0 && (
+          <ScreenshotGrid
+            organisationId={organisationId}
+            screenshots={screenshots}
+            isStale={screenshotsQuery.isPlaceholderData}
+            onDelete={canDelete ? (id) => setPendingIds([id]) : undefined}
+            deletingIds={deletingIds}
+            selectedIds={selectedIds}
+            onSelectedChange={(id, selected) =>
+              setTickedIds((ticked) =>
+                selected ? [...ticked, id] : ticked.filter((tick) => tick !== id),
+              )
+            }
+          />
+        )}
+
+        {screenshotsPage && (
+          <Pagination
+            label="Screenshot pages"
+            page={screenshotsPage.page}
+            pageSize={screenshotsPage.pageSize}
+            total={screenshotsPage.total}
+            isFetching={screenshotsQuery.isPlaceholderData}
+            onPageChange={(page) => {
+              // A selection is per page: nothing ticked out of sight.
+              setTickedIds([]);
+              setPaging({ galleryKey, page });
+            }}
+          />
+        )}
+        </>
       )}
 
       {canDelete && selectedIds.length > 0 && (
@@ -134,11 +172,11 @@ export function ScreenshotsPageContent({
       )}
 
       {pendingIds && (
-        <ConfirmDialog
-          title={`Delete ${pendingCount} ${pendingNoun}?`}
-          message={pendingMessage}
-          confirmLabel={`Delete ${pendingCount} ${pendingNoun}`}
-          isDangerous
+        <ScreenshotDeleteDialog
+          organisationId={organisationId}
+          screenshots={screenshots.filter((screenshot) =>
+            pendingIds.includes(screenshot.id),
+          )}
           isPending={deleteMutation.isPending}
           onConfirm={() => deleteMutation.mutate(pendingIds)}
           onClose={() => setPendingIds(null)}

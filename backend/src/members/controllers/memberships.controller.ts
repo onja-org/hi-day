@@ -17,12 +17,18 @@ import { AppEventsService } from '../../app-events/services/app-events.service';
 import type { AppActivityDay } from '../../app-events/services/app-events.service';
 import type { AuthenticatedRequest } from '../../auth/jwt-auth.guard';
 import { JwtAuthGuard } from '../../auth/jwt-auth.guard';
+import { AllowTeamManagers } from '../../common/decorators/allow-team-managers.decorator';
 import { RequireRole } from '../../common/decorators/require-role.decorator';
 import { RoleGuard } from '../../common/guards/role.guard';
 import { MembershipRole } from '../../database/entities/membership-role.enum';
 import type { NoteEntry } from '../../notes/services/notes.service';
 import { NotesService } from '../../notes/services/notes.service';
-import type { ScreenshotSummaryItem } from '../../screenshots/services/screenshots.service';
+import { ListScreenshotSlotsDto } from '../../screenshots/dto/list-screenshot-slots.dto';
+import { ListScreenshotsDto } from '../../screenshots/dto/list-screenshots.dto';
+import type {
+  ScreenshotSlotsDay,
+  ScreenshotsPage,
+} from '../../screenshots/services/screenshots.service';
 import { ScreenshotsService } from '../../screenshots/services/screenshots.service';
 import { TimeEntriesService } from '../../time-entries/services/time-entries.service';
 import type { TimeEntryListItem } from '../../time-entries/services/time-entries.service';
@@ -53,8 +59,30 @@ export class MembershipsController {
     private readonly notesService: NotesService,
   ) {}
 
+  /**
+   * The Members page's own list — managing who is in the Organisation is
+   * admin work, so a manager is refused here even though they may still
+   * read the people they supervise through `visible` below.
+   */
   @Get()
+  @RequireRole(MembershipRole.ADMIN)
   list(@Req() request: AuthenticatedRequest): Promise<ActiveMemberListItem[]> {
+    return this.membershipsService.listActiveForOrganisation(
+      request.organisationId!,
+      request.userId,
+    );
+  }
+
+  /**
+   * The people this caller may see — an admin everyone, whoever manages a
+   * team that team's members. What the pickers, filters, dashboards and
+   * reports fan out over; the service scopes it per caller either way.
+   */
+  @Get('visible')
+  @AllowTeamManagers()
+  listVisible(
+    @Req() request: AuthenticatedRequest,
+  ): Promise<ActiveMemberListItem[]> {
     return this.membershipsService.listActiveForOrganisation(
       request.organisationId!,
       request.userId,
@@ -170,6 +198,22 @@ export class MembershipsController {
     };
   }
 
+  @Post('activity-tracking/reset-overrides')
+  @RequireRole(MembershipRole.ADMIN)
+  async resetActivityTrackingOverrides(
+    @Req() request: AuthenticatedRequest,
+  ): Promise<{ cleared: number; message: string }> {
+    const { cleared } =
+      await this.membershipsService.resetAllActivityTrackingOverrides(
+        request.organisationId!,
+        request.userId,
+      );
+    return {
+      cleared,
+      message: `Cleared ${cleared} per-member override${cleared === 1 ? '' : 's'}`,
+    };
+  }
+
   @Post('app-url-tracking/reset-overrides')
   @RequireRole(MembershipRole.ADMIN)
   async resetAppUrlTrackingOverrides(
@@ -263,6 +307,29 @@ export class MembershipsController {
     );
   }
 
+  /** The 10-minute view of someone else's day — same visibility rule as
+   * the gallery below it. */
+  @Get(':membershipId/screenshots/slots')
+  @RequireRole(
+    MembershipRole.ADMIN,
+    MembershipRole.MANAGER,
+    MembershipRole.MEMBER,
+  )
+  getScreenshotSlots(
+    @Param('membershipId') membershipId: string,
+    @Query() query: ListScreenshotSlotsDto,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<ScreenshotSlotsDay> {
+    return this.screenshotsService.getSlotsForMembership(
+      request.organisationId!,
+      request.userId,
+      membershipId,
+      query.date,
+      { projectId: query.projectId },
+      { page: query.page, pageSize: query.pageSize },
+    );
+  }
+
   @Get(':membershipId/screenshots')
   @RequireRole(
     MembershipRole.ADMIN,
@@ -271,16 +338,20 @@ export class MembershipsController {
   )
   getScreenshots(
     @Param('membershipId') membershipId: string,
-    @Query('date') date: string | undefined,
-    @Query('projectId') projectId: string | undefined,
+    @Query() query: ListScreenshotsDto,
     @Req() request: AuthenticatedRequest,
-  ): Promise<ScreenshotSummaryItem[]> {
+  ): Promise<ScreenshotsPage> {
     return this.screenshotsService.getScreenshotsForMembership(
       request.organisationId!,
       request.userId,
       membershipId,
-      date,
-      { projectId },
+      query.date,
+      { projectId: query.projectId },
+      {
+        page: query.page,
+        pageSize: query.pageSize,
+        newestFirst: query.order === 'newest',
+      },
     );
   }
 

@@ -63,10 +63,20 @@ export type OrganisationProfile = {
   industry: Industry | null;
   taxId: string | null;
   website: string | null;
+  /** Null until an admin sets one — the owner's email answers instead. */
+  billingEmail: string | null;
+  /** The owner's own address, shown as the fallback. Read-only. */
+  ownerEmail: string | null;
   role: MembershipRole;
+  /** Whether this caller may see anyone else's data — an admin, or whoever
+   * manages a team. `role` alone no longer settles it. */
+  canViewOthers: boolean;
   idleHandling: IdleHandling;
   idleThresholdMinutes: number;
   windowTrackingEnabled: boolean;
+  /** The organisation-wide "Record activity" default, whatever the caller's
+   * own override is — what the Record activity toggle shows. */
+  activityTrackingEnabled: boolean;
   appUrlTracking: AppUrlTracking;
   allowedApps: AllowedApps;
   /** The organisation default: may members delete their own screenshots. */
@@ -145,12 +155,14 @@ export type UpdateOrganisationInput = {
   industry?: Industry | "";
   taxId?: string;
   website?: string;
+  billingEmail?: string;
   weekStartsOn?: WeekStart;
   projectsEnabled?: boolean;
   timezone?: string;
   idleHandling?: IdleHandling;
   idleThresholdMinutes?: number;
   windowTrackingEnabled?: boolean;
+  activityTrackingEnabled?: boolean;
   appUrlTracking?: AppUrlTracking;
   allowedApps?: AllowedApps;
   membersCanDeleteScreenshots?: boolean;

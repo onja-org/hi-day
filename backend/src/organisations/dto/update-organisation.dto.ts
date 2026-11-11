@@ -1,6 +1,7 @@
 import {
   IsArray,
   IsBoolean,
+  IsEmail,
   IsIn,
   IsInt,
   IsNumber,
@@ -65,6 +66,18 @@ export class UpdateOrganisationDto {
   @IsString()
   website?: string | null;
 
+  /**
+   * Where billing mail goes instead of the owner's login email. '' clears
+   * it, like the other optional fields, and anything else has to look like
+   * an address — this one is used to reach somebody, unlike `taxId` and
+   * `website`, which nothing sends to.
+   */
+  @IsOptional()
+  @ValidateIf((_, value: string | null) => value !== null && value !== '')
+  @IsEmail()
+  @MaxLength(320)
+  billingEmail?: string | null;
+
   @IsOptional()
   @IsIn(IDLE_HANDLING_VALUES)
   idleHandling?: IdleHandling;
@@ -77,6 +90,11 @@ export class UpdateOrganisationDto {
   @IsOptional()
   @IsBoolean()
   windowTrackingEnabled?: boolean;
+
+  /** The organisation-wide "Record activity" default. */
+  @IsOptional()
+  @IsBoolean()
+  activityTrackingEnabled?: boolean;
 
   @IsOptional()
   @IsIn(APP_URL_TRACKING_VALUES)
