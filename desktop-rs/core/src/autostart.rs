@@ -1,14 +1,16 @@
 //! Launch at login on Linux — the counterpart of `linux-autostart.ts`.
 //! Every modern desktop honours XDG Autostart: a `.desktop` file in
-//! `~/.config/autostart/` is started at login. Same file name and marker as
-//! the Electron agent, so at cutover this one takes over its entry rather
-//! than adding a second.
+//! `~/.config/autostart/` is started at login. Same marker as the Electron
+//! agent; its own file name while both are installed for testing, so the
+//! preview never replaces the entry of the app people actually use. At
+//! cutover the name becomes Electron's (`io.hiday.app.desktop`), so this
+//! takes over that entry rather than adding a second.
 #![cfg(target_os = "linux")]
 
 use std::path::{Path, PathBuf};
 
 pub const MARKER: &str = "# Written by Hi Day to start at login.";
-const FILE_NAME: &str = "io.hiday.app.desktop";
+const FILE_NAME: &str = "io.hiday.app.rs.desktop";
 
 pub fn file_path(config_home: &Path) -> PathBuf {
     config_home.join("autostart").join(FILE_NAME)
@@ -45,7 +47,7 @@ pub fn entry(executable: &Path) -> String {
         MARKER,
         "[Desktop Entry]",
         "Type=Application",
-        "Name=Hi Day",
+        "Name=Hi Day (Rust preview)",
         "Comment=Starts the Hi Day time-tracking agent at login.",
         &format!("Exec={}", quote(&executable.to_string_lossy())),
         "X-GNOME-Autostart-enabled=true",
