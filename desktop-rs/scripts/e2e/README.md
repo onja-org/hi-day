@@ -57,6 +57,7 @@ Test hooks in the app. Each one is off unless its variable is set:
 | `HIDAY_DEBUG_HTTP=1` | Logs each failed API request, with its error and duration. |
 | `HIDAY_QUEUE_FLUSH_MS=4000` | Runs the upload tick every 4 s instead of about every 60 s. |
 | `HIDAY_ACTIVITY_SEGMENT_MS=200` | Activity segments of 200 ms instead of 10 s, so a period is 12 s instead of 10 min. |
+| `HIDAY_FAKE_LOCK_FILE=<path>` | Reads the screen lock ("1" or "0") from that file every second, instead of the screensaver. |
 | `HIDAY_DEBUG_ACTIVITY=1` | Logs each activity sample as it's queued. |
 
 ## App capture: `capture.sh`
@@ -191,6 +192,21 @@ Test hooks:
 | --- | --- |
 | `HIDAY_URL_RESOLVER="cmd args"` | Runs that as the side-car, instead of `hiday --resolver`. |
 | `HIDAY_DEBUG_URL=1` | Logs session transitions (hosts only, never full URLs) and the side-car's stderr. |
+
+## Website time behind a lock screen: `screenlock.sh`
+
+About 50 s. It uses Electron's mock resolver for one Chrome page, and simulates the lock with `HIDAY_FAKE_LOCK_FILE` ("1" or "0", read every second).
+
+- **Locking** closes the open website session at the lock, and nothing accrues while locked.
+- **Unlocking alone** opens nothing. The next activated window does.
+- **The stored session** counts only the time before the lock.
+
+The real watcher listens to `ActiveChanged` from the screensaver (`org.gnome.ScreenSaver` or `org.freedesktop.ScreenSaver`) and ignores the same signal from any other sender. It has an ignored unit test that runs on a private bus:
+
+```bash
+HIDAY_LOCK_EMITTER=<script that owns org.gnome.ScreenSaver and emits> \
+  dbus-run-session -- target/focal/debug/deps/hiday_core-* --ignored screen_lock
+```
 
 ## The real Linux URL reader on its own: `drive_resolver.py`
 

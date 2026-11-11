@@ -194,6 +194,15 @@ impl UrlCapture {
         self.report(Event::PowerStateChanged { awake });
     }
 
+    /// Locking closes the open session and forgets focus; time starts again
+    /// at the next window activated after unlocking.
+    pub fn set_screen_locked(&self, locked: bool) {
+        if std::env::var_os("HIDAY_DEBUG_URL").is_some() {
+            eprintln!("url capture: screen {}", if locked { "locked" } else { "unlocked" });
+        }
+        self.report(Event::ScreenLockChanged(locked));
+    }
+
     fn on_manager_event(&self, event: ManagerEvent) {
         match event {
             ManagerEvent::Ready { caps, .. } => {

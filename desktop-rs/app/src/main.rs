@@ -1494,6 +1494,14 @@ fn main() -> Result<(), slint::PlatformError> {
     #[cfg(unix)]
     watch_signals();
     #[cfg(target_os = "linux")]
+    if !hiday_core::os::watch_screen_lock(|locked| {
+        if let Some(agent) = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            agent.set_screen_locked(locked);
+        }
+    }) {
+        eprintln!("no screensaver on the session bus: website time won't pause behind a lock screen");
+    }
+    #[cfg(target_os = "linux")]
     if !hiday_core::os::watch_power(on_power_event) {
         eprintln!("no logind: the timer won't be stopped automatically on sleep or shutdown");
     }

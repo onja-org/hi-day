@@ -448,6 +448,13 @@ impl Agent {
         close_activity(&self.activity, &self.queue, &self.owner);
     }
 
+    /// Website time never accrues behind a lock screen.
+    pub fn set_screen_locked(&self, locked: bool) {
+        if let Some(capture) = self.url.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            capture.set_screen_locked(locked);
+        }
+    }
+
     /// Screenshots, and everything else, waiting to upload.
     pub fn pending_screenshots(&self) -> usize {
         self.queue.pending_of(SCREENSHOT_KIND)

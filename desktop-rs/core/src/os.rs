@@ -117,6 +117,60 @@ mod linux {
     }
 }
 
+/// Screen lock and unlock, for website time (it never accrues behind a lock
+/// screen) — what Electron's `powerMonitor` 'lock-screen' events give the
+/// URL engine. The desktop's screensaver says so on the session bus
+/// (`ActiveChanged`); only its own signals count, so another app's can't
+/// fake a lock. `HIDAY_FAKE_LOCK_FILE` (a test hook) reads "1"/"0" from a
+/// file each second instead. Calls `on_change` with each change, on its own
+/// thread; `false` when there's nothing to watch.
+#[cfg(target_os = "linux")]
+pub fn watch_screen_lock(on_change: impl Fn(bool) + Send + Sync + 'static) -> bool {
+    use std::sync::{Arc, Mutex};
+    let last: Arc<Mutex<Option<bool>>> = Arc::default();
+    let report = {
+        let last = last.clone();
+        Arc::new(move |locked: bool| {
+            let mut previous = last.lock().unwrap_or_else(|e| e.into_inner());
+            if previous.replace(locked) != Some(locked) {
+                on_change(locked);
+            }
+        })
+    };
+    if let Some(path) = std::env::var_os("HIDAY_FAKE_LOCK_FILE") {
+        std::thread::spawn(move || loop {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                report(text.trim() == "1");
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        });
+        return true;
+    }
+    let Ok(bus) = zbus::blocking::Connection::session() else { return false };
+    let mut watching = false;
+    // GNOME's, and the freedesktop one KDE, XFCE and others provide.
+    for name in ["org.gnome.ScreenSaver", "org.freedesktop.ScreenSaver"] {
+        let rule = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .sender(name)
+            .and_then(|b| b.interface(name))
+            .and_then(|b| b.member("ActiveChanged"))
+            .map(|b| b.build());
+        let Ok(rule) = rule else { continue };
+        let Ok(signals) = zbus::blocking::MessageIterator::for_match_rule(rule, &bus, Some(8)) else { continue };
+        watching = true;
+        let report = report.clone();
+        std::thread::spawn(move || {
+            for message in signals.flatten() {
+                if let Ok(active) = message.body().deserialize::<bool>() {
+                    report(active);
+                }
+            }
+        });
+    }
+    watching
+}
+
 #[cfg(target_os = "linux")]
 pub use focus::*;
 
@@ -288,6 +342,22 @@ pub fn idle_seconds() -> Option<u64> {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
+    /// Run under a private bus, with HIDAY_LOCK_EMITTER naming a script
+    /// that owns org.gnome.ScreenSaver, emits true, true, false — and a
+    /// stranger (another name) emitting true, which must be ignored:
+    /// `dbus-run-session -- hiday_core-* --ignored screen_lock`.
+    #[test]
+    #[ignore]
+    fn screen_lock_follows_the_screensaver_only_and_reports_changes_once() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = seen.clone();
+        assert!(super::watch_screen_lock(move |locked| record.lock().unwrap().push(locked)));
+        let emitter = std::env::var("HIDAY_LOCK_EMITTER").expect("HIDAY_LOCK_EMITTER");
+        assert!(std::process::Command::new("python3").arg(emitter).status().unwrap().success());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert_eq!(*seen.lock().unwrap(), vec![true, false]);
+    }
+
     /// Needs a desktop session: `cargo test -p hiday-core -- --ignored`.
     /// Under `dbus-run-session` (no Mutter) it exercises the X11 fallback.
     #[test]
