@@ -298,8 +298,10 @@ fn handle_api_error(err: ApiError) {
 /// Settings changed. `mobile_only` leaves this agent nothing to track:
 /// the server has already ended the entry, and starting is refused.
 fn apply_capture_settings(settings: &CaptureSettings) {
-    let needs_grant = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|a| a.screenshots_need_grant());
-    window().set_screenshots_need_grant(needs_grant);
+    use hiday_core::agent::ScreenshotGrant;
+    let grant = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(ScreenshotGrant::NotNeeded, |a| a.screenshot_grant());
+    window().set_screenshots_need_grant(grant != ScreenshotGrant::NotNeeded);
+    window().set_screenshots_noisy(grant == ScreenshotGrant::Noisy);
     let notice = capture::allowed_apps_notice(settings.allowed_apps);
     let was = with_state(|s| std::mem::replace(&mut s.blocked, notice));
     if was != notice {
@@ -1078,8 +1080,13 @@ fn allow_screenshots() {
     window().set_busy(true);
     background(
         || {
+            // Out of the agent first: the picker can stay open a minute, and
+            // sleep, quit and sign-out all take the agent's lock.
             #[cfg(target_os = "linux")]
-            return AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|a| a.grant_screenshots());
+            {
+                let granter = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|a| a.screenshot_granter());
+                return granter.map(|g| g.grant());
+            }
             #[cfg(not(target_os = "linux"))]
             None
         },

@@ -291,6 +291,8 @@ export component AppWindow inherits Window {
     in property <string> sign-out-warning;
     // Wayland: screenshots are on but GNOME hasn't been asked yet.
     in property <bool> screenshots-need-grant;
+    /// Granted, but captures play a shutter sound: a silent grant can be had.
+    in property <bool> screenshots-noisy;
     callback allow-screenshots();
     callback confirm-sign-out();
     callback cancel-sign-out();
@@ -550,19 +552,21 @@ export component AppWindow inherits Window {
                     padding: 16px;
                     spacing: 10px;
                     Text {
-                        text: "Screenshots need your permission";
+                        text: root.screenshots-noisy ? "Screenshots play a shutter sound" : "Screenshots need your permission";
                         color: Theme.ink;
                         font-size: 16px;
                         font-weight: 700;
                     }
                     Text {
-                        text: "Your organisation takes screenshots while your timer runs. Your desktop asks once whether Hi Day may take them; until you allow it, none are taken.";
+                        text: root.screenshots-noisy
+                            ? "Screenshots play a shutter sound — grant screen access again to silence them."
+                            : "Your organisation takes screenshots while your timer runs. Your desktop asks once whether Hi Day may take them; until you allow it, none are taken.";
                         color: Theme.ink;
                         wrap: word-wrap;
                         font-size: 13px;
                     }
                     PrimaryButton {
-                        text: "Allow screenshots";
+                        text: root.screenshots-noisy ? "Grant screen access" : "Allow screenshots";
                         enabled: !root.busy;
                         clicked => { root.allow-screenshots(); }
                     }

@@ -42,6 +42,15 @@ fn resolver_spawn_config() -> Option<SpawnConfig> {
 
 const QUEUE_FILE: &str = "offline-queue.db";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenshotGrant {
+    NotNeeded,
+    /// No access yet: no screenshots until the person allows it.
+    Needed,
+    /// Allowed, but through the portal that plays a shutter sound.
+    Noisy,
+}
+
 /// What the shell is told when settings change.
 pub type SettingsListener = Box<dyn Fn(&CaptureSettings) + Send + Sync>;
 
@@ -207,6 +216,11 @@ impl Agent {
             let data_dir = data_dir.to_path_buf();
             let interval_override = std::env::var("HIDAY_SCREENSHOT_INTERVAL_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis);
             std::thread::spawn(move || {
+                // Settled here, off the UI thread, before anyone asks.
+                #[cfg(target_os = "linux")]
+                if wayland {
+                    crate::screencast::available();
+                }
                 let mut next_at: Option<Instant> = None;
                 let mut quota = screenshot::Quota::default();
                 loop {
@@ -224,7 +238,10 @@ impl Agent {
                                 let captured_at = crate::now_iso();
                                 #[cfg(target_os = "linux")]
                                 let jpeg = if wayland {
-                                    screenshot::wayland_grant_given(&data_dir).then(|| screenshot::capture_portal(false)).flatten()
+                                    // Silently where granted; the shutter-sound portal otherwise.
+                                    crate::screencast::capture_silently(&data_dir).or_else(|| {
+                                        screenshot::wayland_grant_given(&data_dir).then(|| screenshot::capture_portal(false)).flatten()
+                                    })
                                 } else {
                                     screenshot::capture_x11()
                                 };
@@ -436,26 +453,72 @@ impl Agent {
         self.queue.pending_of(SCREENSHOT_KIND)
     }
 
-    /// On Wayland with screenshots on and no grant yet: the person has to
-    /// allow it once, from an explicit click.
-    pub fn screenshots_need_grant(&self) -> bool {
-        is_wayland()
-            && self.settings().is_some_and(|s| s.screenshots_enabled)
-            && !screenshot::wayland_grant_given(&self.data_dir)
+    /// On Wayland with screenshots on, whether the person has to act: no
+    /// grant yet (none are taken until there is), or only the Screenshot
+    /// portal's, which plays a shutter sound every time while a silent one
+    /// could be had. Only ever settled from an explicit click.
+    pub fn screenshot_grant(&self) -> ScreenshotGrant {
+        if !is_wayland() || !self.settings().is_some_and(|s| s.screenshots_enabled) {
+            return ScreenshotGrant::NotNeeded;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if crate::screencast::token(&self.data_dir).is_some() {
+                return ScreenshotGrant::NotNeeded;
+            }
+            if !screenshot::wayland_grant_given(&self.data_dir) {
+                return ScreenshotGrant::Needed;
+            }
+            if crate::screencast::available() {
+                return ScreenshotGrant::Noisy;
+            }
+        }
+        ScreenshotGrant::NotNeeded
     }
 
-    /// Asks GNOME (via the portal) for screenshot access — only ever from a
-    /// click. The capture it returns is a real one: it's uploaded rather
-    /// than thrown away, as the Electron agent does. `true` when granted.
+    /// Asks for screen access — only ever from a click. The silent
+    /// ScreenCast grant first (a picker, then quiet captures); the
+    /// Screenshot portal where that can't be had. The capture it returns is
+    /// a real one and is uploaded, as the Electron agent does. `true` when
+    /// granted.
     #[cfg(target_os = "linux")]
-    pub fn grant_screenshots(&self) -> bool {
+    pub fn screenshot_granter(&self) -> ScreenshotGranter {
+        ScreenshotGranter { data_dir: self.data_dir.clone(), queue: self.queue.clone(), owner: self.owner.clone() }
+    }
+}
+
+/// What granting screen access needs, apart from the agent: the picker can
+/// stay open a minute, and nothing else may wait on the agent meanwhile.
+#[cfg(target_os = "linux")]
+pub struct ScreenshotGranter {
+    data_dir: std::path::PathBuf,
+    queue: Arc<OfflineQueue>,
+    owner: String,
+}
+
+#[cfg(target_os = "linux")]
+impl ScreenshotGranter {
+    pub fn grant(&self) -> bool {
         let captured_at = crate::now_iso();
-        let Some(jpeg) = screenshot::capture_portal(true) else { return false };
-        screenshot::mark_wayland_grant(&self.data_dir);
+        let jpeg = match crate::screencast::grant(&self.data_dir) {
+            crate::screencast::Grant::Granted(jpeg) => jpeg,
+            crate::screencast::Grant::Cancelled => return false,
+            crate::screencast::Grant::Unavailable => {
+                if crate::screencast::token(&self.data_dir).is_some() {
+                    return true; // granted, just no frame this time
+                }
+                let Some(jpeg) = screenshot::capture_portal(true) else { return false };
+                screenshot::mark_wayland_grant(&self.data_dir);
+                jpeg
+            }
+        };
         self.queue.enqueue(SCREENSHOT_KIND, &screenshot::payload(&captured_at, &self.owner), Some(&jpeg));
         self.queue.flush_kind(SCREENSHOT_KIND);
         true
     }
+}
+
+impl Agent {
 
     /// Best effort, backoff ignored: push out what's queued. Returns what's left.
     pub fn flush_now(&self) -> usize {
