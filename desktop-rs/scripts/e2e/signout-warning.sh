@@ -58,6 +58,13 @@ ui click "$P1" >/dev/null; wait_s 0.3; ui click "Start" >/dev/null; wait_s 3
 proxy_down; ui click "Sign out" >/dev/null; wait_s 4
 warning | head -2
 ui click "Sign out anyway" >/dev/null; wait_s 4
-echo "   signed in: $(signed_in); local timer queue: $(ls "$HOME/.config/hiday/pending-timer-ops.json" 2>/dev/null || echo gone)"
+echo "   signed in: $(signed_in); queued timer changes kept: $(python3 -c "import json;print(len(json.load(open('$HOME/.config/hiday/pending-timer-ops.json'))))" 2>/dev/null || echo 0)"
 entries | tail -1 | sed 's/^/   db (left running, as warned): /'
+signed_out_at=$(date -u +%T)
 proxy_up
+
+step "Same person signs in again → the queued pause ends the entry when they signed out (≈ $signed_out_at UTC)"
+wait_s 3; sign_in; wait_s 3
+entries | tail -1 | sed 's/^/   db: /'
+echo "   queued timer changes left: $(python3 -c "import json;print(len(json.load(open('$HOME/.config/hiday/pending-timer-ops.json'))))" 2>/dev/null || echo 0)"
+ui click "Sign out" >/dev/null; wait_s 3

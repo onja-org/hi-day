@@ -58,12 +58,12 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 /// `None` when everything has. Plain about consequences: timer changes and
 /// captured activity stay on this computer and are sent at this person's
 /// next sign-in here (someone else signing in discards them); and a timer
-/// that can't be paused keeps running until stopped from the web app.
+/// that can't be paused runs on until their next sign-in here replays the pause.
 pub fn sign_out_warning(timer_changes: usize, screenshots: usize, activity: usize, timer_stranded: bool) -> Option<String> {
     let mut parts = Vec::new();
     if timer_stranded {
         parts.push(
-            "Your timer is running and Hi Day can't be reached to stop it. If you sign out now it keeps running — stop it from the web app."
+            "Your timer is running and Hi Day can't be reached to stop it. If you sign out now it keeps running until you sign in here again, when it's ended at the time you signed out — or stop it from the web app."
                 .to_owned(),
         );
     }
