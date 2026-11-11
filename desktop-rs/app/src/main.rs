@@ -161,6 +161,8 @@ struct State {
     /// itself (after sign-in and after a wake), as the Electron agent does
     /// once its tracking has initialised.
     auto_start_check: bool,
+    /// Screenshots as the last settings had them; `None` before the first.
+    screenshots_on: Option<bool>,
     pairing_cancelled: Option<Arc<AtomicBool>>,
 }
 
@@ -237,6 +239,7 @@ fn show_login(error: &str) {
         s.tasks.clear();
         s.tasks_project = None;
         s.pending_task = None;
+        s.screenshots_on = None;
     });
     let w = window();
     w.set_busy(false);
@@ -298,6 +301,15 @@ fn handle_api_error(err: ApiError) {
 /// Settings changed. `mobile_only` leaves this agent nothing to track:
 /// the server has already ended the entry, and starting is refused.
 fn apply_capture_settings(settings: &CaptureSettings) {
+    // Switched on by an admin mid-session (not the first settings heard):
+    // whoever is at the machine is told, not left to find out.
+    let enabled = settings.screenshots_enabled;
+    if std::env::var_os("HIDAY_DEBUG_SETTINGS").is_some() {
+        eprintln!("{} settings applied: screenshots {enabled}, before {:?}", unix_now(), with_state(|s| s.screenshots_on));
+    }
+    if with_state(|s| s.screenshots_on.replace(enabled) == Some(false)) && enabled {
+        surface_screenshots_enabled();
+    }
     use hiday_core::agent::ScreenshotGrant;
     let grant = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(ScreenshotGrant::NotNeeded, |a| a.screenshot_grant());
     window().set_screenshots_need_grant(grant != ScreenshotGrant::NotNeeded);
@@ -1220,6 +1232,24 @@ fn continue_to_session() {
             None => show_login(""),
         },
     );
+}
+
+/// Someone using the machine (input within this) is notified rather than
+/// having a window pushed in front of what they're doing.
+const SURFACE_ACTIVE_SECONDS: u64 = 60;
+
+/// "Screenshot capture has been enabled by your admin" — a notification
+/// for someone busy, the window (with its grant card) for someone who
+/// isn't. Slint can't say whether the window has focus, so it's never
+/// assumed to be in front.
+fn surface_screenshots_enabled() {
+    background(hiday_core::os::idle_seconds, |idle| {
+        if idle.is_some_and(|s| s < SURFACE_ACTIVE_SECONDS) {
+            notify("Screenshot capture has been enabled by your admin.");
+        } else {
+            show_window();
+        }
+    });
 }
 
 /// Brings the window back from the tray, or from minimised.
