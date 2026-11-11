@@ -3,11 +3,40 @@
 
 use crate::TrayCommand;
 
+/// Everything the menu shows, set by the app as the session, the timer
+/// and the settings change (never on the clock's tick).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TrayState {
+    pub signed_in: bool,
+    pub timer_running: bool,
+    /// Recent projects: (id, name), most recent first.
+    pub recent_projects: Vec<(String, String)>,
+    pub name: String,
+    pub email: String,
+    pub organisation_name: String,
+    /// The web app's origin, for the links into it; `None` until known.
+    pub web_app_url: Option<String>,
+    pub auto_start_timer: bool,
+}
+
 pub struct HidayTray {
     on_command: Box<dyn Fn(TrayCommand) + Send>,
-    /// Preferences that only mean something while signed in are shown then.
-    pub signed_in: bool,
-    pub auto_start_timer: bool,
+    pub state: TrayState,
+}
+
+/// Where the web app's pages are, as main's WEB_DESTINATIONS.
+pub const DASHBOARD: &str = "/dashboard";
+pub const TIMESHEET: &str = "/open/timesheet";
+pub const NOTES: &str = "/open/notes";
+const MAX_PROJECT_LABEL: usize = 40;
+
+/// A project name short enough for a menu, with an ellipsis if cut.
+pub fn menu_label(name: &str) -> String {
+    if name.chars().count() <= MAX_PROJECT_LABEL {
+        return name.to_owned();
+    }
+    let cut: String = name.chars().take(MAX_PROJECT_LABEL - 1).collect();
+    format!("{}…", cut.trim_end())
 }
 
 impl ksni::Tray for HidayTray {
@@ -27,51 +56,80 @@ impl ksni::Tray for HidayTray {
         (self.on_command)(TrayCommand::Show);
     }
 
+    /// Main's tray-menu.ts, minus what this app doesn't have yet (the
+    /// compact views, the close choice, the updater).
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        use ksni::menu::StandardItem;
-        vec![
-            StandardItem {
-                label: "Open Hi Day".into(),
-                activate: Box::new(|tray: &mut Self| (tray.on_command)(TrayCommand::Show)),
-                ..Default::default()
+        use ksni::menu::{CheckmarkItem, StandardItem, SubMenu};
+        let st = &self.state;
+        let item = |label: String, command: fn() -> TrayCommand| -> ksni::MenuItem<Self> {
+            StandardItem { label, activate: Box::new(move |t: &mut Self| (t.on_command)(command())), ..Default::default() }.into()
+        };
+        let heading = |label: String| -> ksni::MenuItem<Self> { StandardItem { label, enabled: false, ..Default::default() }.into() };
+        let mut menu: Vec<ksni::MenuItem<Self>> = Vec::new();
+        if st.signed_in {
+            // One item reading whichever way the timer isn't.
+            menu.push(item(if st.timer_running { "Stop timer" } else { "Start timer" }.into(), || TrayCommand::ToggleTimer));
+            if st.web_app_url.is_some() {
+                menu.push(item("Add time note…".into(), || TrayCommand::OpenWeb(NOTES)));
             }
-            .into(),
-            StandardItem {
-                label: "Start / Stop timer".into(),
-                activate: Box::new(|tray: &mut Self| (tray.on_command)(TrayCommand::ToggleTimer)),
-                ..Default::default()
+        }
+        menu.push(item("Open Hi Day".into(), || TrayCommand::Show));
+        if st.signed_in && !st.recent_projects.is_empty() {
+            menu.push(ksni::MenuItem::Separator);
+            menu.push(heading("Recent projects".into()));
+            for (id, name) in &st.recent_projects {
+                let id = id.clone();
+                menu.push(
+                    StandardItem {
+                        label: menu_label(name),
+                        activate: Box::new(move |t: &mut Self| (t.on_command)(TrayCommand::TrackProject(id.clone()))),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
             }
-            .into(),
-            ksni::menu::SubMenu {
+        }
+        if st.signed_in {
+            menu.push(ksni::MenuItem::Separator);
+            menu.push(heading(format!("Signed in as {}", if st.name.is_empty() { &st.email } else { &st.name })));
+            if !st.name.is_empty() {
+                menu.push(heading(st.email.clone()));
+            }
+            if !st.organisation_name.is_empty() {
+                menu.push(heading(st.organisation_name.clone()));
+            }
+            menu.push(item("Sign out…".into(), || TrayCommand::SignOut));
+        }
+        if st.web_app_url.is_some() {
+            menu.push(ksni::MenuItem::Separator);
+            menu.push(item("Open dashboard".into(), || TrayCommand::OpenWeb(DASHBOARD)));
+            if st.signed_in {
+                menu.push(item("Add/Edit time".into(), || TrayCommand::OpenWeb(TIMESHEET)));
+            }
+        }
+        menu.push(ksni::MenuItem::Separator);
+        menu.push(
+            SubMenu {
                 label: "Preferences".into(),
-                submenu: if self.signed_in {
-                    vec![ksni::menu::CheckmarkItem {
+                submenu: if st.signed_in {
+                    vec![CheckmarkItem {
                         label: "Start timer when the computer starts".into(),
-                        checked: self.auto_start_timer,
-                        activate: Box::new(|tray: &mut Self| (tray.on_command)(TrayCommand::ToggleAutoStartTimer)),
+                        checked: st.auto_start_timer,
+                        activate: Box::new(|t: &mut Self| (t.on_command)(TrayCommand::ToggleAutoStartTimer)),
                         ..Default::default()
                     }
                     .into()]
                 } else {
-                    vec![StandardItem { label: "Sign in to change preferences".into(), enabled: false, ..Default::default() }.into()]
+                    vec![heading("Sign in to change preferences".into())]
                 },
                 ..Default::default()
             }
             .into(),
-            StandardItem {
-                label: "About Hi Day".into(),
-                activate: Box::new(|tray: &mut Self| (tray.on_command)(TrayCommand::About)),
-                ..Default::default()
-            }
-            .into(),
-            ksni::MenuItem::Separator,
-            StandardItem {
-                label: "Quit".into(),
-                activate: Box::new(|tray: &mut Self| (tray.on_command)(TrayCommand::Quit)),
-                ..Default::default()
-            }
-            .into(),
-        ]
+        );
+        menu.push(item("About Hi Day".into(), || TrayCommand::About));
+        menu.push(ksni::MenuItem::Separator);
+        menu.push(item("Quit".into(), || TrayCommand::Quit));
+        menu
     }
 }
 
@@ -95,7 +153,7 @@ fn dot_icon(size: i32) -> ksni::Icon {
 /// extension — the app must keep working without a tray.
 pub fn spawn(on_command: impl Fn(TrayCommand) + Send + 'static) -> Option<ksni::blocking::Handle<HidayTray>> {
     use ksni::blocking::TrayMethods;
-    match (HidayTray { on_command: Box::new(on_command), signed_in: false, auto_start_timer: true }).spawn() {
+    match (HidayTray { on_command: Box::new(on_command), state: TrayState { auto_start_timer: true, ..Default::default() } }).spawn() {
         Ok(handle) => Some(handle),
         Err(err) => {
             eprintln!("tray unavailable: {err}");

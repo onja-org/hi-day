@@ -64,6 +64,20 @@ struct LastProject {
     owner: String,
     project_id: String,
     task_id: Option<String>,
+    /// Most recent first, for the tray's Recent projects.
+    #[serde(default)]
+    recent_project_ids: Vec<String>,
+}
+
+/// How many projects the tray offers to switch to.
+pub const RECENT_PROJECTS_LIMIT: usize = 3;
+
+/// `project_id` first, then the others it displaces, up to the limit.
+pub fn with_recent_project(recent: &[String], project_id: &str) -> Vec<String> {
+    std::iter::once(project_id.to_owned())
+        .chain(recent.iter().filter(|id| *id != project_id).cloned())
+        .take(RECENT_PROJECTS_LIMIT)
+        .collect()
 }
 
 /// What became of an idle hold found when the person is back.
@@ -136,6 +150,14 @@ pub fn sign_out_warning(timer_changes: usize, screenshots: usize, activity: usiz
 #[cfg(test)]
 mod tests {
     use super::sign_out_warning;
+
+    #[test]
+    fn recent_projects_put_the_latest_first_without_repeats() {
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(super::with_recent_project(&ids(&["b", "a"]), "c"), ids(&["c", "b", "a"]));
+        assert_eq!(super::with_recent_project(&ids(&["c", "b", "a"]), "a"), ids(&["a", "c", "b"]));
+        assert_eq!(super::with_recent_project(&ids(&["c", "b", "a"]), "d"), ids(&["d", "c", "b"]));
+    }
 
     #[test]
     fn nothing_unsent_means_no_warning() {
@@ -402,14 +424,26 @@ impl Tracker {
 
     /// The project (and task) the timer last ran on for this person.
     pub fn last_project(&self) -> Option<(String, Option<String>)> {
+        self.stored_last_project().map(|last| (last.project_id, last.task_id))
+    }
+
+    /// The projects the timer ran on lately, most recent first.
+    pub fn recent_project_ids(&self) -> Vec<String> {
+        self.stored_last_project().map_or_else(Vec::new, |last| {
+            if last.recent_project_ids.is_empty() { vec![last.project_id] } else { last.recent_project_ids }
+        })
+    }
+
+    fn stored_last_project(&self) -> Option<LastProject> {
         let last: LastProject = serde_json::from_slice(&std::fs::read(self.data_dir.join(LAST_PROJECT_FILE)).ok()?).ok()?;
-        (last.owner == self.owner).then_some((last.project_id, last.task_id))
+        (last.owner == self.owner).then_some(last)
     }
 
     fn remember_project(&self, settled: &ApiResult<Settled>) {
         let Ok(Settled { entry, .. }) = settled else { return };
         let Some(project_id) = entry.project_id.clone().filter(|_| entry.ended_at.is_none()) else { return };
-        let last = LastProject { owner: self.owner.clone(), project_id, task_id: entry.task_id.clone() };
+        let recent_project_ids = with_recent_project(&self.recent_project_ids(), &project_id);
+        let last = LastProject { owner: self.owner.clone(), project_id, task_id: entry.task_id.clone(), recent_project_ids };
         if let Ok(json) = serde_json::to_vec(&last) {
             let _ = crate::write_atomic(&self.data_dir.join(LAST_PROJECT_FILE), &json);
         }

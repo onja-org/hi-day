@@ -131,6 +131,18 @@ Slint's text field can't be typed into over AT-SPI, and synthetic keystrokes cou
 - **E.** "Use the default" undoes it.
 - **F.** `DESKTOP_API_URL` locks the setting, and says so.
 
+## The tray menu: `tray.sh`
+
+About 50 s, and it needs a StatusNotifier host (GNOME with the AppIndicator extension). `traymenu.py` reads and clicks the menu over D-Bus (`com.canonical.dbusmenu`), the way a desktop panel does: `traymenu.py <pid> dump` lists it, `traymenu.py <pid> click <label>` clicks an item.
+
+- **Signed out,** it shows only Open Hi Day, Preferences, About and Quit.
+- **Signed in,** it shows:
+  - Start timer (Stop timer while it runs);
+  - Recent projects, most recent first; clicking one starts it, or switches to it;
+  - who is signed in, and Sign out…;
+  - the web app's pages (dashboard, timesheet, notes), which open at the address the server reports.
+- **Preferences** has the power-on auto-start checkbox.
+
 ## Signing out with unsent changes: `signout-warning.sh`
 
 Covers:

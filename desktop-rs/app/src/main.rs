@@ -46,11 +46,16 @@ fn idle_poll_interval() -> Duration {
 const NOTICE_DWELL: Duration = Duration::from_secs(12);
 
 /// Commands the tray thread sends into the Slint event loop.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum TrayCommand {
     Show,
     ToggleTimer,
     ToggleAutoStartTimer,
+    /// One of the tray's recent projects: start or switch to it.
+    TrackProject(String),
+    SignOut,
+    /// A page of the web app, by path.
+    OpenWeb(&'static str),
     About,
     Quit,
 }
@@ -92,17 +97,42 @@ fn set_tracker(tracker: Option<Arc<Tracker>>) {
 #[cfg(target_os = "linux")]
 static TRAY: Mutex<Option<ksni::blocking::Handle<tray::HidayTray>>> = Mutex::new(None);
 
-fn update_tray(signed_in: bool) {
+/// Rebuilds the tray menu from where things stand: on sign-in and out, a
+/// timer action, a status refresh and a settings change.
+fn refresh_tray() {
     #[cfg(target_os = "linux")]
-    if let Some(handle) = TRAY.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        let auto_start = hiday_core::power_on::enabled(&core().data_dir);
-        handle.update(move |t| {
-            t.signed_in = signed_in;
-            t.auto_start_timer = auto_start;
+    {
+        let Some(handle) = TRAY.lock().unwrap_or_else(|e| e.into_inner()).as_ref().cloned() else { return };
+        let signed_in = tracker().is_some();
+        let recent_ids = tracker().map(|t| t.recent_project_ids()).unwrap_or_default();
+        let data_dir = &core().data_dir;
+        let state = with_state(|s| tray::TrayState {
+            signed_in,
+            timer_running: s.running.is_some(),
+            recent_projects: recent_ids
+                .iter()
+                .filter_map(|id| s.projects.iter().find(|p| &p.id == id).map(|p| (p.id.clone(), p.name.clone())))
+                .collect(),
+            name: s.session.as_ref().map(|x| x.name.clone()).unwrap_or_default(),
+            email: s.session.as_ref().map(|x| x.email.clone()).unwrap_or_default(),
+            organisation_name: s.session.as_ref().map(|x| x.organisation_name.clone()).unwrap_or_default(),
+            web_app_url: hiday_core::server::web_app_url(data_dir),
+            auto_start_timer: hiday_core::power_on::enabled(data_dir),
         });
+        handle.update(move |t| t.state = state);
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = signed_in;
+}
+
+/// A page of the web app, in the browser.
+fn open_web(path: &str) {
+    match hiday_core::server::web_app_url(&core().data_dir) {
+        Some(base) => {
+            if let Err(e) = open::that_detached(format!("{}{path}", base.trim_end_matches('/'))) {
+                show_error(format!("Could not open your browser: {e}"));
+            }
+        }
+        None => show_window(),
+    }
 }
 
 /// The session's capture, uploads and heartbeat; `None` while signed out.
@@ -253,7 +283,7 @@ fn show_login(error: &str) {
     w.set_error(error.into());
     render_server(true);
     w.set_view("login".into());
-    update_tray(false);
+    refresh_tray();
 }
 
 fn show_main(session: Session) {
@@ -279,7 +309,7 @@ fn show_main(session: Session) {
         s.session = Some(session);
         s.auto_start_check = true;
     });
-    update_tray(true);
+    refresh_tray();
     refresh_status();
     // A hold left from before a quit, crash or sleep is settled once we know where things stand.
     settle_hold();
@@ -301,6 +331,10 @@ fn handle_api_error(err: ApiError) {
 /// Settings changed. `mobile_only` leaves this agent nothing to track:
 /// the server has already ended the entry, and starting is refused.
 fn apply_capture_settings(settings: &CaptureSettings) {
+    if let Some(url) = &settings.web_app_url {
+        hiday_core::server::remember_web_app_url(&core().data_dir, url);
+        refresh_tray();
+    }
     // Switched on by an admin mid-session (not the first settings heard):
     // whoever is at the machine is told, not left to find out.
     let enabled = settings.screenshots_enabled;
@@ -362,6 +396,7 @@ fn apply_status(status: Status, now_ms: i64, last_project: Option<(String, Optio
     });
     render_projects();
     render_timer();
+    refresh_tray();
     if crossed_midnight {
         split_at_day_boundary();
     }
@@ -1028,6 +1063,7 @@ fn run_timer_action(action: TimerAction, origin: Origin) {
                     w.set_queued(queued as i32);
                     render_projects();
                     render_timer();
+                    refresh_tray();
                     match origin {
                         Origin::Button | Origin::Tray => notify(&match (started, &name) {
                             (true, Some(name)) => format!("Started timer for {name}"),
@@ -1522,10 +1558,26 @@ fn main() -> Result<(), slint::PlatformError> {
         let _ = slint::invoke_from_event_loop(move || match command {
             TrayCommand::Show => show_window(),
             TrayCommand::ToggleTimer => toggle_timer(Origin::Tray),
+            TrayCommand::TrackProject(id) => {
+                // Nothing to do for the one already running, or a project
+                // no longer offered; otherwise a row click's start or switch.
+                let (known, running) = with_state(|s| {
+                    (s.projects.iter().any(|p| p.id == id), s.running.as_ref().and_then(|r| r.entry.project_id.clone()))
+                });
+                if tracker().is_some() && known && running.as_deref() != Some(id.as_str()) {
+                    select_project(id);
+                }
+            }
+            TrayCommand::SignOut => {
+                // The window shows what signing out would leave behind.
+                show_window();
+                sign_out();
+            }
+            TrayCommand::OpenWeb(path) => open_web(path),
             TrayCommand::ToggleAutoStartTimer => {
                 let data_dir = &core().data_dir;
                 hiday_core::power_on::set_enabled(data_dir, !hiday_core::power_on::enabled(data_dir));
-                update_tray(tracker().is_some());
+                refresh_tray();
             }
             TrayCommand::About => show_about(),
             TrayCommand::Quit => quit(),
@@ -1536,7 +1588,7 @@ fn main() -> Result<(), slint::PlatformError> {
     #[cfg(target_os = "linux")]
     {
         *TRAY.lock().unwrap_or_else(|e| e.into_inner()) = tray;
-        update_tray(tracker().is_some());
+        refresh_tray();
     }
     #[cfg(not(target_os = "linux"))]
     let has_tray = false;

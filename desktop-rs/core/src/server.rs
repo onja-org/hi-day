@@ -106,6 +106,28 @@ pub fn normalise(value: &str) -> String {
     format!("{}://{host}{port}{}", url.scheme(), url.path().trim_end_matches('/'))
 }
 
+/// The web app's origin, as the server last said (the tray's links); kept
+/// so they work signed out too.
+pub fn web_app_url(data_dir: &Path) -> Option<String> {
+    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(data_dir.join(SETUP_STATE_FILE)).ok()?).ok()?;
+    state.get("webAppUrl")?.as_str().map(str::to_owned)
+}
+
+pub fn remember_web_app_url(data_dir: &Path, url: &str) {
+    let Some(origin) = url::Url::parse(url).ok().map(|u| u.origin().ascii_serialization()).filter(|o| o != "null") else { return };
+    if web_app_url(data_dir).as_deref() == Some(origin.as_str()) {
+        return;
+    }
+    let path = data_dir.join(SETUP_STATE_FILE);
+    let mut state: serde_json::Value = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}));
+    state["webAppUrl"] = origin.into();
+    let _ = crate::write_atomic(&path, state.to_string().as_bytes());
+}
+
 /// Just the host (and port), for the collapsed summary; the whole address
 /// if it won't parse.
 pub fn host_of(url: &str) -> String {
