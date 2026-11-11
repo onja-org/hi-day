@@ -75,14 +75,21 @@ ui click "Stop" >/dev/null 2>&1; wait_s 5
 show "$t"
 
 step "E. Record activity switched off, then on, while the timer runs: the entry splits at each change, no samples while off"
-setting(){ q "update organisations set settings = jsonb_set(settings, '{activityTrackingEnabled}', '$1') where id='$ORG_ID'" >/dev/null; }
+# Through the admin API, as an admin's switch is: that's what records when it went off.
+setting(){
+  local public_id; public_id=$(q "select \"publicId\" from organisations where id='$ORG_ID'")
+  curl -s -o /dev/null -w "   Record activity → $1: HTTP %{http_code}\n" -X PATCH -H "Cookie: access_token=$(python3 "$D/jwt.py" "$BACKEND_ENV" "$USER_ID")" \
+    -H "Content-Type: application/json" -d "{\"activityTrackingEnabled\":$1}" "localhost:3001/organisations/$public_id"
+}
 t=$(mark); t_utc=$(date -u +%Y-%m-%dT%H:%M:%S)
 ui click "$P1" >/dev/null; wait_s 5
-setting false; wait_s 17; off_utc=$(date -u +%Y-%m-%dT%H:%M:%S); before=$(samples); wait_s 14
-measured=$(grep -E "^activity [0-9]+% " "$OUT/activity.log" | awk -v a="$t_utc" -v b="$off_utc" '$3 >= a && $3 < b' | wc -l)
-kept=$(q "select count(*) from activity_samples where \"deviceId\"='$(device)' and \"periodStart\" >= '${t_utc}Z' and \"periodStart\" < '${off_utc}Z'")
-echo "   measured while on, before the agent noticed the switch: $measured queued, $kept in DB"
-echo "   (main's backend drops samples that arrive after the switch, however they were measured)"
+switch_utc=$(date -u +%Y-%m-%dT%H:%M:%S.%3N); setting false; wait_s 17; off_utc=$(date -u +%Y-%m-%dT%H:%M:%S); before=$(samples); wait_s 14
+# Measured before the agent noticed: what began before the switch counts,
+# what began after it (the agent hadn't heard yet) doesn't.
+logged(){ grep -E "^activity [0-9]+% " "$OUT/activity.log" | awk -v a="$1" -v b="$2" '$3 >= a && $3 < b' | wc -l; }
+stored(){ q "select count(*) from activity_samples where \"deviceId\"='$(device)' and \"periodStart\" >= '$1Z' and \"periodStart\" < '$2Z'"; }
+echo "   began before the switch-off: $(logged "$t_utc" "$switch_utc") measured, $(stored "$t_utc" "$switch_utc") in DB (expect all)"
+echo "   began after it, before the agent noticed: $(logged "$switch_utc" "$off_utc") measured, $(stored "$switch_utc" "$off_utc") in DB (expect 0)"
 echo "   samples while off: $(( $(samples) - before )) (DB) — expect 0"
 setting true; wait_s 17; wait_s 13
 ui click "Stop" >/dev/null 2>&1; wait_s 5
