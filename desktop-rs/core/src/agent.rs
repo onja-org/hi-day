@@ -208,6 +208,7 @@ impl Agent {
             let interval_override = std::env::var("HIDAY_SCREENSHOT_INTERVAL_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis);
             std::thread::spawn(move || {
                 let mut next_at: Option<Instant> = None;
+                let mut quota = screenshot::Quota::default();
                 loop {
                     let current = settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
                     let due = current
@@ -217,23 +218,28 @@ impl Agent {
                         None => next_at = None,
                         Some(interval) if next_at.is_none_or(|t| Instant::now() >= t) => {
                             next_at = Some(Instant::now() + interval);
-                            let captured_at = crate::now_iso();
-                            #[cfg(target_os = "linux")]
-                            let jpeg = if wayland {
-                                screenshot::wayland_grant_given(&data_dir).then(|| screenshot::capture_portal(false)).flatten()
-                            } else {
-                                screenshot::capture_x11()
-                            };
-                            #[cfg(not(target_os = "linux"))]
-                            let jpeg: Option<Vec<u8>> = None;
-                            if std::env::var_os("HIDAY_DEBUG_SCREENSHOTS").is_some() {
-                                eprintln!("screenshot at {captured_at}: {:?} bytes", jpeg.as_ref().map(Vec::len));
-                            }
-                            if let Some(jpeg) = jpeg {
-                                queue.enqueue(SCREENSHOT_KIND, &screenshot::payload(&captured_at, &owner), Some(&jpeg));
-                                // Few and wanted promptly: send now rather than on the tick.
-                                let queue = queue.clone();
-                                std::thread::spawn(move || queue.flush_kind(SCREENSHOT_KIND));
+                            let now_ms = tracker.now_ms();
+                            // "3 per 10 minutes" has to mean three.
+                            if quota.has_room(now_ms, interval.as_millis() as i64) {
+                                let captured_at = crate::now_iso();
+                                #[cfg(target_os = "linux")]
+                                let jpeg = if wayland {
+                                    screenshot::wayland_grant_given(&data_dir).then(|| screenshot::capture_portal(false)).flatten()
+                                } else {
+                                    screenshot::capture_x11()
+                                };
+                                #[cfg(not(target_os = "linux"))]
+                                let jpeg: Option<Vec<u8>> = None;
+                                if std::env::var_os("HIDAY_DEBUG_SCREENSHOTS").is_some() {
+                                    eprintln!("screenshot at {captured_at}: {:?} bytes", jpeg.as_ref().map(Vec::len));
+                                }
+                                if let Some(jpeg) = jpeg {
+                                    quota.record(now_ms);
+                                    queue.enqueue(SCREENSHOT_KIND, &screenshot::payload(&captured_at, &owner), Some(&jpeg));
+                                    // Few and wanted promptly: send now rather than on the tick.
+                                    let queue = queue.clone();
+                                    std::thread::spawn(move || queue.flush_kind(SCREENSHOT_KIND));
+                                }
                             }
                         }
                         Some(_) => {}

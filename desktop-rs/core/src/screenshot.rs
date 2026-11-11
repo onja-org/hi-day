@@ -138,6 +138,45 @@ pub fn payload(captured_at: &str, owner: &str) -> serde_json::Value {
     crate::capture::owned(serde_json::json!({ "capturedAt": captured_at }), owner)
 }
 
+/// Admins pick "N per 10 minutes": the window that promise is kept over —
+/// the same ten minutes an activity sample covers and the Screenshots page
+/// slices its day into.
+pub const PERIOD_MS: i64 = 600_000;
+
+/// Keeps "N per 10 minutes" meaning N. The cadence alone doesn't: tracking
+/// starts with a capture, so every stop and start adds one out of turn.
+/// Counted against the clock's periods, not the interval's phase, so it
+/// lines up with the page's slots; per device.
+#[derive(Debug, Default)]
+pub struct Quota {
+    period: Option<i64>,
+    taken: u32,
+}
+
+impl Quota {
+    pub fn has_room(&self, now_ms: i64, interval_ms: i64) -> bool {
+        self.period != Some(now_ms.div_euclid(PERIOD_MS)) || self.taken < max_per_period(interval_ms)
+    }
+
+    /// Only a capture that produced an image spends the allowance.
+    pub fn record(&mut self, now_ms: i64) {
+        let period = now_ms.div_euclid(PERIOD_MS);
+        if self.period != Some(period) {
+            self.period = Some(period);
+            self.taken = 0;
+        }
+        self.taken += 1;
+    }
+}
+
+/// What the organisation asked for, read off the interval it set.
+fn max_per_period(interval_ms: i64) -> u32 {
+    if interval_ms <= 0 {
+        return 1;
+    }
+    ((PERIOD_MS as f64 / interval_ms as f64).round() as u32).max(1)
+}
+
 // --- Capturing --------------------------------------------------------------------
 
 #[cfg(target_os = "linux")]
@@ -253,6 +292,27 @@ pub fn file_path_from_uri(uri: &str) -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn three_per_ten_minutes_means_three_however_often_tracking_restarts() {
+        let mut q = Quota::default();
+        let interval = 200_000; // 3 per 10 minutes
+        let start = 1_800_000_000_000 - 1_800_000_000_000 % PERIOD_MS;
+        for i in 0..3 {
+            assert!(q.has_room(start + i * 1000, interval));
+            q.record(start + i * 1000);
+        }
+        assert!(!q.has_room(start + 5_000, interval), "a fourth stop-start capture is skipped");
+        assert!(q.has_room(start + PERIOD_MS, interval), "the next clock period starts afresh");
+    }
+
+    #[test]
+    fn the_allowance_is_read_off_the_interval() {
+        assert_eq!(max_per_period(600_000), 1);
+        assert_eq!(max_per_period(60_000), 10);
+        assert_eq!(max_per_period(900_000), 1);
+        assert_eq!(max_per_period(0), 1);
+    }
 
     #[test]
     fn x11_pixels_become_rgb_in_either_byte_order() {

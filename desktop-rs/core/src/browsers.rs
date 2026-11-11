@@ -256,7 +256,23 @@ pub struct Process {
     pub executable: String,
 }
 
-const FILENAME_NOISE: [&str; 10] = ["com", "org", "desktop", "google", "microsoft", "mozilla", "stable", "browser", "www", "app"];
+/// Words that can't name a browser. The first group is vendor and
+/// packaging vocabulary; the second, infrastructure vocabulary: any entry
+/// whose MimeType mentions http contributes tokens, a far wider net than
+/// browsers, and one named after a background process once made every
+/// `*-daemon` on a GNOME desktop read as a blind browser. "gnome" is ours,
+/// not Electron's: GNOME Web's entry is `org.gnome.Epiphany.desktop`, which
+/// would make gnome-shell and every other `gnome-*` process a browser.
+const FILENAME_NOISE: [&str; 24] = [
+    "com", "org", "desktop", "google", "microsoft", "mozilla", "stable", "browser", "www", "app", //
+    "daemon", "service", "server", "agent", "session", "shell", "portal", "applet", "indicator", "keyring", "manager",
+    "launcher", "settings", "gnome",
+];
+/// Binaries that are never a browser somebody opened, whatever token
+/// matches: a second gate, because the token match has produced false
+/// positives before and the next bad token will come from an entry nobody
+/// here has seen.
+const NEVER_A_BROWSER_WORDS: [&str; 4] = ["daemon", "portald", "indicator", "keyring"];
 const HELPER_WORDS: [&str; 8] = ["crashpad", "crashrepo", "handler", "zygote", "sandbox", "helper", "updater", "native"];
 
 /// Words from browsers' entry names that name a browser ("chrome",
@@ -276,7 +292,7 @@ pub fn browser_tokens(file_names: &[String]) -> Vec<String> {
 
 pub fn is_browser_process(p: &Process, tokens: &[String]) -> bool {
     let binary = p.executable.rsplit('/').next().unwrap_or("").to_lowercase();
-    !HELPER_WORDS.iter().any(|w| binary.contains(w)) && tokens.iter().any(|t| binary.contains(t.as_str()))
+    !HELPER_WORDS.iter().chain(&NEVER_A_BROWSER_WORDS).any(|w| binary.contains(w)) && tokens.iter().any(|t| binary.contains(t.as_str()))
 }
 
 /// Main browser processes started without the flag. Children (a tab's
@@ -293,12 +309,21 @@ pub fn select_blind(processes: &[Process], tokens: &[String]) -> Vec<Process> {
         .collect()
 }
 
+/// Every process this user owns. Nobody opens a browser as `avahi` or
+/// `rtkit`, and a process this user doesn't own isn't one they could have
+/// started from a shortcut — which is the whole claim made about it.
 fn read_processes() -> Vec<Process> {
+    use std::os::unix::fs::MetadataExt;
     let Ok(dir) = fs::read_dir("/proc") else { return Vec::new() };
+    // SAFETY: getuid has no preconditions and can't fail.
+    let own_uid = unsafe { libc::getuid() };
     dir.flatten()
         .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
         .filter_map(|pid| {
             let base = PathBuf::from(format!("/proc/{pid}"));
+            if fs::metadata(&base).ok()?.uid() != own_uid {
+                return None;
+            }
             let command = fs::read_to_string(base.join("comm")).ok()?.trim().to_owned();
             let cmdline: Vec<String> = String::from_utf8_lossy(&fs::read(base.join("cmdline")).ok()?)
                 .split(['\0', ' '])
@@ -711,6 +736,30 @@ mod tests {
         assert!(!is_browser_process(&chrome(|p| p.executable = "/opt/google/chrome/chrome_crashpad_handler".into()), &t));
         assert!(!is_browser_process(&chrome(|p| p.executable = "/usr/lib/slack/chrome_crashpad_handler".into()), &t));
         assert!(!is_browser_process(&chrome(|p| p.executable = "/usr/share/code/code".into()), &t));
+    }
+
+    // A real GNOME session once reported every *-daemon as a blind browser,
+    // from one http-handling entry named after a background service.
+    #[test]
+    fn infrastructure_words_never_name_a_browser_and_daemons_never_are_one() {
+        let t = browser_tokens(&[
+            "google-chrome.desktop".into(),
+            "org.gnome.Epiphany.desktop".into(),
+            "org.gnome.Settings-daemon.desktop".into(),
+            "xdg-desktop-portal-gnome.desktop".into(),
+        ]);
+        for noise in ["daemon", "portal", "settings", "gnome"] {
+            assert!(!t.contains(&noise.into()), "{noise}");
+        }
+        assert!(is_browser_process(&chrome(|p| p.executable = "/usr/bin/epiphany".into()), &t));
+        for not_one in ["/usr/bin/gnome-shell", "/usr/libexec/xdg-desktop-portal-gnome", "/usr/libexec/gnome-session-binary"] {
+            assert!(!is_browser_process(&chrome(|p| p.executable = not_one.into()), &t), "{not_one}");
+        }
+        // And whatever token slips through next, these are never browsers.
+        let bad: Vec<String> = vec!["gnome".into(), "goa".into()];
+        for daemon in ["/usr/libexec/gnome-keyring-daemon", "/usr/libexec/goa-daemon", "/usr/libexec/gnome-portald", "/usr/bin/gnome-indicator"] {
+            assert!(!is_browser_process(&chrome(|p| p.executable = daemon.into()), &bad), "{daemon}");
+        }
     }
 
     #[test]

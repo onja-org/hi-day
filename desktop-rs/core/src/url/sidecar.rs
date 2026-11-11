@@ -251,20 +251,101 @@ mod linux {
             send(&out, serde_json::json!({ "ev": "error", "code": "unsupported-session", "detail": support.reason }));
             return unsupported_loop(&out, "[unsupported-session] URL capture is disabled for this desktop session.");
         }
-        let connected = atspi::connect().and_then(|(bus, _)| atspi::window_activations(&bus).map(|signals| (bus, signals)));
-        let (bus, signals) = match connected {
-            Ok(pair) => pair,
-            Err(e) => {
-                eprintln!("[linux-resolver] accessibility unavailable: {e}");
-                send(&out, serde_json::json!({ "ev": "ready", "platform": "linux", "caps": ["focus"] }));
-                send(&out, serde_json::json!({
-                    "ev": "error",
-                    "code": "a11y-bus-unavailable",
-                    "detail": "The accessibility service (at-spi2-core) is not running or would not accept the listener, so websites can't be read.",
-                }));
-                return unsupported_loop(&out, "[unsupported-session] The accessibility bus is unavailable.");
+        // Requests are answered from the start, connected or not: on a cold
+        // login connecting can take seconds, and a side-car missing pings by
+        // then is killed and respawned until the host gives up on it.
+        let latest: Arc<(Mutex<Option<u64>>, std::sync::Condvar)> = Arc::default();
+        let connected = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        {
+            let (out, latest, connected) = (out.clone(), latest.clone(), connected.clone());
+            std::thread::spawn(move || match connect_with_retry(&START_RETRY_DELAYS, std::thread::sleep) {
+                Ok((bus, signals)) => {
+                    serve(out, latest, bus, signals);
+                    connected.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                Err(failure) => {
+                    eprintln!("[linux-resolver] accessibility unavailable: {failure:?}");
+                    send(&out, serde_json::json!({ "ev": "ready", "platform": "linux", "caps": ["focus"] }));
+                    let (code, detail) = match &failure {
+                        ConnectFailure::Registration => ("event-registration-failed", super::event_registration_failed_reason()),
+                        ConnectFailure::Bus(error) => ("a11y-bus-unavailable", super::bus_unavailable_reason(Some(error))),
+                    };
+                    send(&out, serde_json::json!({ "ev": "error", "code": code, "detail": detail }));
+                }
+            });
+        }
+
+        for line in std::io::stdin().lock().lines() {
+            match parse_request_line(&line?) {
+                Some(Request::Ping { id }) => send(&out, serde_json::json!({ "id": id, "ok": true })),
+                Some(Request::Resolve { id, .. }) if !connected.load(std::sync::atomic::Ordering::SeqCst) => send(
+                    &out,
+                    serde_json::json!({ "id": id, "ok": false, "message": "[unsupported-session] URL capture is disabled for this desktop session." }),
+                ),
+                Some(Request::Resolve { id, .. }) => {
+                    let (slot, ready) = &*latest;
+                    let replaced = slot.lock().unwrap_or_else(|e| e.into_inner()).replace(id);
+                    ready.notify_one();
+                    if let Some(old) = replaced {
+                        send(&out, serde_json::json!({ "id": old, "ok": false, "message": "[superseded] A newer resolve replaced this one." }));
+                    }
+                }
+                None => eprintln!("[linux-resolver] ignored a malformed request"),
             }
-        };
+        }
+        Ok(())
+    }
+
+    /// Delays between connection attempts at start-up. The app starts at
+    /// login and the accessibility bus is activated by whoever asks first,
+    /// so on a cold login this can be asking before the session can answer;
+    /// one attempt made that a whole session without website tracking.
+    /// Short and finite: after that it works or is genuinely missing.
+    const START_RETRY_DELAYS: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(3), Duration::from_secs(6)];
+
+    #[derive(Debug)]
+    pub(super) enum ConnectFailure {
+        /// The bus answered and refused the listener: it will again.
+        Registration,
+        Bus(String),
+    }
+
+    pub(super) fn connect_with_retry(
+        delays: &[Duration],
+        wait: impl Fn(Duration),
+    ) -> Result<(Connection, zbus::blocking::MessageIterator), ConnectFailure> {
+        connect_retrying(delays, wait, || atspi::connect().map(|(bus, _)| bus), |bus| atspi::window_activations(bus))
+    }
+
+    /// The retry rule on its own, for testing: a refused registration is
+    /// final, a bus that isn't there yet is asked again after each delay.
+    pub(super) fn connect_retrying<B, S, E: std::fmt::Display, F: std::fmt::Debug>(
+        delays: &[Duration],
+        wait: impl Fn(Duration),
+        mut connect: impl FnMut() -> Result<B, E>,
+        register: impl Fn(&B) -> Result<S, F>,
+    ) -> Result<(B, S), ConnectFailure> {
+        for attempt in 0.. {
+            match connect() {
+                Ok(bus) => {
+                    return register(&bus).map(|signals| (bus, signals)).map_err(|e| {
+                        eprintln!("[linux-resolver] listener refused: {e:?}");
+                        ConnectFailure::Registration
+                    })
+                }
+                Err(e) if attempt < delays.len() => {
+                    eprintln!("[linux-resolver] accessibility bus not ready ({e}), retrying in {:?}", delays[attempt]);
+                    wait(delays[attempt]);
+                }
+                Err(e) => return Err(ConnectFailure::Bus(e.to_string())),
+            }
+        }
+        unreachable!()
+    }
+
+    /// Everything that needs the bus: focus events, the window already in
+    /// front, and the resolve worker.
+    fn serve(out: Out, latest: Arc<(Mutex<Option<u64>>, std::sync::Condvar)>, bus: Connection, signals: zbus::blocking::MessageIterator) {
         send(&out, serde_json::json!({ "ev": "ready", "platform": "linux", "caps": ["focus", "url"] }));
 
         let last_focus: Arc<Mutex<Option<Window>>> = Arc::default();
@@ -315,7 +396,6 @@ mod linux {
         // the watchdog kills a side-car that is merely working. A request
         // still waiting when a newer one arrives is answered "superseded":
         // the host has stopped waiting for it anyway.
-        let latest: Arc<(Mutex<Option<u64>>, std::sync::Condvar)> = Arc::default();
         {
             let (latest, out, bus, last_focus) = (latest.clone(), out.clone(), bus.clone(), last_focus.clone());
             let slow = std::env::var("HIDAY_RESOLVER_SLOW_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis);
@@ -338,28 +418,81 @@ mod linux {
                 }
             });
         }
-
-        for line in std::io::stdin().lock().lines() {
-            match parse_request_line(&line?) {
-                Some(Request::Ping { id }) => send(&out, serde_json::json!({ "id": id, "ok": true })),
-                Some(Request::Resolve { id, .. }) => {
-                    let (slot, ready) = &*latest;
-                    let replaced = slot.lock().unwrap_or_else(|e| e.into_inner()).replace(id);
-                    ready.notify_one();
-                    if let Some(old) = replaced {
-                        send(&out, serde_json::json!({ "id": old, "ok": false, "message": "[superseded] A newer resolve replaced this one." }));
-                    }
-                }
-                None => eprintln!("[linux-resolver] ignored a malformed request"),
-            }
-        }
-        Ok(())
     }
+}
+
+/// Why website tracking is off when the accessibility bus can't be used.
+/// Only an unknown `org.a11y.Bus` means at-spi2-core is missing (the name
+/// is activatable): that was once said for every failure, telling machines
+/// that had the package — or were started outside their session — to
+/// install it.
+pub fn bus_unavailable_reason(error: Option<&str>) -> String {
+    let error = error.unwrap_or_default();
+    let lower = error.to_lowercase();
+    if ["dbus_session_bus_address", "session bus", "enoent", "econnrefused", "connection refused", "no such file"].iter().any(|w| lower.contains(w)) {
+        return "The desktop session bus could not be reached, so website tracking is off. \
+                This usually means Hi Day was started outside your desktop session — \
+                quit it and open it again from your applications menu."
+            .into();
+    }
+    if !error.is_empty() && !error.contains("ServiceUnknown") && !error.contains("NameHasNoOwner") {
+        return format!(
+            "The accessibility service could not be reached, so website tracking is off. \
+             Sign out and back in; if it persists, report this: {error}"
+        );
+    }
+    "The accessibility service is not running, so website tracking is off. \
+     Install and start at-spi2-core (Debian/Ubuntu: `sudo apt install at-spi2-core`), \
+     then sign out and back in."
+        .into()
+}
+
+pub fn event_registration_failed_reason() -> String {
+    "The accessibility service did not accept this app as a listener for window changes, \
+     so website tracking is off. Updating at-spi2-core usually fixes it \
+     (Debian/Ubuntu: `sudo apt install --only-upgrade at-spi2-core`), then sign out and back in."
+        .into()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A cold login can ask before the bus is up; a refused listener is final.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn connecting_retries_a_missing_bus_but_not_a_refused_listener() {
+        use std::cell::{Cell, RefCell};
+        use std::time::Duration;
+        let delays = [Duration::from_secs(1), Duration::from_secs(3), Duration::from_secs(6)];
+        let waited = RefCell::new(Vec::new());
+        let attempts = Cell::new(0);
+        let up_on_third = || {
+            attempts.set(attempts.get() + 1);
+            if attempts.get() < 3 { Err("not yet") } else { Ok("bus") }
+        };
+        let got = linux::connect_retrying(&delays, |d| waited.borrow_mut().push(d), up_on_third, |_| Ok::<_, ()>("signals"));
+        assert!(matches!(got, Ok(("bus", "signals"))));
+        assert_eq!(*waited.borrow(), vec![Duration::from_secs(1), Duration::from_secs(3)]);
+
+        attempts.set(0);
+        let never = || -> Result<&str, &str> { Err("ServiceUnknown") };
+        let got = linux::connect_retrying(&delays, |_| {}, never, |_| Ok::<_, ()>(()));
+        assert!(matches!(got, Err(linux::ConnectFailure::Bus(e)) if e == "ServiceUnknown"));
+
+        attempts.set(0);
+        let refused = linux::connect_retrying(&delays, |_| panic!("no retry"), || Ok::<_, &str>("bus"), |_| Err::<(), _>("dropped"));
+        assert!(matches!(refused, Err(linux::ConnectFailure::Registration)));
+    }
+
+    #[test]
+    fn each_bus_failure_gets_its_own_explanation() {
+        assert!(bus_unavailable_reason(Some("I/O error: No such file or directory (os error 2)")).starts_with("The desktop session bus could not be reached"));
+        assert!(bus_unavailable_reason(Some("org.freedesktop.DBus.Error.ServiceUnknown: The name org.a11y.Bus was not provided")).contains("sudo apt install at-spi2-core"));
+        assert!(bus_unavailable_reason(None).contains("sudo apt install at-spi2-core"));
+        let other = bus_unavailable_reason(Some("org.freedesktop.DBus.Error.AccessDenied: nope"));
+        assert!(other.starts_with("The accessibility service could not be reached") && other.ends_with("report this: org.freedesktop.DBus.Error.AccessDenied: nope"));
+    }
 
     #[test]
     fn supported_on_xorg_anywhere_and_wayland_only_on_gnome() {
