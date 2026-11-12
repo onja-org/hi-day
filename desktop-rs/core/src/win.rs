@@ -471,6 +471,31 @@ pub fn watch_screen_lock(on_change: impl Fn(bool) + Send + Sync + 'static) -> bo
     ensure_session_window()
 }
 
+// --- Identity for notifications ------------------------------------------------------
+
+/// The app's AppUserModelID: groups its taskbar button and names it on
+/// toasts. Its own while the preview sits beside Electron (`io.hiday.app`).
+pub const APP_ID: &str = "io.hiday.app.rs";
+
+/// Takes the id for this process and registers its display name, so toasts
+/// say "Hi Day" (an unpackaged app without this shows as PowerShell's, or
+/// not at all). Per user, idempotent; written at every start.
+pub fn register_app_id() {
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SetCurrentProcessExplicitAppUserModelID(id: *const u16) -> i32;
+    }
+    let id = wide(APP_ID);
+    // SAFETY: a NUL-terminated id, copied by the call.
+    unsafe { SetCurrentProcessExplicitAppUserModelID(id.as_ptr()) };
+    let key = wide(&format!(r"Software\Classes\AppUserModelId\{APP_ID}"));
+    let (name, value) = (wide("DisplayName"), wide("Hi Day"));
+    // SAFETY: NUL-terminated UTF-16; the size counts the NUL in bytes.
+    unsafe {
+        RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, value.as_ptr().cast(), (value.len() * 2) as u32);
+    }
+}
+
 // --- Logs ---------------------------------------------------------------------------
 
 /// A windowed program has no console: point standard error at `file`, so

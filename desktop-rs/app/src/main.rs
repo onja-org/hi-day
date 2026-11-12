@@ -1656,7 +1656,11 @@ fn notify_titled(title: &str, body: &str) {
     let (title, body) = (title.to_owned(), body.to_owned());
     // D-Bus round trip: keep it off the UI thread.
     std::thread::spawn(move || {
-        let _ = notify_rust::Notification::new().summary(&title).body(&body).show();
+        let mut notification = notify_rust::Notification::new();
+        notification.summary(&title).body(&body);
+        #[cfg(windows)]
+        notification.app_id(hiday_core::win::APP_ID);
+        let _ = notification.show();
     });
 }
 
@@ -1759,6 +1763,8 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     // Before anything logs: Windows and macOS apps have nowhere else to write.
     hiday_core::log_to_file_if_unattended(&hiday_core::data_dir());
+    #[cfg(windows)]
+    hiday_core::win::register_app_id();
     // Nothing is ever dropped on the window, and registering for it fails
     // where OLE drag and drop isn't available (Wine, some locked-down
     // machines) — which winit treats as fatal.

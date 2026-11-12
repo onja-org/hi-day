@@ -5,7 +5,7 @@ FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN dpkg --add-architecture i386 && apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl xz-utils build-essential pkg-config file tzdata \
-      gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 wine64 wine xvfb x11-apps xdotool \
+      gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 wine64 wine xvfb x11-apps xdotool nsis zip \
     && rm -rf /var/lib/apt/lists/*
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:/opt/zig:$PATH
 RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable \
