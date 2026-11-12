@@ -425,7 +425,7 @@ fn ensure_session_window() -> bool {
                 let hwnd = CreateWindowExW(
                     0,
                     class.as_ptr(),
-                    wide("Hi Day").as_ptr(),
+                    wide("Hi Day session watcher").as_ptr(),
                     WS_OVERLAPPED,
                     0,
                     0,

@@ -137,6 +137,19 @@ component TaskRow inherits Rectangle {
 }
 
 /// A small icon-like button for the compact views.
+/// A small drawn ▾/▴: the bundled font has no arrows (see SmallButton).
+component Chevron inherits Path {
+    in property <bool> up;
+    in property <color> color: Theme.ink-muted;
+    width: 8px;
+    height: 5px;
+    viewbox-width: 8;
+    viewbox-height: 5;
+    stroke: root.color;
+    stroke-width: 1.4px;
+    commands: root.up ? "M 0.7 4.3 L 4 1 L 7.3 4.3" : "M 0.7 0.7 L 4 4 L 7.3 0.7";
+}
+
 /// The compact views' buttons. Their symbols are drawn, not typed: the
 /// bundled font has no ■ ▶ ⤢, and a system without a font that does would
 /// show boxes (or, under Wine, fail to find any fallback at all).
@@ -591,13 +604,21 @@ export component AppWindow inherits Window {
             }
             // Hi Day is self-hostable. Collapsed: the address is right for
             // nearly everybody, and named for the only people it's for.
-            LinkText {
-                text: root.server-summary + (root.server-open ? "  ▴" : "  ▾");
-                horizontal-alignment: center;
-                accessible-role: button;
-                accessible-label: root.server-summary;
-                accessible-action-default => { root.server-open = !root.server-open; }
-                clicked => { root.server-open = !root.server-open; }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 6px;
+                LinkText {
+                    text: root.server-summary;
+                    horizontal-alignment: center;
+                    accessible-role: button;
+                    accessible-label: root.server-summary;
+                    accessible-action-default => { root.server-open = !root.server-open; }
+                    clicked => { root.server-open = !root.server-open; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Chevron { up: root.server-open; }
+                }
             }
             if root.server-open: VerticalLayout {
                 spacing: 8px;
@@ -954,18 +975,30 @@ export component AppWindow inherits Window {
                         font-weight: 700;
                         horizontal-alignment: center;
                     }
-                    if root.projects-enabled && root.clock-label != "": Text {
-                        text: root.task-label + "  ▾";
-                        color: #e8e6f0;
-                        font-size: 13px;
-                        horizontal-alignment: center;
-                        accessible-role: button;
-                        accessible-label: "Task: " + root.task-label;
-                        accessible-description: "Choose a task";
-                        accessible-action-default => { root.open-task-panel(); }
-                        TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.open-task-panel(); }
+                    if root.projects-enabled && root.clock-label != "": HorizontalLayout {
+                        alignment: center;
+                        spacing: 6px;
+                        Text {
+                            text: root.task-label;
+                            color: #e8e6f0;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                            accessible-role: button;
+                            accessible-label: "Task: " + root.task-label;
+                            accessible-description: "Choose a task";
+                            accessible-action-default => { root.open-task-panel(); }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.open-task-panel(); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Chevron { color: #e8e6f0; }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.open-task-panel(); }
+                            }
                         }
                     }
                     // With Projects off the clock already is the day's total.

@@ -36,12 +36,15 @@ Page instfiles
 UninstPage uninstConfirm
 UninstPage instfiles
 
-; A running copy holds its files: ask it to close, then make sure.
+; A running copy holds its files: ask it to close, then make sure. Not
+; win-resolver.exe by name — Electron's helper has the same name; ours exits
+; by itself once hiday.exe is gone. (A close request may only hide hiday.exe
+; to the tray, so the force follows; a clean `--quit` is a TODO.)
 !macro StopRunning
   nsExec::Exec 'taskkill /IM hiday.exe'
   Sleep 1500
   nsExec::Exec 'taskkill /F /IM hiday.exe'
-  nsExec::Exec 'taskkill /F /IM win-resolver.exe'
+  Sleep 500
 !macroend
 
 Section "Install"
