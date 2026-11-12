@@ -21,6 +21,8 @@ pub struct TrayState {
     pub launch_at_login: bool,
     /// Closing the window no longer asks: offer to make it ask again.
     pub close_choice_remembered: bool,
+    /// The compact views float above other windows.
+    pub pin_small: bool,
 }
 
 /// Electron's recording indicator: one icon while a timer runs, another
@@ -151,6 +153,13 @@ impl ksni::Tray for HidayTray {
                 label: "Preferences".into(),
                 submenu: {
                     let mut items: Vec<ksni::MenuItem<Self>> = vec![CheckmarkItem {
+                        // Named for what it governs: the full window never floats.
+                        label: "Always on top (compact views)".into(),
+                        checked: st.pin_small,
+                        activate: Box::new(|t: &mut Self| (t.on_command)(TrayCommand::TogglePinSmall)),
+                        ..Default::default()
+                    }
+                    .into(), CheckmarkItem {
                         label: "Start Hi Day when you log in".into(),
                         checked: st.launch_at_login,
                         activate: Box::new(|t: &mut Self| (t.on_command)(TrayCommand::ToggleLaunchAtLogin)),

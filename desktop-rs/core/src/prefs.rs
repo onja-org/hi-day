@@ -52,6 +52,18 @@ pub fn remember_close_action(data_dir: &Path, action: Option<CloseAction>) {
     write(data_dir, &state);
 }
 
+/// The compact views float above other windows unless switched off
+/// ("Always on top (compact views)"), as in Electron.
+pub fn pin_small_views(data_dir: &Path) -> bool {
+    read(data_dir).get("compactAlwaysOnTop").and_then(|v| v.as_bool()) != Some(false)
+}
+
+pub fn set_pin_small_views(data_dir: &Path, on: bool) {
+    let mut state = read(data_dir);
+    state["compactAlwaysOnTop"] = on.into();
+    write(data_dir, &state);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -217,6 +217,19 @@ About 25 s, and it needs a tray host. No backend is needed. The close is the WM_
 
 Without a tray host, closing always quits: a hidden window would be unreachable.
 
+## The compact bar and the square: `views.sh`
+
+About 40 s, and it needs a tray host for the always-on-top step. Size, frame and pinning are read from X11 with `xwininfo` and `xprop`.
+
+- **The full window** is 380×560, framed, and doesn't float.
+- **"Switch to compact view"** gives a 360×72 bar, frameless and above other windows. Its play button starts the timer.
+- **"Shrink to the smallest bar"** gives a 68×68 square. Its button stops the timer.
+- **"Back to the compact bar"** and **"Open full window"** go back up.
+- **With "Always on top (compact views)" off in the tray,** the bar no longer floats.
+- **A question** (here, closing with nothing remembered) brings the full window back.
+
+Dragging the frameless views (winit's `drag_window`) needs a real pointer, so no script covers it.
+
 ## Signing out with unsent changes: `signout-warning.sh`
 
 Covers:

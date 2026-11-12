@@ -12,7 +12,8 @@ hiday-core = { path = "../core" }
 # swap waits on a compositor that has stopped pacing it), delaying clicks,
 # tray actions and power events; it also cost ~32MB more memory. This UI
 # is small enough that software rendering is no slower in practice.
-slint = { version = "1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility"] }
+# unstable-winit-030: dragging the frameless compact views needs winit's drag_window.
+slint = { version = "1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "unstable-winit-030"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 notify-rust = "4"
 open = "5"

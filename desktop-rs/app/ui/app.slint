@@ -130,6 +130,31 @@ component TaskRow inherits Rectangle {
     }
 }
 
+/// A small icon-like button for the compact views.
+component SmallButton inherits Rectangle {
+    in property <string> text;
+    in property <string> label;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    min-width: 28px;
+    min-height: 28px;
+    border-radius: 8px;
+    background: touch.has-hover ? #2a2933 : transparent;
+    Text {
+        text: root.text;
+        color: white;
+        font-size: 15px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 component ProjectRow inherits Rectangle {
     in property <ProjectItem> project;
     in property <bool> selected;
@@ -227,11 +252,20 @@ export component AboutWindow inherits Window {
 
 export component AppWindow inherits Window {
     title: "Hi Day";
-    preferred-width: 380px;
-    preferred-height: 560px;
-    min-width: 320px;
-    min-height: 420px;
+    // "full" | "compact" (a 360×72 bar) | "mini" (a 68×68 square).
+    in property <string> mode: "full";
+    /// The small views float above other windows (a tray preference).
+    in property <bool> pin-small: true;
+    preferred-width: root.mode == "full" ? 380px : root.mode == "compact" ? 360px : 68px;
+    preferred-height: root.mode == "full" ? 560px : root.mode == "compact" ? 72px : 68px;
+    min-width: root.mode == "full" ? 320px : root.mode == "compact" ? 360px : 68px;
+    min-height: root.mode == "full" ? 420px : root.mode == "compact" ? 72px : 68px;
+    no-frame: root.mode != "full";
+    always-on-top: root.mode != "full" && root.pin-small;
     background: Theme.chalk;
+    callback set-mode(string);
+    /// Pressed on a small view's body: the window follows the pointer.
+    callback drag-window();
     init => { Palette.color-scheme = ColorScheme.light; }
 
     // "loading" | "setup" | "login" | "pairing" | "main"
@@ -350,7 +384,7 @@ export component AppWindow inherits Window {
     callback auto-start-ok();
     callback auto-start-stop();
 
-    VerticalLayout {
+    if root.mode == "full": VerticalLayout {
         padding: 20px;
         spacing: 16px;
 
@@ -394,6 +428,14 @@ export component AppWindow inherits Window {
                     font-size: 12px;
                     font-weight: 600;
                     vertical-alignment: center;
+                }
+                if root.view == "main": LinkText {
+                    text: "Compact";
+                    vertical-alignment: center;
+                    accessible-role: button;
+                    accessible-label: "Switch to compact view";
+                    accessible-action-default => { root.set-mode("compact"); }
+                    clicked => { root.set-mode("compact"); }
                 }
                 LinkText {
                     text: "About";
@@ -962,6 +1004,84 @@ export component AppWindow inherits Window {
                     clicked => { root.close-answer("cancel", false); }
                 }
             }
+        }
+    }
+
+    // The compact bar: what's tracked, the clock, play/pause, and the way
+    // to the square or back to the full window. Dragged by its body.
+    if root.mode == "compact": Rectangle {
+        background: Theme.ink;
+        TouchArea {
+            pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.drag-window(); } }
+        }
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 10px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text {
+                    text: root.clock-label != "" ? root.clock-label : (root.running ? "Tracking time" : "Not tracking");
+                    color: #c9c6d6;
+                    font-size: 12px;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.elapsed;
+                    color: root.running ? Theme.sun : white;
+                    font-size: 22px;
+                    font-weight: 700;
+                }
+            }
+            SmallButton {
+                text: root.running ? "■" : "▶";
+                label: root.running ? "Stop timer" : "Start timer";
+                clicked => { root.toggle-timer(); }
+            }
+            SmallButton {
+                text: "▫";
+                label: "Shrink to the smallest bar";
+                clicked => { root.set-mode("mini"); }
+            }
+            SmallButton {
+                text: "⤢";
+                label: "Open full window";
+                clicked => { root.set-mode("full"); }
+            }
+        }
+    }
+
+    // The smallest: play/pause and the clock, and back to the bar.
+    if root.mode == "mini": Rectangle {
+        background: Theme.ink;
+        border-radius: 12px;
+        TouchArea {
+            pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.drag-window(); } }
+        }
+        VerticalLayout {
+            padding: 4px;
+            alignment: center;
+            SmallButton {
+                text: root.running ? "■" : "▶";
+                label: root.running ? "Stop timer" : "Start timer";
+                clicked => { root.toggle-timer(); }
+            }
+            Text {
+                text: root.elapsed;
+                color: root.running ? Theme.sun : white;
+                font-size: 10px;
+                horizontal-alignment: center;
+            }
+        }
+        SmallButton {
+            x: parent.width - self.width;
+            y: 0;
+            width: 18px;
+            height: 18px;
+            text: "+";
+            label: "Back to the compact bar";
+            clicked => { root.set-mode("compact"); }
         }
     }
 

@@ -54,6 +54,8 @@ pub enum TrayCommand {
     ToggleLaunchAtLogin,
     /// "Ask before closing again": forget a remembered close choice.
     ForgetCloseChoice,
+    /// "Always on top (compact views)".
+    TogglePinSmall,
     /// One of the tray's recent projects: start or switch to it.
     TrackProject(String),
     SignOut,
@@ -123,6 +125,7 @@ fn refresh_tray() {
             auto_start_timer: hiday_core::power_on::enabled(data_dir),
             launch_at_login: hiday_core::autostart::wanted(data_dir),
             close_choice_remembered: hiday_core::prefs::close_action(data_dir).is_some(),
+            pin_small: hiday_core::prefs::pin_small_views(data_dir),
         });
         // Re-exporting an unchanged menu flickers one that's open.
         static LAST: Mutex<Option<tray::TrayState>> = Mutex::new(None);
@@ -261,7 +264,12 @@ fn with_tracker<T: Send + 'static>(
 }
 
 fn show_error(message: impl Into<SharedString>) {
-    window().set_error(message.into());
+    let message = message.into();
+    // Errors show in the full window; from a small view, it opens.
+    if !message.is_empty() {
+        set_mode("full");
+    }
+    window().set_error(message);
 }
 
 /// Clears a passing error. A standing block (the organisation tracks from
@@ -946,6 +954,8 @@ fn clock_time(iso: &str) -> String {
 }
 
 fn show_hold(hold: IdleHold) {
+    // The question lives in the full window.
+    set_mode("full");
     let w = window();
     w.set_idle_since(clock_time(&hold.idle_started_at).into());
     w.set_idle_project(project_name(hold.project_id.as_deref()).into());
@@ -1597,11 +1607,32 @@ fn surface_screenshots_enabled() {
     });
 }
 
-/// Brings the window back from the tray, or from minimised.
+/// Brings the window back from the tray, or from minimised — in full:
+/// whatever asks for attention needs more room than the small views have.
 fn show_window() {
+    set_mode("full");
     let w = window();
     let _ = w.show();
     w.window().set_minimized(false);
+}
+
+/// Switches between the full window and the compact bar or square; the
+/// window's frame and pinning follow (see app.slint).
+fn set_mode(mode: &str) {
+    let w = window();
+    if w.get_mode() == mode {
+        return;
+    }
+    w.set_mode(mode.into());
+    let size = match mode {
+        "compact" => slint::LogicalSize::new(360.0, 72.0),
+        "mini" => slint::LogicalSize::new(68.0, 68.0),
+        _ => slint::LogicalSize::new(380.0, 560.0),
+    };
+    w.window().set_size(size);
+    // Again once the old view's layout is gone: leaving the full window,
+    // its minimum height otherwise holds the bar taller than it should be.
+    slint::Timer::single_shot(Duration::from_millis(50), move || window().window().set_size(size));
 }
 
 fn show_about() {
@@ -1799,6 +1830,14 @@ fn main() -> Result<(), slint::PlatformError> {
     main_window.on_sign_out(sign_out);
     main_window.on_show_about(show_about);
     main_window.on_toggle_timer(|| toggle_timer(Origin::Button));
+    main_window.on_set_mode(|mode| set_mode(&mode));
+    main_window.on_drag_window(|| {
+        use slint::winit_030::WinitWindowAccessor;
+        window().window().with_winit_window(|w| {
+            let _ = w.drag_window();
+        });
+    });
+    main_window.set_pin_small(hiday_core::prefs::pin_small_views(&core().data_dir));
     main_window.on_server_save(|value| save_server(value.to_string()));
     main_window.on_server_reset(reset_server);
     main_window.on_auto_start_ok(|| window().set_auto_started("".into()));
@@ -1930,6 +1969,13 @@ fn main() -> Result<(), slint::PlatformError> {
                 sign_out();
             }
             TrayCommand::OpenWeb(path) => open_web(path),
+            TrayCommand::TogglePinSmall => {
+                let data_dir = &core().data_dir;
+                let on = !hiday_core::prefs::pin_small_views(data_dir);
+                hiday_core::prefs::set_pin_small_views(data_dir, on);
+                window().set_pin_small(on);
+                refresh_tray();
+            }
             TrayCommand::ForgetCloseChoice => {
                 hiday_core::prefs::remember_close_action(&core().data_dir, None);
                 refresh_tray();
@@ -1991,6 +2037,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 KeepWindowShown
             }
             None => {
+                set_mode("full");
                 window().set_close_prompt(true);
                 KeepWindowShown
             }

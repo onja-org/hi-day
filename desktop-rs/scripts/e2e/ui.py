@@ -4,6 +4,11 @@ gi.require_version('Atspi', '2.0')
 from gi.repository import Atspi
 
 def app_for(pid):
+    import os
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        sys.exit(f"process {pid} is not running")
     desktop = Atspi.get_desktop(0)
     for _ in range(50):
         for i in range(desktop.get_child_count()):
