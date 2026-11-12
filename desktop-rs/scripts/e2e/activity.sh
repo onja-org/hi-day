@@ -34,7 +34,8 @@ launch(){
 }
 
 ORG_ID=$(q "select m.\"organisationId\" from memberships m where m.\"userId\"='$USER_ID' limit 1")
-trap 'q "update organisations set settings = jsonb_set(settings, '"'"'{activityTrackingEnabled}'"'"', '"'"'true'"'"') where id='"'"'$ORG_ID'"'"'" >/dev/null; proxy_down; kill $pid 2>/dev/null' EXIT
+. "$D/org-settings.sh"; org_settings_save
+trap 'q "update organisations set settings = jsonb_set(settings, '"'"'{activityTrackingEnabled}'"'"', '"'"'true'"'"') where id='"'"'$ORG_ID'"'"'" >/dev/null; proxy_down; kill $pid 2>/dev/null; org_settings_restore' EXIT
 : > "$OUT/activity.log"
 proxy_up; launch
 

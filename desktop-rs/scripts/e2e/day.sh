@@ -22,6 +22,7 @@ device(){ q "select id from devices where \"deviceFingerprint\"='$(cat "$HOME/.c
 shows(){ ui dump | grep -E "label: '([0-9]{2}:){2}[0-9]{2}'|label: 'Today|label: '($P1|$P2|Tracking time)'|push button: '(Start|Stop)'" | sed "s/^ */   ui: /"; }
 entries(){ q "select '   db: '||p.name||'  '||to_char(te.\"startedAt\",'HH24:MI:SS.MS')||' → '||coalesce(to_char(te.\"endedAt\",'HH24:MI:SS.MS'),'running') from time_entries te join projects p on p.id=te.\"projectId\" where te.\"deviceId\"='$(device)' order by te.\"startedAt\", te.\"endedAt\" nulls last"; }
 ORG_ID=$(q "select m.\"organisationId\" from memberships m where m.\"userId\"='$USER_ID' limit 1")
+. "$D/org-settings.sh"; org_settings_save
 ZONE_BEFORE=$(q "select coalesce(settings->>'timezone','') from organisations where id='$ORG_ID'")
 restore_zone(){
   if [ -n "$ZONE_BEFORE" ]; then q "update organisations set settings = jsonb_set(settings, '{timezone}', to_jsonb('$ZONE_BEFORE'::text)) where id='$ORG_ID'" >/dev/null
@@ -31,7 +32,7 @@ launch(){
   env PATH="$D/bin:$PATH" WAYLAND_DISPLAY= DESKTOP_API_URL=http://localhost:3001 "$B" >> "$OUT/day.log" 2>&1 &
   pid=$!; wait_s 2.5
 }
-trap 'restore_zone; kill $pid 2>/dev/null' EXIT
+trap 'restore_zone; kill $pid 2>/dev/null; org_settings_restore' EXIT
 : > "$OUT/day.log"
 launch
 

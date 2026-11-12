@@ -16,6 +16,7 @@ q(){ psql -h localhost -U postgres -d workforce_monitoring -At -F ' | ' -c "$1";
 wait_s(){ timeout "$1" tail -f /dev/null; }
 step(){ echo; echo "== $*"; }
 ORG_ID=$(q "select m.\"organisationId\" from memberships m where m.\"userId\"='$USER_ID' limit 1")
+. "$D/org-settings.sh"; org_settings_save
 proxy_up(){ socat TCP-LISTEN:$PROXY_PORT,fork,reuseaddr TCP:localhost:3001 2>/dev/null & echo $! > "$OUT/proxy.pid"; wait_s 0.3; }
 proxy_down(){ pkill -P "$(cat "$OUT/proxy.pid")" 2>/dev/null; kill "$(cat "$OUT/proxy.pid")" 2>/dev/null; wait_s 0.3; }
 device(){ q "select id from devices where \"deviceFingerprint\"='$(cat "$HOME/.config/hiday/device-fingerprint.txt")'"; }
@@ -23,7 +24,7 @@ events(){ q "select count(*) from app_events where \"deviceId\"='$(device)'"; }
 queued(){ python3 -c "import sqlite3;print(sqlite3.connect('$QUEUE_DB').execute(\"select count(*) from queued_items where kind='app-event'\").fetchone()[0])" 2>/dev/null || echo "?"; }
 ui(){ python3 "$D/ui.py" "$pid" "$@"; }
 
-trap 'q "update organisations set settings = settings || '"'"'{\"allowedApps\":\"all\"}'"'"' where id='"'"'$ORG_ID'"'"'" >/dev/null; proxy_down; kill $pid 2>/dev/null' EXIT
+trap 'q "update organisations set settings = settings || '"'"'{\"allowedApps\":\"all\"}'"'"' where id='"'"'$ORG_ID'"'"'" >/dev/null; proxy_down; kill $pid 2>/dev/null; org_settings_restore' EXIT
 proxy_up
 # Our window renders through X11 so the AT-SPI driver sees it even when
 # it opens behind another one; capture still knows the session is Wayland.

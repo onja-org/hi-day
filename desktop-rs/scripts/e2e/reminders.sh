@@ -23,6 +23,7 @@ ui(){ python3 "$D/ui.py" "$pid" "$@"; }
 proxy_up(){ socat TCP-LISTEN:$PROXY_PORT,fork,reuseaddr TCP:localhost:3001 2>/dev/null & echo $! > "$OUT/proxy.pid"; wait_s 0.3; }
 proxy_down(){ pkill -P "$(cat "$OUT/proxy.pid")" 2>/dev/null; kill "$(cat "$OUT/proxy.pid")" 2>/dev/null; wait_s 0.3; }
 ORG_ID=$(q "select m.\"organisationId\" from memberships m where m.\"userId\"='$USER_ID' limit 1")
+. "$D/org-settings.sh"; org_settings_save
 org(){ q "update organisations set settings = coalesce(settings,'{}'::jsonb) || '$1'::jsonb where id='$ORG_ID'" >/dev/null; }
 card(){ ui dump | grep -E "label: \"You're not tracking time\"|You have not tracked|remaining in your work day|log in to start|push button: '(Start timer|Not now)'" | sed "s/^ */   ui: /"; }
 backlog(){ ui dump | grep -c "haven't been uploaded yet"; }
@@ -32,7 +33,7 @@ sign_in(){
   curl -s -o /dev/null -X POST -H "Cookie: access_token=$(python3 "$D/jwt.py" "$BACKEND_ENV" "$USER_ID")" -H "Content-Type: application/json" -d '{}' "localhost:3001/device-pairing/$code/approve"
   wait_s 5
 }
-trap 'q "update organisations set settings = settings - '"'"'reminderIntervalMinutes'"'"' - '"'"'reminderDelivery'"'"' where id='"'"'$ORG_ID'"'"'" >/dev/null; proxy_down; kill $mon $pid 2>/dev/null' EXIT
+trap 'q "update organisations set settings = settings - '"'"'reminderIntervalMinutes'"'"' - '"'"'reminderDelivery'"'"' where id='"'"'$ORG_ID'"'"'" >/dev/null; proxy_down; kill $mon $pid 2>/dev/null; org_settings_restore' EXIT
 
 org '{"reminderIntervalMinutes": 1, "reminderDelivery": "alert"}'
 mkdir -p "$HOME/.config/hiday"; echo '{"autoStartTimer":false}' > "$HOME/.config/hiday/setup-state.json"

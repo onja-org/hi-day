@@ -35,6 +35,7 @@ ONLY="D E" scripts/e2e/offline-idle.sh # just some
 - **C.** Long sleep: on wake it asks, and Keep restarts from the sleep, so the gap counts.
 - **D.** Offline: stop, start another project, quit and relaunch offline (projects come from the cache), start and stop again, then reconnect. Every op replays with its original time.
 - **E.** SIGTERM while running: the timer is paused before exit.
+- **G.** Idle past the threshold, then "Assign to another project…": the idle time is kept on Project Two. Its entry starts where input stopped, with the idle seconds recorded.
 - **B2** (B′). Sleep with the network down, back before wake: the queued stop is flushed first and the resume is still seamless.
 - **F.** Sleep while a startup refresh hangs (blackhole proxy): the handler finishes in about 1.5 s, and the hold time equals the signal time. Quit takes about 5 s, the upload budget (`drain.sh`): every request made while quitting ends by the deadline.
 
@@ -201,6 +202,8 @@ About 2½ minutes.
 
 - **A.** An admin switching Projects off and then on mid-session brings up "Projects are now off" and then "Projects are now on", with Electron's wording. The first status after sign-in never does.
 - **B.** Offline, with the last word from the server more than a week old, the banner appears: "Screenshots and app tracking are paused until Hi Day can be reached again. Your timer still works." It goes once the server answers. The week is simulated by backdating `lastContactAt` in the offline cache.
+
+The scripts that change the organisation's settings snapshot them first and put them back exactly on exit (`org-settings.sh`). Deleting a key instead changes behaviour: an absent `projectsEnabled` means Projects off.
 
 ## Signing out with unsent changes: `signout-warning.sh`
 

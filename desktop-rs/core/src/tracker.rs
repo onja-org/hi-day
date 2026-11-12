@@ -741,6 +741,18 @@ impl Tracker {
         self.restart_after_idle(&hold, &started_at, idle_seconds)
     }
 
+    /// "Assign to another project": the idle time is kept, on that project
+    /// (with no task) — it was work, just not for what was running.
+    pub fn assign_hold(&self, project_id: &str) -> ApiResult<Settled> {
+        let Some(hold) = self.holds.load() else {
+            return Err(ApiError::Http { status: 0, message: "Nothing is waiting for an answer.".into() });
+        };
+        let started_at = idle::keep_started_at(&hold);
+        let idle_seconds = Some(idle::away_seconds(&hold, self.now_ms()));
+        let elsewhere = IdleHold { project_id: Some(project_id.to_owned()), task_id: None, ..hold };
+        self.restart_after_idle(&elsewhere, &started_at, idle_seconds)
+    }
+
     /// A refused restart (a work limit, say) keeps the hold, so the idle
     /// time can still be kept or discarded rather than vanishing.
     fn restart_after_idle(&self, hold: &IdleHold, started_at: &str, idle_seconds: Option<u64>) -> ApiResult<Settled> {

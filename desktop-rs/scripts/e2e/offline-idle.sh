@@ -16,6 +16,7 @@ q(){ psql -h localhost -U postgres -d workforce_monitoring -At -F ' | ' -c "$1";
 wait_s(){ timeout "$1" tail -f /dev/null; }
 step(){ echo; echo "== $*"; }
 ORG_ID=$(q "select m.\"organisationId\" from memberships m where m.\"userId\"='$USER_ID' limit 1")
+. "$D/org-settings.sh"; org_settings_save
 entries(){ q "select coalesce(p.name,'-')||'  '||to_char(te.\"startedAt\",'HH24:MI:SS.MS')||' → '||coalesce(to_char(te.\"endedAt\",'HH24:MI:SS.MS'),'running') from time_entries te left join projects p on p.id=te.\"projectId\" join memberships m on m.id=te.\"membershipId\" where m.\"userId\"='$USER_ID' and te.\"startedAt\" > now() - interval '30 minutes' order by te.\"startedAt\""; }
 proxy_up(){ socat TCP-LISTEN:$PROXY_PORT,fork,reuseaddr TCP:localhost:3001 & echo $! > "$OUT/proxy.pid"; wait_s 0.3; }
 # Children first: each holds one of the app's open keep-alive connections,
@@ -35,10 +36,10 @@ ui(){ python3 "$D/ui.py" "$pid" "$@"; }
 # Scenario E ends with the app quit: later ones start it again if needed.
 ensure_app(){ kill -0 "$pid" 2>/dev/null || launch; }
 stop_app(){ kill -TERM "$pid" 2>/dev/null; while kill -0 "$pid" 2>/dev/null; do wait_s 0.05; done; }
-shows(){ ui dump | grep -E "label: '(You were away|Idle for|Offline|.*waiting|Timer stopped|Tracking resumed)|push button: '(Start|Stop|Keep idle time|Discard)'" | sed "s/^ */   ui: /"; }
+shows(){ ui dump | grep -E "label: '(You were away|Idle for|Offline|.*waiting|Timer stopped|Tracking resumed)|push button: '(Start|Stop|Keep it — I was working|Discard idle time & resume)'" | sed "s/^ */   ui: /"; }
 
 q "update organisations set settings = coalesce(settings,'{}'::jsonb) || '{\"idleThresholdMinutes\":1}' where id='$ORG_ID'" >/dev/null
-trap 'q "update organisations set settings = settings - '"'"'idleThresholdMinutes'"'"' where id='"'"'$ORG_ID'"'"'" >/dev/null; proxy_down; kill $pid 2>/dev/null' EXIT
+trap 'q "update organisations set settings = settings - '"'"'idleThresholdMinutes'"'"' where id='"'"'$ORG_ID'"'"'" >/dev/null; proxy_down; kill $pid 2>/dev/null; org_settings_restore' EXIT
 : > "$OUT/app.log"; proxy_up; launch
 
 step "Sign in"
@@ -56,7 +57,7 @@ wait_s 64; echo 61 > "$IDLE"; wait_s 3
 shows; entries | sed 's/^/   db: /'
 echo "   expected cut ≈ start + 3s"
 echo 2 > "$IDLE"; wait_s 2.5; tback=$(date +%s.%N)
-ui click "Discard" >/dev/null; wait_s 2
+ui click "Discard idle time & resume" >/dev/null; wait_s 2
 shows; entries | tail -1 | sed 's/^/   db (new): /'
 echo "   expected new start ≈ $(date -d @"$(echo "$tback - 2" | bc)" +%T)"
 
@@ -74,7 +75,7 @@ step "C. Long sleep (> threshold) → asks; Keep restarts from the sleep"
 echo 0 > "$IDLE"; wait_s 1.5
 kill -USR1 "$pid"; wait_s 62; kill -USR2 "$pid"; wait_s 3
 shows
-ui click "Keep idle time" >/dev/null; wait_s 2
+ui click "Keep it — I was working" >/dev/null; wait_s 2
 shows; entries | tail -2 | sed 's/^/   db: /'
 
 fi
@@ -129,6 +130,18 @@ shows; entries | tail -2 | sed 's/^/   db: /'
 ui click "Stop" >/dev/null; wait_s 1
 fi
 
+if want G; then
+step "G. Idle past the threshold, then 'Assign to another project…': the idle time is kept on that project"
+echo 0 > "$IDLE"; ui click "Stop" >/dev/null 2>&1; wait_s 1
+ui click "$P1" >/dev/null; wait_s 64; echo 61 > "$IDLE"; wait_s 3
+echo 2 > "$IDLE"; wait_s 2
+ui click "Assign to another project…" >/dev/null; wait_s 1; ui click "$P2" >/dev/null; wait_s 3
+entries | tail -2 | sed 's/^/   db: /'
+q "select '   idle seconds kept on the new entry: '||coalesce(\"idleSeconds\"::text,'none') from time_entries te join memberships m on m.id=te.\"membershipId\" where m.\"userId\"='$USER_ID' order by te.\"startedAt\" desc limit 1"
+echo "   expected: $P2 starting where $P1 was cut, still running"
+ui click "Stop" >/dev/null; wait_s 2
+
+fi
 step "Sign out"
 stop_app; launch; ui click "Sign out" >/dev/null; wait_s 2
 grep -vE "^\s*$" "$OUT/app.log" | grep -v "^[0-9]*\.[0-9]* (timer|idle)" | sed 's/^/   log: /' | head -10

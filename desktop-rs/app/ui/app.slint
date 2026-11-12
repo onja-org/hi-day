@@ -298,6 +298,11 @@ export component AppWindow inherits Window {
     callback cancel-sign-out();
     callback idle-keep();
     callback idle-discard();
+    /// Assign the idle time to another project: the list, and the choice.
+    in-out property <bool> idle-assign-open;
+    in property <[ProjectItem]> idle-assign-projects;
+    callback idle-assign-toggle();
+    callback idle-assign(string);
     // The login screen's server section.
     in property <string> server-url;
     in property <string> server-summary: "Self-hosted? Change server";
@@ -810,17 +815,30 @@ export component AppWindow inherits Window {
                         wrap: word-wrap;
                         font-size: 13px;
                     }
-                    HorizontalLayout {
-                        spacing: 10px;
-                        PrimaryButton {
-                            text: "Keep idle time";
-                            enabled: !root.busy;
-                            clicked => { root.idle-keep(); }
-                        }
-                        SecondaryButton {
-                            text: "Discard";
-                            enabled: !root.busy;
-                            clicked => { root.idle-discard(); }
+                    PrimaryButton {
+                        text: "Discard idle time & resume";
+                        enabled: !root.busy;
+                        clicked => { root.idle-discard(); }
+                    }
+                    SecondaryButton {
+                        text: "Keep it — I was working";
+                        enabled: !root.busy;
+                        clicked => { root.idle-keep(); }
+                    }
+                    if root.projects-enabled: LinkText {
+                        text: "Assign to another project…";
+                        accessible-role: button;
+                        accessible-label: self.text;
+                        accessible-action-default => { root.idle-assign-toggle(); }
+                        clicked => { root.idle-assign-toggle(); }
+                    }
+                    if root.idle-assign-open: VerticalLayout {
+                        spacing: 4px;
+                        for project in root.idle-assign-projects: ProjectRow {
+                            project: project;
+                            selected: false;
+                            tracking: false;
+                            clicked => { root.idle-assign(project.id); }
                         }
                     }
                 }

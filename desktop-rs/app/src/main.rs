@@ -1057,9 +1057,23 @@ fn settle_hold() {
     });
 }
 
-fn resolve_hold(keep: bool) {
+/// How the person answers the idle question.
+enum HoldAnswer {
+    Keep,
+    Discard,
+    /// Kept, but on another project.
+    Assign(String),
+}
+
+fn resolve_hold(answer: HoldAnswer) {
     window().set_busy(true);
-    with_tracker(move |t| (t.resolve_hold(keep), t.now_ms()), |(result, now_ms)| {
+    window().set_idle_assign_open(false);
+    let resolve = move |t: &Tracker| match &answer {
+        HoldAnswer::Keep => t.resolve_hold(true),
+        HoldAnswer::Discard => t.resolve_hold(false),
+        HoldAnswer::Assign(project_id) => t.assign_hold(project_id),
+    };
+    with_tracker(move |t| (resolve(t), t.now_ms()), |(result, now_ms)| {
         window().set_busy(false);
         match result {
             Ok(settled) => {
@@ -1837,8 +1851,22 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     main_window.on_allow_screenshots(allow_screenshots);
     main_window.on_cancel_sign_out(|| window().set_sign_out_warning("".into()));
-    main_window.on_idle_keep(|| resolve_hold(true));
-    main_window.on_idle_discard(|| resolve_hold(false));
+    main_window.on_idle_keep(|| resolve_hold(HoldAnswer::Keep));
+    main_window.on_idle_discard(|| resolve_hold(HoldAnswer::Discard));
+    main_window.on_idle_assign(|id| resolve_hold(HoldAnswer::Assign(id.to_string())));
+    main_window.on_idle_assign_toggle(|| {
+        // The projects the idle time could go to: any but the one it was on.
+        let w = window();
+        let open = !w.get_idle_assign_open();
+        if open {
+            let items: Vec<ProjectItem> = with_state(|s| {
+                let current = s.hold.as_ref().and_then(|h| h.project_id.clone());
+                s.projects.iter().filter(|p| Some(&p.id) != current.as_ref()).map(|p| project_item(p, Duration::ZERO)).collect()
+            });
+            w.set_idle_assign_projects(ModelRc::new(VecModel::from(items)));
+        }
+        w.set_idle_assign_open(open);
+    });
 
     let ticker = slint::Timer::default();
     ticker.start(slint::TimerMode::Repeated, Duration::from_millis(250), render_timer);

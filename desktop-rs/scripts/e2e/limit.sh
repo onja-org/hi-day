@@ -17,12 +17,13 @@ wait_s(){ timeout "$1" tail -f /dev/null; }
 step(){ echo; echo "== $*"; }
 ui(){ python3 "$D/ui.py" "$pid" "$@"; }
 ORG_ID=$(q "select m.\"organisationId\" from memberships m where m.\"userId\"='$USER_ID' limit 1")
+. "$D/org-settings.sh"; org_settings_save
 MEMBERSHIP=$(q "select id from memberships where \"userId\"='$USER_ID' and \"organisationId\"='$ORG_ID'")
 # Today in UTC (the QA organisation's zone), every entry of this member.
 tracked=$(q "select coalesce(round(sum(extract(epoch from coalesce(\"endedAt\", now()) - \"startedAt\"))), 0) from time_entries where \"membershipId\"='$MEMBERSHIP' and \"startedAt\" >= date_trunc('day', now() at time zone 'utc') at time zone 'utc'")
 limit=$(python3 -c "print(round(($tracked + 45) / 3600, 4))")
 q "update organisations set settings = coalesce(settings,'{}'::jsonb) || jsonb_build_object('dailyLimitHours', $limit, 'reminderIntervalMinutes', 1) where id='$ORG_ID'" >/dev/null
-trap 'q "update organisations set settings = settings - '"'"'dailyLimitHours'"'"' - '"'"'reminderIntervalMinutes'"'"' where id='"'"'$ORG_ID'"'"'" >/dev/null; kill $pid $mon 2>/dev/null' EXIT
+trap 'q "update organisations set settings = settings - '"'"'dailyLimitHours'"'"' - '"'"'reminderIntervalMinutes'"'"' where id='"'"'$ORG_ID'"'"'" >/dev/null; kill $pid $mon 2>/dev/null; org_settings_restore' EXIT
 mkdir -p "$HOME/.config/hiday"; echo '{"autoStartTimer":false}' > "$HOME/.config/hiday/setup-state.json"
 env PATH="$D/bin:$PATH" WAYLAND_DISPLAY= DESKTOP_API_URL=http://localhost:3001 HIDAY_DEBUG_TIMER=1 "$B" > "$OUT/limit.log" 2>&1 & pid=$!; wait_s 3
 dbus-monitor --session "interface='org.freedesktop.Notifications',member='Notify'" > "$OUT/notify.log" 2>&1 & mon=$!

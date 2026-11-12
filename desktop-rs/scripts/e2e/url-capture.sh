@@ -18,6 +18,7 @@ q(){ psql -h localhost -U postgres -d workforce_monitoring -At -F ' | ' -c "$1";
 wait_s(){ timeout "$1" tail -f /dev/null; }
 step(){ echo; echo "== $*"; }
 ORG_ID=$(q "select m.\"organisationId\" from memberships m where m.\"userId\"='$USER_ID' limit 1")
+. "$D/org-settings.sh"; org_settings_save
 device(){ q "select id from devices where \"deviceFingerprint\"='$(cat "$HOME/.config/hiday/device-fingerprint.txt")'"; }
 ui(){ python3 "$D/ui.py" "$pid" "$@"; }
 
@@ -38,7 +39,7 @@ cat > "$OUT/url-fixture.json" <<EOF
 EOF
 
 q "update organisations set settings = coalesce(settings,'{}'::jsonb) || '{\"appUrlTracking\":\"apps_urls\"}' where id='$ORG_ID'" >/dev/null
-trap 'q "update organisations set settings = settings - '"'"'appUrlTracking'"'"' where id='"'"'$ORG_ID'"'"'" >/dev/null; kill $pid 2>/dev/null' EXIT
+trap 'q "update organisations set settings = settings - '"'"'appUrlTracking'"'"' where id='"'"'$ORG_ID'"'"'" >/dev/null; kill $pid 2>/dev/null; org_settings_restore' EXIT
 env PATH="$D/bin:$PATH" WAYLAND_DISPLAY= DESKTOP_API_URL=http://localhost:3001 HIDAY_DEBUG_URL=1 \
   HIDAY_URL_RESOLVER="node $MOCK $OUT/url-fixture.json" "$B" > "$OUT/url.log" 2>&1 &
 pid=$!; wait_s 2.5

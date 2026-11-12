@@ -22,8 +22,9 @@ ui(){ python3 "$D/ui.py" "$pid" "$@"; }
 proxy_up(){ socat TCP-LISTEN:$PROXY_PORT,fork,reuseaddr TCP:localhost:3001 2>/dev/null & echo $! > "$OUT/proxy.pid"; wait_s 0.3; }
 proxy_down(){ pkill -P "$(cat "$OUT/proxy.pid")" 2>/dev/null; kill "$(cat "$OUT/proxy.pid")" 2>/dev/null; wait_s 0.3; }
 ORG_ID=$(q "select m.\"organisationId\" from memberships m where m.\"userId\"='$USER_ID' limit 1")
+. "$D/org-settings.sh"; org_settings_save
 shows(){ ui dump | grep -E "Projects are now|Your admin turned|are paused until" | sed "s/^ */   ui: /"; }
-trap 'q "update organisations set settings = settings - '"'"'projectsEnabled'"'"' where id='"'"'$ORG_ID'"'"'" >/dev/null; proxy_down; kill $pid 2>/dev/null' EXIT
+trap 'q "update organisations set settings = settings - '"'"'projectsEnabled'"'"' where id='"'"'$ORG_ID'"'"'" >/dev/null; proxy_down; kill $pid 2>/dev/null; org_settings_restore' EXIT
 mkdir -p "$HOME/.config/hiday"; echo '{"autoStartTimer":false}' > "$HOME/.config/hiday/setup-state.json"
 proxy_up
 env PATH="$D/bin:$PATH" WAYLAND_DISPLAY= DESKTOP_API_URL=http://localhost:$PROXY_PORT "$B" > "$OUT/notices.log" 2>&1 & pid=$!; wait_s 3
