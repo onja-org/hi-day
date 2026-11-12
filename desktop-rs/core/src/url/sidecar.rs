@@ -9,14 +9,17 @@
 //! and position only, never by its (localized) name. A reading is never
 //! taken while the address bar has keyboard focus: the person is typing.
 
-use std::io::{BufRead, Write};
+#[cfg(not(target_os = "macos"))]
+use std::io::BufRead;
+use std::io::Write;
 use std::sync::{Arc, Mutex};
 
+#[cfg(not(target_os = "macos"))]
 use super::protocol::{parse_request_line, Request};
 
-type Out = Arc<Mutex<std::io::Stdout>>;
+pub(crate) type Out = Arc<Mutex<std::io::Stdout>>;
 
-fn send(out: &Out, value: serde_json::Value) {
+pub(crate) fn send(out: &Out, value: serde_json::Value) {
     let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
     let _ = writeln!(out, "{value}");
     let _ = out.flush();
@@ -67,7 +70,9 @@ pub fn run() -> std::io::Result<()> {
     let out: Out = Arc::new(Mutex::new(std::io::stdout()));
     #[cfg(target_os = "linux")]
     return linux::run(out);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    return super::darwin::run(out);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         send(&out, serde_json::json!({ "ev": "ready", "platform": std::env::consts::OS, "caps": [] }));
         unsupported_loop(&out, "[unsupported] No URL reader on this platform yet.")
@@ -75,6 +80,7 @@ pub fn run() -> std::io::Result<()> {
 }
 
 /// Answers pings, refuses every resolve with `message`.
+#[cfg(not(target_os = "macos"))]
 fn unsupported_loop(out: &Out, message: &str) -> std::io::Result<()> {
     for line in std::io::stdin().lock().lines() {
         match parse_request_line(&line?) {

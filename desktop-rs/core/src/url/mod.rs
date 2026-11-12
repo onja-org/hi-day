@@ -4,6 +4,7 @@
 //! carries `source` and `confidence`; private URLs never stored).
 
 pub mod capture;
+pub mod darwin;
 pub mod engine;
 pub mod normalize;
 pub mod protocol;

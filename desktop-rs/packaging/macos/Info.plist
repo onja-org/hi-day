@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Hi Day (Rust preview)</string>
+  <key>CFBundleDisplayName</key><string>Hi Day (Rust preview)</string>
+  <key>CFBundleIdentifier</key><string>io.hiday.app.rs</string>
+  <key>CFBundleExecutable</key><string>hiday</string>
+  <key>CFBundleIconFile</key><string>hiday</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+  <key>CFBundleVersion</key><string>@VERSION@</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Hi Day reads the address bar of your browser windows while a timer is running, so your time entries can include which websites you were working on. It never controls your browser or changes anything in it.</string>
+</dict>
+</plist>

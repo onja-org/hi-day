@@ -36,6 +36,9 @@ const UNREADABLE_CODES: [&str; 3] = ["no-address-bar", "consent-denied", "unsupp
 struct RegistryEntry {
     #[serde(rename = "match", default)]
     matches: std::collections::HashMap<String, String>,
+    /// macOS: the process name focus reports (`match.darwin` is a bundle id).
+    #[serde(rename = "darwinAppName", default)]
+    darwin_app_name: Option<String>,
 }
 
 /// The browser key for a focused app ("google-chrome" → "chrome"), from
@@ -45,7 +48,10 @@ pub fn identify_browser(app: &str) -> Option<String> {
     let registry = REGISTRY.get_or_init(|| serde_json::from_str(include_str!("data/browser-registry.json")).unwrap_or_default());
     let platform = if cfg!(target_os = "windows") { "win32" } else if cfg!(target_os = "macos") { "darwin" } else { "linux" };
     let name = if platform == "linux" { app.trim().to_lowercase().split_whitespace().collect::<Vec<_>>().join("-") } else { app.to_owned() };
-    registry.iter().find(|(_, e)| e.matches.get(platform).is_some_and(|m| *m == name)).map(|(k, _)| k.clone())
+    registry
+        .iter()
+        .find(|(_, e)| e.matches.get(platform).is_some_and(|m| *m == name) || (platform == "darwin" && e.darwin_app_name.as_deref() == Some(name.as_str())))
+        .map(|(k, _)| k.clone())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
