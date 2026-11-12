@@ -216,6 +216,8 @@ struct State {
     limit_shown: Option<String>,
     /// A timer a crash left running, waiting for the person's answer.
     recovery: Option<hiday_core::recovery::Recovered>,
+    /// Projects as the last status had them; `None` before the first.
+    projects_on: Option<bool>,
     /// Quitting is under way (it isn't started twice).
     quitting: bool,
     /// Close on the uploading dialog: leave now, the rest goes next launch.
@@ -298,6 +300,7 @@ fn show_login(error: &str) {
         s.pending_task = None;
         s.screenshots_on = None;
         s.recovery = None;
+        s.projects_on = None;
     });
     let w = window();
     w.set_busy(false);
@@ -308,6 +311,7 @@ fn show_login(error: &str) {
     w.set_offline(false);
     w.set_notice("".into());
     w.set_auto_started("".into());
+    w.set_capture_paused(false);
     w.set_error(error.into());
     render_server(true);
     w.set_view("login".into());
@@ -411,6 +415,10 @@ fn refresh_status() {
                 let unsent = status.queued > 0
                     || AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|a| a.pending_uploads() + a.pending_url_sessions() > 0);
                 apply_status(status, now_ms, last);
+                // Capture runs on the organisation's word, which goes stale:
+                // after a week unheard it stops, and says so.
+                let lapsed = silent_for_ms.is_some_and(|ms| ms > hiday_core::capture::CAPTURE_TRUST_WINDOW.as_millis() as i64);
+                window().set_capture_paused(lapsed);
                 render_backlog(hiday_core::reminder::should_warn_about_backlog(
                     unsent,
                     silent_for_ms,
@@ -504,6 +512,20 @@ fn reminder_tick() {
 
 fn apply_status(status: Status, now_ms: i64, last_project: Option<(String, Option<String>)>) {
     let status_limit = status.limit_reached.clone();
+    // An admin switched Projects on or off mid-session (not the first
+    // status heard): said, since the screen changes under them.
+    let projects_was = with_state(|s| s.projects_on.replace(status.projects_enabled));
+    if projects_was.is_some_and(|was| was != status.projects_enabled) {
+        let w = window();
+        if status.projects_enabled {
+            w.set_stopped_title("Projects are now on".into());
+            w.set_stopped_message("Your admin turned Projects on. Pick a Project to track your time against.".into());
+        } else {
+            w.set_stopped_title("Projects are now off".into());
+            w.set_stopped_message("Your admin turned Projects off. Time is now tracked without a Project.".into());
+        }
+        show_window();
+    }
     let w = window();
     w.set_projects_enabled(status.projects_enabled);
     w.set_offline(status.offline);
@@ -616,6 +638,7 @@ fn show_limit_stop(limit: Option<hiday_core::api::LimitReached>) {
     let Some(limit) = limit else { return };
     let message = limit.message();
     with_state(|s| s.stopped_by_agent = true);
+    window().set_stopped_title("Your timer has stopped".into());
     window().set_stopped_message(message.clone().into());
     notify_titled("Time tracking stopped", &message);
     show_window();

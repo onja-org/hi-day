@@ -329,8 +329,12 @@ export component AppWindow inherits Window {
     in property <string> recovery-message;
     callback recovery-keep();
     callback recovery-end();
-    /// The server stopped the timer at a work-time limit: why.
+    /// Something the person must hear about (a limit stop, Projects
+    /// switched on or off): a title and why.
+    in property <string> stopped-title: "Your timer has stopped";
     in property <string> stopped-message;
+    /// No word from the server for longer than capture may run on trust.
+    in property <bool> capture-paused;
     callback stopped-ok();
     /// Set when the timer started by itself at power-on: what it's on.
     in property <string> auto-started;
@@ -653,6 +657,20 @@ export component AppWindow inherits Window {
                 }
             }
 
+            if root.capture-paused: Rectangle {
+                background: #f1efe9;
+                border-radius: 14px;
+                min-height: 48px;
+                Text {
+                    x: 14px;
+                    width: parent.width - 28px;
+                    text: "Screenshots and app tracking are paused until Hi Day can be reached again. Your timer still works.";
+                    color: Theme.ink;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+
             if root.backlog != "": Rectangle {
                 background: #fff4e5;
                 border-radius: 14px;
@@ -710,10 +728,11 @@ export component AppWindow inherits Window {
                     padding: 16px;
                     spacing: 8px;
                     Text {
-                        text: "Your timer has stopped";
+                        text: root.stopped-title;
                         color: Theme.ink;
                         font-size: 16px;
                         font-weight: 700;
+                        wrap: word-wrap;
                     }
                     Text {
                         text: root.stopped-message;

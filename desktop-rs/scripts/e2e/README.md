@@ -195,6 +195,13 @@ About 2 minutes. Work is queued with the proxy down: activity in 12 s periods, a
 
 The budget is 5 s, or `HIDAY_QUIT_DRAIN_LIMIT_MS`. Every request made while quitting ends by the deadline (`ApiClient::finish_by`), so a hanging server can't hold the app open.
 
+## Projects switched, and capture paused: `notices.sh`
+
+About 2½ minutes.
+
+- **A.** An admin switching Projects off and then on mid-session brings up "Projects are now off" and then "Projects are now on", with Electron's wording. The first status after sign-in never does.
+- **B.** Offline, with the last word from the server more than a week old, the banner appears: "Screenshots and app tracking are paused until Hi Day can be reached again. Your timer still works." It goes once the server answers. The week is simulated by backdating `lastContactAt` in the offline cache.
+
 ## Signing out with unsent changes: `signout-warning.sh`
 
 Covers:
