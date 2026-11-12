@@ -174,6 +174,16 @@ About 2½ minutes. The organisation's daily limit is set 45 s above what's track
 - **What the person sees:** the "Your timer has stopped" card ("…your organisation allows today…") and one notification. It isn't repeated after OK.
 - **No reminder follows:** the stop was the agent's, so no "not tracking" reminder fires. Starting would be refused anyway.
 
+## A timer left running by a crash: `recovery.sh`
+
+About 2½ minutes. Crashes are simulated with SIGKILL. The thresholds are shortened to 5 s before asking and 40 s before ending, using `HIDAY_CRASH_RECOVERY_FLOOR_MS` and `HIDAY_CRASH_RECOVERY_WINDOW_MS`. The real ones are 2 minutes and 1 hour.
+
+- **A.** Back within 5 s: the timer carries on, with no question.
+- **B.** Back after about 12 s, the app asks "Hi Day stopped unexpectedly". "No, stop it there" ends the entry at the last sign of life. The app notes that it's alive every 15 s.
+- **C.** "Yes, keep tracking" carries the same entry on.
+- **D.** Back after more than 40 s, the entry is ended at the last sign of life without asking.
+- **E.** An ordinary quit pauses the timer, so there's nothing to ask about.
+
 ## Signing out with unsent changes: `signout-warning.sh`
 
 Covers:

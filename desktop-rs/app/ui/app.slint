@@ -320,6 +320,10 @@ export component AppWindow inherits Window {
     in property <string> update-message;
     in property <string> update-action;
     callback update-clicked();
+    /// A timer a crash left running: the question about the gap.
+    in property <string> recovery-message;
+    callback recovery-keep();
+    callback recovery-end();
     /// The server stopped the timer at a work-time limit: why.
     in property <string> stopped-message;
     callback stopped-ok();
@@ -658,6 +662,40 @@ export component AppWindow inherits Window {
                     wrap: word-wrap;
                 }
                 min-height: 64px;
+            }
+
+            if root.recovery-message != "": Rectangle {
+                background: #fff8e1;
+                border-radius: 14px;
+                border-width: 1px;
+                border-color: Theme.sun;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    Text {
+                        text: "Hi Day stopped unexpectedly";
+                        color: Theme.ink;
+                        font-size: 16px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: root.recovery-message;
+                        color: Theme.ink;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        PrimaryButton {
+                            text: "Yes, keep tracking";
+                            clicked => { root.recovery-keep(); }
+                        }
+                        SecondaryButton {
+                            text: "No, stop it there";
+                            clicked => { root.recovery-end(); }
+                        }
+                    }
+                }
             }
 
             if root.stopped-message != "": Rectangle {

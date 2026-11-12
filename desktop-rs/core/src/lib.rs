@@ -21,6 +21,7 @@ pub mod os;
 pub mod pending;
 pub mod power_on;
 pub mod queue;
+pub mod recovery;
 pub mod reminder;
 #[cfg(target_os = "linux")]
 pub mod screencast;

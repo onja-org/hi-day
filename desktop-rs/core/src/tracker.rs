@@ -204,6 +204,8 @@ pub struct Tracker {
     /// When queued timer changes may next be replayed.
     backoff: Mutex<Backoff>,
     owner: String,
+    /// A timer left running by a crash, read before anything overwrites it.
+    recovered: Mutex<Option<crate::recovery::Recovered>>,
 }
 
 /// Now on this machine's clock, in ms — what the power/quit paths capture
@@ -226,9 +228,11 @@ impl Tracker {
                 eprintln!("discarded {gone} timer change(s) queued under another account");
             }
         }
+        let recovered = crate::recovery::recovered(&OfflineCache::new(data_dir, &session.device_id).read(), local_now_ms());
         Self {
             owner,
             backoff: Mutex::default(),
+            recovered: Mutex::new(recovered),
             api: ApiClient::new(api_base_url),
             parting_api: ApiClient::with_timeout(api_base_url, PARTING_TIMEOUT),
             cache: OfflineCache::new(data_dir, &session.device_id),
@@ -332,7 +336,7 @@ impl Tracker {
                     c.projects_enabled = Some(projects_enabled);
                     c.projects = Some(projects.clone());
                     if !raced {
-                        c.running_entry = current.entry.clone();
+                        crate::cache::set_running(c, current.entry.clone());
                     }
                     if idle_policy.is_some() {
                         c.idle_policy = idle_policy.clone();
@@ -406,9 +410,41 @@ impl Tracker {
 
     /// Whether the timer should start by itself now: a new power-on or day,
     /// with nothing running or waiting for an answer. Spends the occasion.
-    pub fn auto_start_due(&self) -> bool {
+    pub fn auto_start_due(&self, awaiting_recovery_answer: bool) -> bool {
         let running = self.cache.read().running_entry.is_some();
-        crate::power_on::due(&self.data_dir, true, running, self.holds.load().is_some())
+        crate::power_on::due(&self.data_dir, true, running, self.holds.load().is_some() || awaiting_recovery_answer)
+    }
+
+    /// Notes that the app is alive with the timer running — answer from the
+    /// server or not, so an outage never reads as a crash at the next launch.
+    pub fn touch_running(&self) {
+        self.cache.touch_running();
+    }
+
+    /// The timer a crash left running, with what to do about it; once.
+    pub fn take_recovery(&self) -> Option<(crate::recovery::Action, crate::recovery::Recovered)> {
+        let recovered = self.recovered.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+        let action = crate::recovery::action_for(recovered.silent_for_ms, crate::recovery::floor_ms(), crate::recovery::window_ms());
+        Some((action, recovered))
+    }
+
+    /// "No, stop it there": the entry ends where the app was last alive.
+    pub fn end_recovered(&self, recovered: &crate::recovery::Recovered) -> ApiResult<Settled> {
+        let _guard = self.act();
+        self.pending().stop_at(self.token(), &self.api, Some(&recovered.last_seen_at))
+    }
+
+    /// "Yes, keep tracking": usually nothing. If the server already closed
+    /// the entry (past its grace), a stop now extends it to this moment and
+    /// a fresh start carries the same work on — reopening has no endpoint.
+    pub fn continue_recovered(&self, recovered: &crate::recovery::Recovered) -> ApiResult<()> {
+        let current = self.api.current_timer(self.token());
+        let running = current.as_ref().is_ok_and(|c| c.entry.is_some());
+        if !crate::recovery::needs_reopening(current.is_ok(), running) {
+            return Ok(());
+        }
+        let _ = self.stop();
+        self.start(recovered.entry.project_id.as_deref(), recovered.entry.task_id.as_deref(), None).map(|_| ())
     }
 
     /// How long since the server last answered anything; `None` if never.

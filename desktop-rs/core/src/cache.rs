@@ -27,6 +27,10 @@ pub struct CacheState {
     pub idle_policy: Option<IdlePolicy>,
     /// The entry believed to be running, so a restart offline can still stop it.
     pub running_entry: Option<TimeEntry>,
+    /// When the app was last known to be alive with that entry running —
+    /// crash recovery measures the unaccounted gap from here. Every
+    /// ordinary quit, sleep and shutdown pauses first and clears it.
+    pub running_seen_at: Option<String>,
     pub capture_settings: Option<crate::capture::CaptureSettings>,
     /// The day's totals, stamped with the organisation's day they belong
     /// to: offline shows what was tracked, and a new morning shows nothing
@@ -82,6 +86,21 @@ impl OfflineCache {
         }
     }
 
+    /// Notes the running entry, and that the app was alive just now.
+    pub fn remember_running(&self, entry: Option<TimeEntry>) {
+        self.update(|s| set_running(s, entry));
+    }
+
+    /// The app is alive and the entry still runs: a local fact, written
+    /// whether or not the server answers, so an outage never reads as a crash.
+    pub fn touch_running(&self) {
+        self.update(|s| {
+            if s.running_entry.is_some() {
+                s.running_seen_at = Some(crate::now_iso());
+            }
+        });
+    }
+
     pub fn clear(&self) {
         let _ = fs::remove_file(&self.path);
     }
@@ -92,8 +111,14 @@ impl RunningEntryStore for &OfflineCache {
         OfflineCache::read(self).running_entry
     }
     fn write(&self, entry: Option<TimeEntry>) {
-        self.update(|s| s.running_entry = entry);
+        self.remember_running(entry);
     }
+}
+
+/// The running entry and its liveness, always together.
+pub fn set_running(state: &mut CacheState, entry: Option<TimeEntry>) {
+    state.running_seen_at = entry.is_some().then(crate::now_iso);
+    state.running_entry = entry;
 }
 
 #[cfg(test)]

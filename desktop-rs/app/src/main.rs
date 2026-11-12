@@ -214,6 +214,8 @@ struct State {
     update_link: Option<String>,
     /// The work-time limit stop last shown, so it's said once.
     limit_shown: Option<String>,
+    /// A timer a crash left running, waiting for the person's answer.
+    recovery: Option<hiday_core::recovery::Recovered>,
     pairing_cancelled: Option<Arc<AtomicBool>>,
 }
 
@@ -291,6 +293,7 @@ fn show_login(error: &str) {
         s.tasks_project = None;
         s.pending_task = None;
         s.screenshots_on = None;
+        s.recovery = None;
     });
     let w = window();
     w.set_busy(false);
@@ -330,6 +333,7 @@ fn show_main(session: Session) {
         s.session = Some(session);
         s.auto_start_check = true;
     });
+    recover_interrupted_timer();
     refresh_tray();
     refresh_status();
     // A hold left from before a quit, crash or sleep is settled once we know where things stand.
@@ -427,6 +431,9 @@ fn render_backlog(warn: bool) {
 }
 
 // --- Reminders ---------------------------------------------------------------
+
+/// How often the running timer's liveness is noted (Electron's 15 s).
+const LIVENESS_INTERVAL: Duration = Duration::from_secs(15);
 
 /// Often enough that a reminder lands close to its interval.
 const REMINDER_TICK: Duration = Duration::from_secs(30);
@@ -540,7 +547,7 @@ fn apply_status(status: Status, now_ms: i64, last_project: Option<(String, Optio
 /// own path, so it can only start what play would.
 fn auto_start_if_due() {
     with_tracker(
-        |t| t.auto_start_due(),
+        |t| t.auto_start_due(with_state(|s| s.recovery.is_some())),
         |due| {
             // Asked first, checked after: the occasion is spent either way,
             // and a question may have come up meanwhile.
@@ -549,6 +556,47 @@ fn auto_start_if_due() {
             if due && !busy {
                 toggle_timer(Origin::Auto);
             }
+        },
+    );
+}
+
+/// A timer still marked running at sign-in means the app crashed or lost
+/// power: a short gap carries on quietly, a long one is ended where the app
+/// was last alive, and in between the person is asked who the minutes
+/// belong to — only they know.
+fn recover_interrupted_timer() {
+    use hiday_core::recovery::Action;
+    let Some(t) = tracker() else { return };
+    let Some((action, recovered)) = t.take_recovery() else { return };
+    if std::env::var_os("HIDAY_DEBUG_TIMER").is_some() {
+        eprintln!("{} recovered timer: {action:?} after {} s", unix_now(), recovered.silent_for_ms / 1000);
+    }
+    match action {
+        Action::Keep => {}
+        Action::End => with_tracker(move |t| t.end_recovered(&recovered), |_| refresh_status()),
+        Action::Ask => {
+            let at = chrono::DateTime::parse_from_rfc3339(&recovered.last_seen_at)
+                .map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string())
+                .unwrap_or_default();
+            let w = window();
+            w.set_recovery_message(hiday_core::recovery::question(&at, recovered.silent_for_ms).into());
+            with_state(|s| s.recovery = Some(recovered));
+            show_window();
+        }
+    }
+}
+
+fn answer_recovery(keep: bool) {
+    window().set_recovery_message("".into());
+    let Some(recovered) = with_state(|s| s.recovery.take()) else { return };
+    with_tracker(
+        move |t| if keep { t.continue_recovered(&recovered) } else { t.end_recovered(&recovered).map(|_| ()) },
+        |result| {
+            if let Err(e) = result {
+                handle_api_error(e);
+            }
+            // Either answer changes what runs: re-read rather than assume.
+            refresh_status();
         },
     );
 }
@@ -1649,6 +1697,8 @@ fn main() -> Result<(), slint::PlatformError> {
     main_window.on_server_reset(reset_server);
     main_window.on_auto_start_ok(|| window().set_auto_started("".into()));
     main_window.on_stopped_ok(|| window().set_stopped_message("".into()));
+    main_window.on_recovery_keep(|| answer_recovery(true));
+    main_window.on_recovery_end(|| answer_recovery(false));
     main_window.on_update_clicked(update_action);
     main_window.on_reminder_dismiss(|| window().set_reminder("".into()));
     main_window.on_reminder_start(|| {
@@ -1700,6 +1750,9 @@ fn main() -> Result<(), slint::PlatformError> {
     ticker.start(slint::TimerMode::Repeated, Duration::from_millis(250), render_timer);
     let status_refresh = slint::Timer::default();
     status_refresh.start(slint::TimerMode::Repeated, STATUS_REFRESH_INTERVAL, refresh_status);
+    // Crash recovery measures the unaccounted gap from the last of these.
+    let liveness = slint::Timer::default();
+    liveness.start(slint::TimerMode::Repeated, LIVENESS_INTERVAL, || with_tracker(|t| t.touch_running(), |_| {}));
     let reminders = slint::Timer::default();
     reminders.start(slint::TimerMode::Repeated, REMINDER_TICK, reminder_tick);
     let idle_poll = slint::Timer::default();
