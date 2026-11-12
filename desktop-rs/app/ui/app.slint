@@ -1,4 +1,10 @@
 import { ListView, AboutSlint, Spinner, Palette, LineEdit, CheckBox } from "std-widgets.slint";
+// The brand's body font (frontend/src/app/fonts, OFL), bundled so every
+// system draws the same text and none depends on what fonts it has.
+import "fonts/Figtree-Regular.ttf";
+import "fonts/Figtree-SemiBold.ttf";
+import "fonts/Figtree-Bold.ttf";
+import "fonts/Figtree-ExtraBold.ttf";
 
 // Brand tokens, from desktop/src/renderer/styles.css.
 global Theme {
@@ -131,8 +137,12 @@ component TaskRow inherits Rectangle {
 }
 
 /// A small icon-like button for the compact views.
+/// The compact views' buttons. Their symbols are drawn, not typed: the
+/// bundled font has no ■ ▶ ⤢, and a system without a font that does would
+/// show boxes (or, under Wine, fail to find any fallback at all).
 component SmallButton inherits Rectangle {
-    in property <string> text;
+    // "play" | "stop" | "shrink" | "expand" | "grow"
+    in property <string> icon;
     in property <string> label;
     callback clicked();
     accessible-role: button;
@@ -142,12 +152,44 @@ component SmallButton inherits Rectangle {
     min-height: 28px;
     border-radius: 8px;
     background: touch.has-hover ? #2a2933 : transparent;
-    Text {
-        text: root.text;
-        color: white;
-        font-size: 15px;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    if root.icon == "play": Path {
+        width: 12px;
+        height: 12px;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        fill: white;
+        commands: "M 2 0.5 L 11 6 L 2 11.5 Z";
+    }
+    if root.icon == "stop": Rectangle {
+        width: 10px;
+        height: 10px;
+        border-radius: 1.5px;
+        background: white;
+    }
+    if root.icon == "shrink": Rectangle {
+        width: 8px;
+        height: 8px;
+        border-width: 1.5px;
+        border-color: white;
+        border-radius: 1px;
+    }
+    if root.icon == "grow": Path {
+        width: 8px;
+        height: 8px;
+        viewbox-width: 8;
+        viewbox-height: 8;
+        stroke: white;
+        stroke-width: 1.5px;
+        commands: "M 4 0.5 L 4 7.5 M 0.5 4 L 7.5 4";
+    }
+    if root.icon == "expand": Path {
+        width: 12px;
+        height: 12px;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        stroke: white;
+        stroke-width: 1.5px;
+        commands: "M 7 1 L 11 1 L 11 5 M 11 1 L 7 5 M 5 11 L 1 11 L 1 7 M 1 11 L 5 7";
     }
     touch := TouchArea {
         mouse-cursor: pointer;
@@ -221,6 +263,7 @@ component ProjectRow inherits Rectangle {
 }
 
 export component AboutWindow inherits Window {
+    default-font-family: "Figtree";
     title: "About Hi Day";
     in property <string> version;
     width: 360px;
@@ -251,6 +294,7 @@ export component AboutWindow inherits Window {
 }
 
 export component AppWindow inherits Window {
+    default-font-family: "Figtree";
     title: "Hi Day";
     // "full" | "compact" (a 360×72 bar) | "mini" (a 68×68 square).
     in property <string> mode: "full";
@@ -1035,17 +1079,17 @@ export component AppWindow inherits Window {
                 }
             }
             SmallButton {
-                text: root.running ? "■" : "▶";
+                icon: root.running ? "stop" : "play";
                 label: root.running ? "Stop timer" : "Start timer";
                 clicked => { root.toggle-timer(); }
             }
             SmallButton {
-                text: "▫";
+                icon: "shrink";
                 label: "Shrink to the smallest bar";
                 clicked => { root.set-mode("mini"); }
             }
             SmallButton {
-                text: "⤢";
+                icon: "expand";
                 label: "Open full window";
                 clicked => { root.set-mode("full"); }
             }
@@ -1063,7 +1107,7 @@ export component AppWindow inherits Window {
             padding: 4px;
             alignment: center;
             SmallButton {
-                text: root.running ? "■" : "▶";
+                icon: root.running ? "stop" : "play";
                 label: root.running ? "Stop timer" : "Start timer";
                 clicked => { root.toggle-timer(); }
             }
@@ -1079,7 +1123,7 @@ export component AppWindow inherits Window {
             y: 0;
             width: 18px;
             height: 18px;
-            text: "+";
+            icon: "grow";
             label: "Back to the compact bar";
             clicked => { root.set-mode("compact"); }
         }

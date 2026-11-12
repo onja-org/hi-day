@@ -612,7 +612,7 @@ fn recover_interrupted_timer() {
         Action::End => with_tracker(move |t| t.end_recovered(&recovered), |_| refresh_status()),
         Action::Ask => {
             let at = chrono::DateTime::parse_from_rfc3339(&recovered.last_seen_at)
-                .map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string())
+                .map(|d| hiday_core::localtime::to_local(&d).format("%H:%M").to_string())
                 .unwrap_or_default();
             let w = window();
             w.set_recovery_message(hiday_core::recovery::question(&at, recovered.silent_for_ms).into());
@@ -893,7 +893,7 @@ fn render_task_items() {
 
 /// "Nov 3", in local time.
 fn short_date(iso: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(iso).map(|d| d.with_timezone(&chrono::Local).format("%b %-d").to_string()).unwrap_or_default()
+    chrono::DateTime::parse_from_rfc3339(iso).map(|d| hiday_core::localtime::to_local(&d).format("%b %-d").to_string()).unwrap_or_default()
 }
 
 /// Puts the timer on a task. Running, that's a switch — the time so far
@@ -948,7 +948,7 @@ fn unix_now() -> String {
 /// Local wall time (HH:MM) for an instant, as "since 10:05".
 fn clock_time(iso: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(iso)
-        .map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string())
+        .map(|d| hiday_core::localtime::to_local(&d).format("%H:%M").to_string())
         .unwrap_or_default()
 }
 
@@ -1759,6 +1759,16 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     // Before anything logs: Windows and macOS apps have nowhere else to write.
     hiday_core::log_to_file_if_unattended(&hiday_core::data_dir());
+    // Nothing is ever dropped on the window, and registering for it fails
+    // where OLE drag and drop isn't available (Wine, some locked-down
+    // machines) — which winit treats as fatal.
+    #[cfg(windows)]
+    slint::BackendSelector::new()
+        .with_winit_window_attributes_hook(|attributes| {
+            use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
+            attributes.with_drag_and_drop(false)
+        })
+        .select()?;
     // One agent per person: a second launch shows the first one's window
     // and leaves — before it sweeps launchers or touches anything else.
     let instance = {
@@ -2127,6 +2137,7 @@ fn start_updater() {
 /// and waiting), or "Version X is available" with where to get it (a
 /// package). Announced like Electron's: a notification for someone busy,
 /// the window otherwise.
+#[cfg(unix)]
 fn show_update(version: &str, ready: bool, link: Option<String>) {
     let w = window();
     let message = if ready {

@@ -3,7 +3,7 @@
 //! where the organisation is, which the server counts from too; a laptop
 //! in another zone must draw the same line, not its own midnight.
 
-use chrono::{Datelike, Local, NaiveDate, TimeZone, Timelike, Utc};
+use chrono::{Datelike, NaiveDate, TimeZone, Timelike};
 use chrono_tz::Tz;
 
 /// The zone's wall clock at `at_ms`, read as if it were UTC (`readClockAsUtc`).
@@ -32,11 +32,7 @@ fn zone_of(zone: Option<&str>) -> Option<Tz> {
 }
 
 fn start_of_local_day(at_ms: i64) -> i64 {
-    let Some(at) = Local.timestamp_millis_opt(at_ms).single() else { return at_ms };
-    at.date_naive()
-        .and_hms_opt(0, 0, 0)
-        .and_then(|midnight| Local.from_local_datetime(&midnight).earliest())
-        .map_or(at_ms, |d| d.timestamp_millis())
+    crate::localtime::start_of_day_ms(at_ms).unwrap_or(at_ms)
 }
 
 /// The organisation's day start; the machine's midnight when its zone is
@@ -49,10 +45,7 @@ pub fn start_of_day(at_ms: i64, zone: Option<&str>) -> i64 {
 pub fn day_key(at_ms: i64, zone: Option<&str>) -> String {
     match zone_of(zone).and_then(|z| z.timestamp_millis_opt(at_ms).single().map(|d| d.date_naive())) {
         Some(date) => date.format("%Y-%m-%d").to_string(),
-        None => Local.timestamp_millis_opt(at_ms).single().map_or_else(
-            || Utc.timestamp_millis_opt(at_ms).single().map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default(),
-            |d| d.format("%Y-%m-%d").to_string(),
-        ),
+        None => crate::localtime::date_at(at_ms).map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default(),
     }
 }
 

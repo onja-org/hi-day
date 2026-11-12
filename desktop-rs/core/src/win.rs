@@ -88,6 +88,24 @@ pub fn boot_id() -> Option<String> {
     (status == 0).then(|| format!("id:0x{data:x}"))
 }
 
+/// Seconds east of UTC right now, from the system's zone settings — the
+/// fallback when the zone has no IANA name chrono-tz knows.
+pub fn current_utc_offset_seconds() -> Option<i32> {
+    use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    const TIME_ZONE_ID_INVALID: u32 = 0xFFFF_FFFF;
+    const TIME_ZONE_ID_DAYLIGHT: u32 = 2;
+    // SAFETY: a zeroed out-struct of the right type.
+    unsafe {
+        let mut info: TIME_ZONE_INFORMATION = std::mem::zeroed();
+        let which = GetTimeZoneInformation(&mut info);
+        if which == TIME_ZONE_ID_INVALID {
+            return None;
+        }
+        let bias = info.Bias + if which == TIME_ZONE_ID_DAYLIGHT { info.DaylightBias } else { info.StandardBias };
+        Some(-bias * 60)
+    }
+}
+
 // --- Launch at login ------------------------------------------------------------
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";

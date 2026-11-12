@@ -51,6 +51,7 @@ pub fn evaluate_support(session_type: Option<&str>, current_desktop: Option<&str
 
 /// Trailing digits: ":1.182" → 182, ".../accessible/7" → 7. Stable ids for
 /// a window, not real pids/handles — the protocol only needs them to match.
+#[cfg(target_os = "linux")]
 fn trailing_number(s: &str) -> i64 {
     let start = s.len() - s.chars().rev().take_while(|c| c.is_ascii_digit()).count();
     s[start..].parse().unwrap_or(0)
@@ -504,6 +505,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn window_ids_come_from_trailing_digits() {
         assert_eq!(trailing_number(":1.182"), 182);
         assert_eq!(trailing_number("/org/a11y/atspi/accessible/7"), 7);

@@ -2,6 +2,7 @@
 //! when the machine is about to sleep or shut down. Linux here; Windows in
 //! `win.rs`, re-exported below.
 
+#[cfg(not(windows))]
 use std::time::Duration;
 
 #[cfg(target_os = "linux")]

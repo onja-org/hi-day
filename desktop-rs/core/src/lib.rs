@@ -14,6 +14,7 @@ pub mod capture;
 pub mod day;
 pub mod device;
 pub mod idle;
+pub mod localtime;
 pub mod instance;
 pub mod os;
 pub mod pending;

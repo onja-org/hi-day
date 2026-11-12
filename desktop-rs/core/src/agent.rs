@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use crate::activity::{ActivitySampler, ActivitySender, ACTIVITY_SAMPLE_KIND};
 use crate::api::{ApiClient, ApiError};
-use crate::capture::{self, AppEventSender, CaptureSettings, SourceState, APP_EVENT_KIND};
+#[cfg(target_os = "linux")]
+use crate::capture::SourceState;
+use crate::capture::{self, AppEventSender, CaptureSettings, APP_EVENT_KIND};
 use crate::queue::{self, OfflineQueue, QueueStore};
 use crate::screenshot::{self, ScreenshotSender, SCREENSHOT_KIND};
 use crate::tracker::Tracker;
@@ -70,6 +72,7 @@ pub struct Agent {
     stopped: Arc<AtomicBool>,
     queue: Arc<OfflineQueue>,
     settings: Arc<Mutex<Option<CaptureSettings>>>,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     data_dir: std::path::PathBuf,
     owner: String,
     url: Arc<Mutex<Option<Arc<UrlCapture>>>>,
@@ -123,6 +126,7 @@ impl Agent {
 
         // Sources: X11 always (Xorg, and XWayland clients on Wayland);
         // AT-SPI only on Wayland, for native windows.
+        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
         let wayland = is_wayland();
         #[cfg(target_os = "linux")]
         let x11 = Arc::new(crate::os::X11Focus::connect());
@@ -231,6 +235,7 @@ impl Agent {
         {
             let (stopped, settings, tracker, queue, owner) =
                 (stopped.clone(), settings.clone(), tracker.clone(), queue.clone(), owner.clone());
+            #[cfg(target_os = "linux")]
             let data_dir = data_dir.to_path_buf();
             let interval_override = std::env::var("HIDAY_SCREENSHOT_INTERVAL_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis);
             std::thread::spawn(move || {
@@ -520,6 +525,7 @@ impl Agent {
 /// stay open a minute, and nothing else may wait on the agent meanwhile.
 #[cfg(target_os = "linux")]
 pub struct ScreenshotGranter {
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     data_dir: std::path::PathBuf,
     queue: Arc<OfflineQueue>,
     owner: String,

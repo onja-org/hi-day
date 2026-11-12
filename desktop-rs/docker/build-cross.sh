@@ -3,9 +3,6 @@
 #   docker/build-cross.sh win build --release      # target/cross/x86_64-pc-windows-gnu/release/hiday.exe
 #   docker/build-cross.sh win test -p hiday-core   # unit tests, run under Wine
 #   docker/build-cross.sh mac check                # type-checks aarch64-apple-darwin (no link)
-# Under Wine, chrono can't read the machine's zone rules (GetTimeZoneInformationForYear),
-# so two tests that use the local day fail there and only there; skip them:
-#   docker/build-cross.sh win test -p hiday-core -- --skip day::tests::follows_the_organisation --skip power_on::tests::due_spends
 set -euo pipefail
 cd "$(dirname "$0")/.."
 os=${1:?win or mac}; shift

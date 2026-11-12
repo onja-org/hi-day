@@ -88,7 +88,7 @@ pub fn is_same_boot(boot: &str, remembered: Option<&str>) -> bool {
 /// The machine's calendar day. Main's Electron keys this by the machine's
 /// day while totals use the organisation's; kept as main has it.
 pub fn local_day() -> String {
-    chrono::Local::now().format("%Y-%m-%d").to_string()
+    crate::localtime::now().format("%Y-%m-%d").to_string()
 }
 
 fn read_state(data_dir: &Path) -> serde_json::Value {

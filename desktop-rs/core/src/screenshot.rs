@@ -13,6 +13,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
 use std::time::Duration;
 
 use crate::api::{ApiClient, ApiError};

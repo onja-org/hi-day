@@ -144,7 +144,7 @@ impl UrlCapture {
         // Sessions are cut at local midnight, for per-day reporting.
         let weak = Arc::downgrade(&capture);
         std::thread::spawn(move || loop {
-            let now = chrono::Local::now();
+            let now = crate::localtime::now();
             let midnight = (now.date_naive() + chrono::Days::new(1)).and_hms_opt(0, 0, 0).unwrap_or_default();
             let wait = (midnight - now.naive_local()).to_std().unwrap_or(Duration::from_secs(60));
             std::thread::sleep(wait.min(Duration::from_secs(60)));
@@ -152,7 +152,7 @@ impl UrlCapture {
             if capture.stopped.load(Ordering::SeqCst) {
                 return;
             }
-            if chrono::Local::now().date_naive() != now.date_naive() {
+            if crate::localtime::now().date_naive() != now.date_naive() {
                 capture.report(Event::DayBoundaryCrossed);
             }
         });
@@ -160,7 +160,7 @@ impl UrlCapture {
     }
 
     fn clock(&self) -> Clock {
-        let now = chrono::Local::now();
+        let now = crate::localtime::now();
         Clock {
             monotonic_ms: self.started.elapsed().as_millis() as i64,
             wall_clock_ms: now.timestamp_millis(),
