@@ -250,6 +250,9 @@ fn retry_stale<T>(mut send: impl FnMut() -> Result<T, ureq::Error>) -> Result<T,
 pub struct ApiClient {
     base_url: String,
     agent: ureq::Agent,
+    /// While set, no request outlives it: quitting has a time budget, and a
+    /// stalled server must not hold the app open one timeout after another.
+    finish_by: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
 impl ApiClient {
@@ -265,7 +268,26 @@ impl ApiClient {
             .timeout_global(Some(timeout))
             .build()
             .into();
-        Self { base_url: base_url.into().trim_end_matches('/').to_owned(), agent }
+        Self { base_url: base_url.into().trim_end_matches('/').to_owned(), agent, finish_by: std::sync::Mutex::new(None) }
+    }
+
+    /// Every request from now on ends by `deadline` (or as usual with `None`).
+    /// One cut short by it is retried later, as any timed-out request is.
+    pub fn finish_by(&self, deadline: Option<std::time::Instant>) {
+        *self.finish_by.lock().unwrap_or_else(|e| e.into_inner()) = deadline;
+    }
+
+    /// The time a request may take now: `None` for the usual timeout,
+    /// `Some(zero)` when the deadline has passed.
+    fn time_left(&self) -> Option<Duration> {
+        self.finish_by.lock().unwrap_or_else(|e| e.into_inner()).map(|d| d.saturating_duration_since(std::time::Instant::now()))
+    }
+
+    fn bounded<B>(&self, request: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
+        match self.time_left() {
+            Some(left) => request.config().timeout_global(Some(left.min(REQUEST_TIMEOUT))).build(),
+            None => request,
+        }
     }
 
     pub fn base_url(&self) -> &str {
@@ -333,7 +355,10 @@ impl ApiClient {
     /// A raw PUT to the presigned storage URL: no bearer token, no backend
     /// involved once the URL is issued (docs/adr/0012).
     pub fn put_screenshot(&self, upload_url: &str, jpeg: &[u8]) -> bool {
-        let sent = retry_stale(|| self.agent.put(upload_url).header("Content-Type", "image/jpeg").send(jpeg));
+        if self.time_left().is_some_and(|left| left.is_zero()) {
+            return false;
+        }
+        let sent = retry_stale(|| self.bounded(self.agent.put(upload_url)).header("Content-Type", "image/jpeg").send(jpeg));
         let ok = sent.as_ref().is_ok_and(|r| r.status().is_success());
         if !ok && std::env::var_os("HIDAY_DEBUG_HTTP").is_some() {
             // Query parameter names only: the values are a signature.
@@ -485,10 +510,13 @@ impl ApiClient {
         let url = format!("{}{}", self.base_url, path);
         let auth = format!("Bearer {device_token}");
         let started = std::time::Instant::now();
+        if self.time_left().is_some_and(|left| left.is_zero()) {
+            return Err(ApiError::Unreachable("Out of time to reach the server.".into()));
+        }
         let sent = retry_stale(|| match (method, &body) {
-            ("GET", _) => self.agent.get(&url).header("Authorization", &auth).call(),
-            (_, Some(body)) => self.agent.post(&url).header("Authorization", &auth).send_json(body),
-            (_, None) => self.agent.post(&url).header("Authorization", &auth).send_empty(),
+            ("GET", _) => self.bounded(self.agent.get(&url)).header("Authorization", &auth).call(),
+            (_, Some(body)) => self.bounded(self.agent.post(&url)).header("Authorization", &auth).send_json(body),
+            (_, None) => self.bounded(self.agent.post(&url)).header("Authorization", &auth).send_empty(),
         });
         if let (Err(e), true) = (&sent, std::env::var_os("HIDAY_DEBUG_HTTP").is_some()) {
             eprintln!("{} {method} {path}: {e} after {} ms", crate::now_iso(), started.elapsed().as_millis());

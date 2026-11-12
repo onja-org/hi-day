@@ -36,7 +36,7 @@ ONLY="D E" scripts/e2e/offline-idle.sh # just some
 - **D.** Offline: stop, start another project, quit and relaunch offline (projects come from the cache), start and stop again, then reconnect. Every op replays with its original time.
 - **E.** SIGTERM while running: the timer is paused before exit.
 - **B2** (B′). Sleep with the network down, back before wake: the queued stop is flushed first and the resume is still seamless.
-- **F.** Sleep while a startup refresh hangs (blackhole proxy): the handler finishes in about 1.5 s, the hold time equals the signal time, and quit stays about 1.5 s.
+- **F.** Sleep while a startup refresh hangs (blackhole proxy): the handler finishes in about 1.5 s, and the hold time equals the signal time. Quit takes about 5 s, the upload budget (`drain.sh`): every request made while quitting ends by the deadline.
 
 The X11 idle fallback has an ignored test, `cargo test -p hiday-core -- --ignored`. Under `dbus-run-session` there's no Mutter, so the test reads X11. XWayland lacks MIT-SCREEN-SAVER, so run it against Xorg or Xvfb.
 
@@ -183,6 +183,17 @@ About 2½ minutes. Crashes are simulated with SIGKILL. The thresholds are shorte
 - **C.** "Yes, keep tracking" carries the same entry on.
 - **D.** Back after more than 40 s, the entry is ended at the last sign of life without asking.
 - **E.** An ordinary quit pauses the timer, so there's nothing to ask about.
+
+## Uploading before quitting: `drain.sh`
+
+About 2 minutes. Work is queued with the proxy down: activity in 12 s periods, and offline timer changes. Quit is SIGTERM.
+
+- **A.** Back online at quit: everything goes up before the app exits (about 0.5 s).
+- **B.** Still offline: "Uploading data", "Remaining records: N" and "Closing in N…" show, the app gives up after about 5 s, and nothing is lost: it's still queued.
+- **C.** Close leaves at once.
+- **D.** Nothing waiting: just "Closing Hi Day", which stays up for at least 0.45 s so it never flickers.
+
+The budget is 5 s, or `HIDAY_QUIT_DRAIN_LIMIT_MS`. Every request made while quitting ends by the deadline (`ApiClient::finish_by`), so a hanging server can't hold the app open.
 
 ## Signing out with unsent changes: `signout-warning.sh`
 

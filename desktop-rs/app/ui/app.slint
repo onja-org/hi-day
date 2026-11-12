@@ -320,6 +320,11 @@ export component AppWindow inherits Window {
     in property <string> update-message;
     in property <string> update-action;
     callback update-clicked();
+    /// Quitting: uploading what's waiting, or saving the timer.
+    in property <bool> draining;
+    in property <int> drain-remaining;
+    in property <int> drain-seconds-left;
+    callback drain-close();
     /// A timer a crash left running: the question about the gap.
     in property <string> recovery-message;
     callback recovery-keep();
@@ -866,6 +871,52 @@ export component AppWindow inherits Window {
                     selected: project.id == root.selected-project-id;
                     tracking: root.running && project.id == root.tracking-project-id;
                     clicked => { root.select-project(project.id); }
+                }
+            }
+        }
+    }
+
+    // Over everything while quitting.
+    if root.draining: Rectangle {
+        background: #12111766;
+        TouchArea { }
+        Rectangle {
+            x: 16px;
+            y: (parent.height - self.height) / 2;
+            width: parent.width - 32px;
+            height: drain-card.preferred-height;
+            background: white;
+            border-radius: 14px;
+            drain-card := VerticalLayout {
+                padding: 18px;
+                spacing: 10px;
+                Text {
+                    text: root.drain-remaining > 0 ? "Uploading data" : "Closing Hi Day";
+                    color: Theme.ink;
+                    font-size: 17px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: root.drain-remaining > 0
+                        ? "There is data that has not been sent to the server. Please wait until completed."
+                        : "Saving your tracked time. This will only take a moment.";
+                    color: Theme.ink;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                if root.drain-remaining > 0: Text {
+                    text: "Remaining records: " + root.drain-remaining;
+                    color: Theme.ink;
+                    font-size: 13px;
+                }
+                if root.drain-remaining > 0: Text {
+                    text: "Closing in " + root.drain-seconds-left + "…";
+                    color: Theme.ink-muted;
+                    font-size: 13px;
+                }
+                SecondaryButton {
+                    text: "Close";
+                    clicked => { root.drain-close(); }
                 }
             }
         }

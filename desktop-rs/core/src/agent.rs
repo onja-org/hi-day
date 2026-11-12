@@ -527,6 +527,27 @@ impl ScreenshotGranter {
 
 impl Agent {
 
+    /// The uploads `flush_now` does, without holding the agent: quitting
+    /// runs it while sleep or sign-out may want the agent.
+    /// Every request it makes ends by `deadline`.
+    pub fn flusher(&self, deadline: Instant) -> impl FnOnce() + Send + 'static {
+        let (queue, url, api, token) = (self.queue.clone(), self.url.clone(), self.api.clone(), self.token.clone());
+        let keep_titles = self.settings().is_some_and(|s| s.window_tracking_enabled);
+        move || {
+            api.finish_by(Some(deadline));
+            queue.flush_all_now();
+            let capture = url.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(capture) = capture {
+                capture.set_timer_running(false);
+                while capture.pending() > 0 {
+                    if !matches!(capture.sync(keep_titles, |batch| url_upload(&api, &token, batch)), SyncAttempt::Acked(ref ids) if !ids.is_empty()) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     /// Best effort, backoff ignored: push out what's queued. Returns what's left.
     pub fn flush_now(&self) -> usize {
         self.queue.flush_all_now();

@@ -216,6 +216,10 @@ struct State {
     limit_shown: Option<String>,
     /// A timer a crash left running, waiting for the person's answer.
     recovery: Option<hiday_core::recovery::Recovered>,
+    /// Quitting is under way (it isn't started twice).
+    quitting: bool,
+    /// Close on the uploading dialog: leave now, the rest goes next launch.
+    drain_closed: Option<Arc<AtomicBool>>,
     pairing_cancelled: Option<Arc<AtomicBool>>,
 }
 
@@ -1379,28 +1383,90 @@ fn confirm_sign_out() {
 /// the Electron agent: a timer must not run on after the app is gone.
 fn quit() {
     let at = hiday_core::tracker::local_now_ms();
-    match tracker() {
-        Some(t) => background(
-            move || {
-                // Capture stops first: a send cut off by the exit would have
-                // landed without being taken off the queue, and gone again
-                // at the next launch.
-                stop_capture();
-                if let Err(e) = t.pause_durably(at) {
-                    eprintln!("pause on quit failed: {}", e.message());
-                }
-                if let Some(agent) = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                    agent.close_activity();
-                }
-            },
-            |_| {
-                let _ = slint::quit_event_loop();
-            },
-        ),
-        None => {
-            let _ = slint::quit_event_loop();
-        }
+    let Some(t) = tracker() else {
+        let _ = slint::quit_event_loop();
+        return;
+    };
+    if with_state(|s| std::mem::replace(&mut s.quitting, true)) {
+        return;
     }
+    // Up the moment Quit is pressed: pausing is a network call, and a
+    // window sitting there unexplained reads as a hang.
+    let closed = Arc::new(AtomicBool::new(false));
+    with_state(|s| s.drain_closed = Some(closed.clone()));
+    show_drain(0, 0);
+    show_window();
+    let shown_at = Instant::now();
+    let limit = std::env::var("HIDAY_QUIT_DRAIN_LIMIT_MS").ok().and_then(|v| v.parse().ok()).map_or(QUIT_DRAIN_LIMIT, Duration::from_millis);
+    let deadline = shown_at + limit;
+    background(
+        move || {
+            // Capture stops first: nothing new is queued while it drains.
+            stop_capture();
+            if let Err(e) = t.pause_durably(at) {
+                eprintln!("pause on quit failed: {}", e.message());
+            }
+            let unsent = |t: &Tracker| {
+                t.queued() + AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |a| a.pending_uploads() + a.pending_url_sessions())
+            };
+            if let Some(agent) = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                agent.close_activity();
+            }
+            // Uploads what's waiting, showing the count fall, until it's all
+            // gone, the person closes it, or the time's up. Checked between
+            // rounds, never mid-send: a send cut off by the exit would land
+            // without leaving the queue and go again at the next launch.
+            let debug = std::env::var_os("HIDAY_DEBUG_TIMER").is_some();
+            if debug {
+                eprintln!("{} quit: paused, {:?} in", unix_now(), shown_at.elapsed());
+            }
+            loop {
+                let remaining = unsent(&t);
+                if debug {
+                    eprintln!("{} quit: {remaining} unsent, {:?} in", unix_now(), shown_at.elapsed());
+                }
+                let left = deadline.saturating_duration_since(Instant::now()).as_secs_f64().ceil() as u64;
+                let _ = slint::invoke_from_event_loop(move || show_drain(remaining, left));
+                if remaining == 0 || closed.load(Ordering::SeqCst) || Instant::now() >= deadline {
+                    break;
+                }
+                t.flush_pending();
+                // Out of the agent first: the uploads take a while.
+                let flush = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|a| a.flusher(deadline));
+                if let Some(flush) = flush {
+                    flush();
+                }
+                if unsent(&t) > 0 {
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
+            // Never a flicker: long enough to read what it was.
+            let shown = shown_at.elapsed();
+            if shown < QUIT_PROGRESS_MIN_VISIBLE {
+                std::thread::sleep(QUIT_PROGRESS_MIN_VISIBLE - shown);
+            }
+        },
+        |_| {
+            if std::env::var_os("HIDAY_DEBUG_TIMER").is_some() {
+                eprintln!("{} quit: closing the event loop", unix_now());
+            }
+            let _ = slint::quit_event_loop();
+        },
+    );
+}
+
+/// How long quitting waits for uploads (Electron's QUIT_DRAIN_LIMIT_MS);
+/// what's left goes up at the next launch.
+const QUIT_DRAIN_LIMIT: Duration = Duration::from_secs(5);
+const QUIT_PROGRESS_MIN_VISIBLE: Duration = Duration::from_millis(450);
+
+/// "Uploading data — Remaining records: N, Closing in N…", or while there's
+/// nothing to upload, "Closing Hi Day — Saving your tracked time".
+fn show_drain(remaining: usize, seconds_left: u64) {
+    let w = window();
+    w.set_drain_remaining(remaining as i32);
+    w.set_drain_seconds_left(seconds_left as i32);
+    w.set_draining(true);
 }
 
 // --- Server (self-hosted) ----------------------------------------------------
@@ -1698,6 +1764,11 @@ fn main() -> Result<(), slint::PlatformError> {
     main_window.on_auto_start_ok(|| window().set_auto_started("".into()));
     main_window.on_stopped_ok(|| window().set_stopped_message("".into()));
     main_window.on_recovery_keep(|| answer_recovery(true));
+    main_window.on_drain_close(|| {
+        if let Some(closed) = with_state(|s| s.drain_closed.clone()) {
+            closed.store(true, Ordering::SeqCst);
+        }
+    });
     main_window.on_recovery_end(|| answer_recovery(false));
     main_window.on_update_clicked(update_action);
     main_window.on_reminder_dismiss(|| window().set_reminder("".into()));
@@ -1868,6 +1939,9 @@ fn main() -> Result<(), slint::PlatformError> {
 
     main_window.show()?;
     let ran = slint::run_event_loop_until_quit();
+    if std::env::var_os("HIDAY_DEBUG_TIMER").is_some() {
+        eprintln!("{} quit: event loop ended", unix_now());
+    }
     // An update waiting goes in now, so the next launch is the new version;
     // "Restart to update" then starts it — after the single-instance lock
     // is let go, or the new copy would find this one still holding it.
