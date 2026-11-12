@@ -25,6 +25,8 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 slint::include_modules!();
 
+#[cfg(target_os = "macos")]
+mod mac_notify;
 mod tray;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -401,6 +403,8 @@ fn apply_capture_settings(settings: &CaptureSettings) {
             window().set_screenshots_noisy(grant == ScreenshotGrant::Noisy);
         },
     );
+    #[cfg(target_os = "macos")]
+    refresh_mac_permissions();
     let notice = capture::allowed_apps_notice(settings.allowed_apps);
     let was = with_state(|s| std::mem::replace(&mut s.blocked, notice));
     if was != notice {
@@ -1379,6 +1383,76 @@ fn sign_out() {
     );
 }
 
+/// macOS: the permission capture is missing, as Electron's two banners —
+/// Screen Recording (window titles, screenshots) first, then Accessibility
+/// (only Firefox's address bar needs it). Checked every 15 s and on every
+/// settings change; neither check ever prompts.
+#[cfg(target_os = "macos")]
+fn refresh_mac_permissions() {
+    use hiday_core::capture::AppUrlTracking;
+    use hiday_core::mac;
+    let w = window();
+    let settings = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|a| a.settings());
+    let card: Option<(String, String, &str)> = settings.filter(|_| tracker().is_some()).and_then(|s| {
+        if (s.tracks_apps() || s.screenshots_enabled) && !mac::screen_recording_granted() {
+            let title = if s.tracks_apps() {
+                "Window title tracking is off — needs Screen Recording access."
+            } else {
+                "Screenshots are off — needs Screen Recording access."
+            };
+            return Some((
+                title.to_owned(),
+                "Allow Hi Day under System Settings → Privacy & Security → Screen Recording, then quit and reopen Hi Day.".to_owned(),
+                "Grant Access",
+            ));
+        }
+        let firefox = ["/Applications/Firefox.app"].iter().map(std::path::PathBuf::from)
+            .chain(std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("Applications/Firefox.app")))
+            .any(|p| p.exists());
+        if s.app_url_tracking == AppUrlTracking::AppsUrls && firefox && !mac::accessibility_trusted() {
+            return Some((
+                "Let Hi Day read Firefox's address bar".to_owned(),
+                "Firefox will still show up in your activity, but without the specific page — just \"Firefox\" — until you allow this in System Settings → Privacy & Security → Accessibility.".to_owned(),
+                "",
+            ));
+        }
+        None
+    });
+    let (title, body, grant) = card.unwrap_or_default();
+    w.set_permission_title(title.into());
+    w.set_permission_body(body.into());
+    w.set_permission_grant_label(grant.into());
+}
+
+/// "Grant Access": the system's Screen Recording dialog (only the first
+/// time — after that macOS sends people to System Settings), then a check
+/// every 2.5 s for 30 s, as Electron's banner does.
+#[cfg(target_os = "macos")]
+fn grant_mac_permission() {
+    if !hiday_core::mac::request_screen_recording() {
+        open_mac_privacy_settings();
+    }
+    let ticks = std::rc::Rc::new(std::cell::Cell::new(0));
+    let timer = std::rc::Rc::new(slint::Timer::default());
+    let keep = timer.clone();
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(2500), move || {
+        refresh_mac_permissions();
+        ticks.set(ticks.get() + 1);
+        if ticks.get() >= 12 {
+            keep.stop();
+        }
+    });
+    std::mem::forget(timer);
+}
+
+#[cfg(target_os = "macos")]
+fn open_mac_privacy_settings() {
+    let pane = if window().get_permission_grant_label().is_empty() { "accessibility" } else { "screenRecording" };
+    if let Err(e) = open::that_detached(hiday_core::mac::privacy_settings_url(pane)) {
+        show_error(format!("Could not open System Settings: {e}"));
+    }
+}
+
 /// The one place GNOME's screenshot dialog is ever shown from: a click.
 fn allow_screenshots() {
     window().set_busy(true);
@@ -1656,17 +1730,22 @@ fn notify_titled(title: &str, body: &str) {
     let (title, body) = (title.to_owned(), body.to_owned());
     // D-Bus round trip: keep it off the UI thread.
     std::thread::spawn(move || {
-        let mut notification = notify_rust::Notification::new();
-        notification.summary(&title).body(&body);
-        #[cfg(windows)]
-        notification.app_id(hiday_core::win::APP_ID);
-        let _ = notification.show();
+        #[cfg(target_os = "macos")]
+        mac_notify::show(&title, &body);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let mut notification = notify_rust::Notification::new();
+            notification.summary(&title).body(&body);
+            #[cfg(windows)]
+            notification.app_id(hiday_core::win::APP_ID);
+            let _ = notification.show();
+        }
     });
 }
 
 /// Sleep and shutdown, from logind or Windows. Runs on the watcher's thread
 /// while the OS holds the machine back, so the stop is on disk before it goes.
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 fn on_power_event(event: hiday_core::os::PowerEvent) {
     use hiday_core::os::PowerEvent;
     // Before anything that could wait: this is the time to record.
@@ -1894,6 +1973,17 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
     main_window.on_allow_screenshots(allow_screenshots);
+    #[cfg(target_os = "macos")]
+    {
+        main_window.on_permission_grant(grant_mac_permission);
+        main_window.on_permission_open_settings(open_mac_privacy_settings);
+    }
+    #[cfg(target_os = "macos")]
+    let _mac_permissions = {
+        let timer = slint::Timer::default();
+        timer.start(slint::TimerMode::Repeated, Duration::from_secs(15), refresh_mac_permissions);
+        timer
+    };
     main_window.on_cancel_sign_out(|| window().set_sign_out_warning("".into()));
     main_window.on_idle_keep(|| resolve_hold(HoldAnswer::Keep));
     main_window.on_idle_discard(|| resolve_hold(HoldAnswer::Discard));
@@ -1926,7 +2016,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     #[cfg(unix)]
     watch_signals();
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
     if !hiday_core::os::watch_screen_lock(|locked| {
         if let Some(agent) = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             agent.set_screen_locked(locked);
@@ -1934,7 +2024,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }) {
         eprintln!("no screensaver on the session bus: website time won't pause behind a lock screen");
     }
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
     if !hiday_core::os::watch_power(on_power_event) {
         eprintln!("no power events: the timer won't be stopped automatically on sleep or shutdown");
     }

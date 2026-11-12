@@ -136,6 +136,16 @@ pub fn sample(focus: Option<&Focus>, sampled_at: &str) -> WindowSample {
     }
 }
 
+/// macOS: without Screen Recording the window server withholds titles —
+/// reported as such (Electron's first check), not as an app hiding its own.
+pub fn sample_withheld(focus: &Focus, title_withheld: bool, sampled_at: &str) -> WindowSample {
+    if !title_withheld {
+        return from_focus(focus, sampled_at);
+    }
+    let app = (!focus.app_name.trim().is_empty()).then(|| focus.app_name.clone());
+    WindowSample { app_name: app, title: None, title_unavailable: Some(TitleUnavailableReason::PermissionDenied), sampled_at: sampled_at.to_owned() }
+}
+
 /// One Linux sample (`WindowSampler.tick`). X11 is read on every session:
 /// on Wayland it still sees every XWayland client (JetBrains IDEs, VLC,
 /// Teams — apps with no accessibility tree). Only when X11 reports nothing

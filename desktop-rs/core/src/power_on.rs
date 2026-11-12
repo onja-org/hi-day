@@ -56,6 +56,10 @@ pub fn boot_identity() -> Option<String> {
     if let Some(id) = crate::win::boot_id() {
         return Some(id);
     }
+    #[cfg(target_os = "macos")]
+    if let Some(id) = crate::mac::boot_id() {
+        return Some(id);
+    }
     let uptime = uptime_seconds()?;
     Some(format!("at:{}", (chrono::Utc::now().timestamp_millis() as f64 - uptime * 1000.0).round() as i64))
 }
@@ -72,6 +76,7 @@ fn uptime_seconds() -> Option<f64> {
     }
     #[cfg(not(windows))]
     std::fs::read_to_string("/proc/uptime").ok()?.split_whitespace().next()?.parse().ok()
+    // (macOS has no /proc: with kern.bootsessionuuid unreadable there is no fallback.)
 }
 
 pub fn is_same_boot(boot: &str, remembered: Option<&str>) -> bool {

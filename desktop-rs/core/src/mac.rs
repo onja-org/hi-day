@@ -1,0 +1,240 @@
+//! What macOS knows — the counterparts of Electron's `powerMonitor`,
+//! `@paymoapp/active-window`, `desktopCapturer` and `systemPreferences` there.
+//!
+//! Written on Linux and only type-checked there (no macOS SDK may be used
+//! off a Mac): every function here needs a run on a real Mac before it can
+//! be trusted. See docs/win-mac-porting.md for what each mirrors.
+#![cfg(target_os = "macos")]
+
+use std::ptr::NonNull;
+use std::sync::Arc;
+use std::time::Duration;
+
+use block2::RcBlock;
+use objc2::runtime::AnyObject;
+use objc2_app_kit::NSWorkspace;
+use objc2_core_foundation::CFArray;
+use objc2_core_graphics::{
+    kCGNullWindowID, CGDataProvider, CGEventSource, CGEventSourceStateID, CGEventType, CGImage, CGMainDisplayID,
+    CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess, CGWindowListCopyWindowInfo, CGWindowListOption,
+};
+use objc2_foundation::{NSArray, NSDictionary, NSDistributedNotificationCenter, NSNotification, NSNumber, NSString};
+
+use crate::capture::Focus;
+use crate::os::PowerEvent;
+
+// --- Idle, version, boot --------------------------------------------------------
+
+/// Time since the last keyboard or mouse input in this login session — what
+/// `powerMonitor.getSystemIdleTime()` reads (any input event type).
+pub fn system_idle() -> Option<Duration> {
+    let seconds = CGEventSource::seconds_since_last_event_type(CGEventSourceStateID::CombinedSessionState, CGEventType(u32::MAX));
+    (seconds.is_finite() && seconds >= 0.0).then(|| Duration::from_secs_f64(seconds))
+}
+
+fn sysctl_string(name: &str) -> Option<String> {
+    let name = std::ffi::CString::new(name).ok()?;
+    let mut buf = vec![0u8; 256];
+    let mut len = buf.len();
+    // SAFETY: a buffer and its length; sysctl writes at most `len` bytes.
+    let rc = unsafe { libc::sysctlbyname(name.as_ptr(), buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) };
+    if rc != 0 {
+        return None;
+    }
+    buf.truncate(len);
+    let text = String::from_utf8_lossy(&buf).trim_end_matches('\0').trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+/// What Node's `os.release()` reports on macOS: the Darwin kernel release
+/// ("23.5.0"), not the marketing version.
+pub fn os_version() -> Option<String> {
+    sysctl_string("kern.osrelease")
+}
+
+/// A new value every boot — what auto-start.ts reads with `sysctl`.
+pub fn boot_id() -> Option<String> {
+    sysctl_string("kern.bootsessionuuid").map(|id| format!("id:{id}"))
+}
+
+// --- Permissions ------------------------------------------------------------------
+
+/// Screen Recording: needed for window titles and screenshots. Never prompts.
+pub fn screen_recording_granted() -> bool {
+    CGPreflightScreenCaptureAccess()
+}
+
+/// Asks for Screen Recording (the system dialog, the first time only; after
+/// that it's System Settings). The grant takes effect after a relaunch.
+pub fn request_screen_recording() -> bool {
+    CGRequestScreenCaptureAccess()
+}
+
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    fn AXIsProcessTrusted() -> bool;
+}
+
+/// Accessibility: needed only to read Firefox's address bar. Never prompts.
+pub fn accessibility_trusted() -> bool {
+    // SAFETY: no arguments; reads this process's trust.
+    unsafe { AXIsProcessTrusted() }
+}
+
+/// System Settings → Privacy & Security, at a pane (Electron's SETTINGS_DEEP_LINKS).
+pub fn privacy_settings_url(pane: &str) -> String {
+    let anchor = match pane {
+        "accessibility" => "Privacy_Accessibility",
+        "automation" => "Privacy_Automation",
+        _ => "Privacy_ScreenCapture",
+    };
+    format!("x-apple.systempreferences:com.apple.preference.security?{anchor}")
+}
+
+// --- The app in front -----------------------------------------------------------------
+
+/// The frontmost app as NSWorkspace names it (`localizedName`, as
+/// @paymoapp/active-window does), with its pid and bundle id.
+pub struct Frontmost {
+    pub name: String,
+    pub pid: i32,
+    pub bundle_id: String,
+}
+
+pub fn frontmost() -> Option<Frontmost> {
+    let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+    Some(Frontmost {
+        name: app.localizedName()?.to_string(),
+        pid: app.processIdentifier(),
+        bundle_id: app.bundleIdentifier().map(|b| b.to_string()).unwrap_or_default(),
+    })
+}
+
+/// The title of `pid`'s topmost on-screen window that has one, from the
+/// window server — readable only with Screen Recording. A popup without a
+/// title is skipped for the window under it, as @paymoapp does.
+pub fn window_title(pid: i32) -> String {
+    let options = CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
+    let Some(list) = CGWindowListCopyWindowInfo(options, kCGNullWindowID) else { return String::new() };
+    // SAFETY: CFArray and NSArray are toll-free bridged; each element is a
+    // dictionary of window properties keyed by strings.
+    let windows: &NSArray<NSDictionary<NSString, AnyObject>> = unsafe { &*(&*list as *const CFArray as *const NSArray<_>) };
+    let (pid_key, name_key) = (NSString::from_str("kCGWindowOwnerPID"), NSString::from_str("kCGWindowName"));
+    for window in windows.iter() {
+        let owner = window.objectForKey(&pid_key).and_then(|o| o.downcast::<NSNumber>().ok()).map(|n| n.intValue());
+        if owner != Some(pid) {
+            continue;
+        }
+        if let Some(name) = window.objectForKey(&name_key).and_then(|o| o.downcast::<NSString>().ok()) {
+            let name = name.to_string();
+            if !name.is_empty() {
+                return name;
+            }
+        }
+    }
+    String::new()
+}
+
+/// The window in front for a sample, and whether its title was withheld
+/// for want of Screen Recording (then reported as `permission-denied`).
+pub fn foreground() -> Option<(Focus, bool)> {
+    let app = frontmost()?;
+    let granted = screen_recording_granted();
+    let title = if granted { window_title(app.pid) } else { String::new() };
+    Some((Focus { app_name: app.name, title }, !granted))
+}
+
+// --- Screenshots ------------------------------------------------------------------------
+
+/// The main display at full resolution, as JPEG; `None` without Screen
+/// Recording (macOS would hand back only the wallpaper).
+pub fn capture_main_display() -> Option<Vec<u8>> {
+    if !screen_recording_granted() {
+        return None;
+    }
+    #[allow(deprecated)] // ScreenCaptureKit is async-only; this still works through macOS 15.
+    let image = objc2_core_graphics::CGDisplayCreateImage(CGMainDisplayID())?;
+    let (width, height) = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));
+    let (bits, stride) = (CGImage::bits_per_pixel(Some(&image)), CGImage::bytes_per_row(Some(&image)));
+    if bits != 32 || width == 0 || height == 0 {
+        return None;
+    }
+    let provider = CGImage::data_provider(Some(&image))?;
+    let data = CGDataProvider::data(Some(&provider))?.to_vec();
+    if data.len() < stride * height {
+        return None;
+    }
+    // 32-bit little-endian (the norm) is B, G, R, A; big-endian is A, R, G, B.
+    const BYTE_ORDER_MASK: u32 = 0x7000;
+    const BYTE_ORDER_32_LITTLE: u32 = 0x2000;
+    let little = CGImage::bitmap_info(Some(&image)).0 & BYTE_ORDER_MASK == BYTE_ORDER_32_LITTLE;
+    let mut rgb = Vec::with_capacity(width * height * 3);
+    for row in data.chunks(stride).take(height) {
+        for p in row[..width * 4].chunks_exact(4) {
+            rgb.extend_from_slice(&if little { [p[2], p[1], p[0]] } else { [p[1], p[2], p[3]] });
+        }
+    }
+    crate::screenshot::encode_jpeg(&rgb, width as u32, height as u32)
+}
+
+// --- Sleep, wake, power off, lock ----------------------------------------------------------
+
+/// Runs `handler` off the observer's (main) thread but waits for it, up to
+/// three seconds: long enough to write a stop before the machine sleeps,
+/// short enough that the UI never hangs on a slow network.
+fn run_bounded<T: Copy + Send + 'static>(handler: &Arc<dyn Fn(T) + Send + Sync>, value: T) {
+    let (handler, (tx, rx)) = (handler.clone(), std::sync::mpsc::channel());
+    std::thread::spawn(move || {
+        handler(value);
+        let _ = tx.send(());
+    });
+    let _ = rx.recv_timeout(Duration::from_secs(3));
+}
+
+/// NSWorkspace's will-sleep, did-wake and will-power-off, delivered on the
+/// main run loop (Slint's event loop). The observers live for the process.
+pub fn watch_power(on_event: impl Fn(PowerEvent) + Send + Sync + 'static) -> bool {
+    use objc2_app_kit::{NSWorkspaceDidWakeNotification, NSWorkspaceWillPowerOffNotification, NSWorkspaceWillSleepNotification};
+    let handler: Arc<dyn Fn(PowerEvent) + Send + Sync> = Arc::new(on_event);
+    let center = NSWorkspace::sharedWorkspace().notificationCenter();
+    // SAFETY: the notification names are AppKit's constants.
+    let names = unsafe {
+        [
+            (NSWorkspaceWillSleepNotification, PowerEvent::Sleeping),
+            (NSWorkspaceDidWakeNotification, PowerEvent::Woke),
+            (NSWorkspaceWillPowerOffNotification, PowerEvent::ShuttingDown),
+        ]
+    };
+    for (name, event) in names {
+        let handler = handler.clone();
+        let block = RcBlock::new(move |_: NonNull<NSNotification>| run_bounded(&handler, event));
+        // SAFETY: a block that only calls a thread-safe handler; no object filter.
+        let token = unsafe { center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block) };
+        std::mem::forget(token);
+    }
+    true
+}
+
+/// The screen lock, from the distributed notifications loginwindow posts.
+pub fn watch_screen_lock(on_change: impl Fn(bool) + Send + Sync + 'static) -> bool {
+    let handler: Arc<dyn Fn(bool) + Send + Sync> = Arc::new(on_change);
+    let center = NSDistributedNotificationCenter::defaultCenter();
+    for (name, locked) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
+        let handler = handler.clone();
+        let block = RcBlock::new(move |_: NonNull<NSNotification>| handler(locked));
+        let name = NSString::from_str(name);
+        // SAFETY: as above.
+        let token = unsafe { center.addObserverForName_object_queue_usingBlock(Some(&name), None, None, &block) };
+        std::mem::forget(token);
+    }
+    true
+}
+
+/// Lets a process with no running event loop (the URL side-car) see
+/// NSWorkspace's frontmost app change: it's updated from the run loop.
+pub fn spin_run_loop() {
+    use objc2_core_foundation::{kCFRunLoopDefaultMode, CFRunLoop};
+    // SAFETY: reading an immutable CoreFoundation constant.
+    let mode = unsafe { kCFRunLoopDefaultMode };
+    CFRunLoop::run_in_mode(mode, 0.0001, true);
+}

@@ -46,6 +46,10 @@ fn os_version() -> String {
     if let Some(version) = crate::win::os_version() {
         return version;
     }
+    #[cfg(target_os = "macos")]
+    if let Some(version) = crate::mac::os_version() {
+        return version;
+    }
     std::env::consts::OS.to_owned()
 }
 

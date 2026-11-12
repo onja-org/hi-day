@@ -15,7 +15,6 @@ hiday-core = { path = "../core" }
 # unstable-winit-030: dragging the frameless compact views needs winit's drag_window.
 slint = { version = "1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "unstable-winit-030"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
-notify-rust = "4"
 open = "5"
 # The tray's recording and idle icons (the PNGs the Electron agent ships).
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -26,6 +25,17 @@ signal-hook = "0.3"
 [target.'cfg(target_os = "linux")'.dependencies]
 # async-io (not tokio) matches the zbus runtime notify-rust already pulls in.
 ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+notify-rust = "4"
+
+# macOS notifications through UserNotifications directly (notify-rust's
+# macOS backend compiles Objective-C, which can't be checked off a Mac).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSBundle", "NSError", "block2"] }
+objc2-user-notifications = { version = "0.3", features = ["UNNotificationContent", "UNNotificationRequest", "UNNotificationTrigger", "UNUserNotificationCenter", "block2"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 # The system tray on Windows and macOS (on Linux it would need GTK: ksni instead).

@@ -206,7 +206,12 @@ impl Agent {
                         };
                         #[cfg(windows)]
                         let sample = Some(capture::sample(crate::win::foreground().as_ref(), &crate::now_iso()));
-                        #[cfg(not(any(target_os = "linux", windows)))]
+                        #[cfg(target_os = "macos")]
+                        let sample = Some(match crate::mac::foreground() {
+                            Some((focus, title_withheld)) => capture::sample_withheld(&focus, title_withheld, &crate::now_iso()),
+                            None => capture::sample(None, &crate::now_iso()),
+                        });
+                        #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
                         let sample: Option<capture::WindowSample> = None;
                         if let Some(sample) = sample {
                             if std::env::var_os("HIDAY_DEBUG_FOCUS").is_some() {
@@ -270,7 +275,9 @@ impl Agent {
                                 };
                                 #[cfg(windows)]
                                 let jpeg = crate::win::capture_primary_screen();
-                                #[cfg(not(any(target_os = "linux", windows)))]
+                                #[cfg(target_os = "macos")]
+                                let jpeg = crate::mac::capture_main_display();
+                                #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
                                 let jpeg: Option<Vec<u8>> = None;
                                 if std::env::var_os("HIDAY_DEBUG_SCREENSHOTS").is_some() {
                                     eprintln!("screenshot at {captured_at}: {:?} bytes", jpeg.as_ref().map(Vec::len));

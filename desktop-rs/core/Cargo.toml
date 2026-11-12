@@ -47,6 +47,13 @@ windows-sys = { version = "0.61", features = [
 ] }
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
+# The versions winit and tray-icon already use.
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSDictionary", "NSDistributedNotificationCenter", "NSNotification", "NSString", "NSValue", "NSOperation", "block2"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSRunningApplication", "block2", "libc"] }
+objc2-core-foundation = { version = "0.3", features = ["CFArray", "CFData", "CFDate", "CFRunLoop", "CFString", "CFNumber"] }
+objc2-core-graphics = { version = "0.3", features = ["CGDataProvider", "CGDirectDisplay", "CGEventSource", "CGEventTypes", "CGImage", "CGWindow", "CGRemoteOperation"] }
 
 [dev-dependencies]
 # Signs test updates, as the release script will with the real key.

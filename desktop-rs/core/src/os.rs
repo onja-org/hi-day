@@ -2,13 +2,15 @@
 //! when the machine is about to sleep or shut down. Linux here; Windows in
 //! `win.rs`, re-exported below.
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 pub use linux::*;
 #[cfg(windows)]
 pub use crate::win::{system_idle, watch_power, watch_screen_lock};
+#[cfg(target_os = "macos")]
+pub use crate::mac::{system_idle, watch_power, watch_screen_lock};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PowerEvent {
@@ -331,7 +333,7 @@ mod focus {
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 pub fn system_idle() -> Option<Duration> {
     None
 }

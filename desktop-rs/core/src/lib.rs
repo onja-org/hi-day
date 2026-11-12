@@ -35,6 +35,8 @@ pub mod updater;
 pub mod url;
 #[cfg(windows)]
 pub mod win;
+#[cfg(target_os = "macos")]
+pub mod mac;
 
 use std::path::{Path, PathBuf};
 

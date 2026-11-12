@@ -262,6 +262,50 @@ mod native {
 
     type Commands = Arc<Mutex<HashMap<MenuId, TrayCommand>>>;
 
+    /// The macOS menu bar's own items (built once), beside the tray's.
+    static APP_MENU_COMMANDS: Mutex<Option<HashMap<MenuId, TrayCommand>>> = Mutex::new(None);
+
+    /// macOS: the app's menu bar. Without it winit's default Quit ends the
+    /// process outright; this ⌘Q takes the tray's Quit path (pause the
+    /// timer, upload what's waiting). Edit gives the server field copy and
+    /// paste; Window closes through the same question as the close button.
+    #[cfg(target_os = "macos")]
+    fn install_app_menu() {
+        use tray_icon::menu::accelerator::{Accelerator, Code, Modifiers};
+        let about = MenuItem::new("About Hi Day", true, None);
+        let quit = MenuItem::new("Quit Hi Day", true, Some(Accelerator::new(Some(Modifiers::SUPER), Code::KeyQ)));
+        let separator = PredefinedMenuItem::separator();
+        let (hide, hide_others, show_all) = (PredefinedMenuItem::hide(None), PredefinedMenuItem::hide_others(None), PredefinedMenuItem::show_all(None));
+        let separator2 = PredefinedMenuItem::separator();
+        let app = Submenu::with_items("Hi Day", true, &[&about, &separator, &hide, &hide_others, &show_all, &separator2, &quit]);
+        let edit = Submenu::with_items(
+            "Edit",
+            true,
+            &[
+                &PredefinedMenuItem::undo(None),
+                &PredefinedMenuItem::redo(None),
+                &PredefinedMenuItem::separator(),
+                &PredefinedMenuItem::cut(None),
+                &PredefinedMenuItem::copy(None),
+                &PredefinedMenuItem::paste(None),
+                &PredefinedMenuItem::select_all(None),
+            ],
+        );
+        let window = Submenu::with_items("Window", true, &[&PredefinedMenuItem::minimize(None), &PredefinedMenuItem::close_window(None)]);
+        let (Ok(app), Ok(edit), Ok(window)) = (app, edit, window) else {
+            eprintln!("could not build the menu bar");
+            return;
+        };
+        let Ok(menu) = Menu::with_items(&[&app, &edit, &window]) else { return };
+        menu.init_for_nsapp();
+        let mut map = HashMap::new();
+        map.insert(about.id().clone(), TrayCommand::About);
+        map.insert(quit.id().clone(), TrayCommand::Quit);
+        *APP_MENU_COMMANDS.lock().unwrap_or_else(|e| e.into_inner()) = Some(map);
+        // The menu bar keeps pointers into it for the life of the app.
+        std::mem::forget(menu);
+    }
+
     #[derive(Clone)]
     pub struct Tray {
         commands: Commands,
@@ -334,7 +378,9 @@ mod native {
         {
             let (commands, on_command) = (commands.clone(), on_command.clone());
             MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-                let command = commands.lock().unwrap_or_else(|e| e.into_inner()).get(event.id()).cloned();
+                let command = commands.lock().unwrap_or_else(|e| e.into_inner()).get(event.id()).cloned().or_else(|| {
+                    APP_MENU_COMMANDS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(event.id()).cloned())
+                });
                 if let Some(command) = command {
                     on_command(command);
                 }
@@ -351,6 +397,8 @@ mod native {
         let tray = Tray { commands };
         let initial = tray.commands.clone();
         let _ = slint::invoke_from_event_loop(move || {
+            #[cfg(target_os = "macos")]
+            install_app_menu();
             let built = TrayIconBuilder::new()
                 .with_tooltip(tooltip(false))
                 .with_menu(Box::new(menu_for(&TrayState::default(), &initial)))

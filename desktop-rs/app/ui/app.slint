@@ -385,6 +385,13 @@ export component AppWindow inherits Window {
     /// Granted, but captures play a shutter sound: a silent grant can be had.
     in property <bool> screenshots-noisy;
     callback allow-screenshots();
+    // macOS: a permission capture needs and lacks (Screen Recording, or
+    // Accessibility for Firefox). Empty title: nothing missing.
+    in property <string> permission-title;
+    in property <string> permission-body;
+    in property <string> permission-grant-label;
+    callback permission-grant();
+    callback permission-open-settings();
     callback confirm-sign-out();
     callback cancel-sign-out();
     callback idle-keep();
@@ -708,6 +715,39 @@ export component AppWindow inherits Window {
                     text: root.organisation-name;
                     color: Theme.ink-muted;
                     font-size: 12px;
+                }
+            }
+
+            if root.permission-title != "": Rectangle {
+                background: #eef1ff;
+                border-radius: 14px;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    Text {
+                        text: root.permission-title;
+                        color: Theme.ink;
+                        font-size: 16px;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: root.permission-body;
+                        color: Theme.ink;
+                        wrap: word-wrap;
+                        font-size: 13px;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        if root.permission-grant-label != "": PrimaryButton {
+                            text: root.permission-grant-label;
+                            clicked => { root.permission-grant(); }
+                        }
+                        SecondaryButton {
+                            text: "Open System Settings";
+                            clicked => { root.permission-open-settings(); }
+                        }
+                    }
                 }
             }
 
