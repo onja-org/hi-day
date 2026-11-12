@@ -52,8 +52,26 @@ pub fn boot_identity() -> Option<String> {
     if let Some(id) = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
         return Some(format!("id:{id}"));
     }
-    let uptime: f64 = std::fs::read_to_string("/proc/uptime").ok()?.split_whitespace().next()?.parse().ok()?;
+    #[cfg(windows)]
+    if let Some(id) = crate::win::boot_id() {
+        return Some(id);
+    }
+    let uptime = uptime_seconds()?;
     Some(format!("at:{}", (chrono::Utc::now().timestamp_millis() as f64 - uptime * 1000.0).round() as i64))
+}
+
+fn uptime_seconds() -> Option<f64> {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetTickCount64() -> u64;
+        }
+        // SAFETY: plain call. Counts sleep too, as Node's os.uptime() does there.
+        return Some(unsafe { GetTickCount64() } as f64 / 1000.0);
+    }
+    #[cfg(not(windows))]
+    std::fs::read_to_string("/proc/uptime").ok()?.split_whitespace().next()?.parse().ok()
 }
 
 pub fn is_same_boot(boot: &str, remembered: Option<&str>) -> bool {

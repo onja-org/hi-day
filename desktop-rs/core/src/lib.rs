@@ -2,7 +2,6 @@
 //! UI shell calls into this; nothing here knows which UI toolkit is used.
 
 pub mod activity;
-#[cfg(target_os = "linux")]
 pub mod autostart;
 pub mod agent;
 #[cfg(target_os = "linux")]
@@ -15,7 +14,6 @@ pub mod capture;
 pub mod day;
 pub mod device;
 pub mod idle;
-#[cfg(unix)]
 pub mod instance;
 pub mod os;
 pub mod pending;
@@ -34,6 +32,8 @@ pub mod tracker;
 #[cfg(unix)]
 pub mod updater;
 pub mod url;
+#[cfg(windows)]
+pub mod win;
 
 use std::path::{Path, PathBuf};
 
@@ -54,6 +54,36 @@ pub fn data_dir() -> PathBuf {
     directories::ProjectDirs::from("io", "hiday", "hiday")
         .map(|d| d.config_dir().to_path_buf())
         .unwrap_or_else(|| std::env::temp_dir().join("hiday"))
+}
+
+/// Windows and macOS: when standard error goes nowhere a person could read
+/// it (an app started from the Start menu or Finder has none), send every
+/// `eprintln!` to `<data dir>/logs/hiday.log` instead, so a problem found
+/// on someone's machine comes with its log. Kept to two files of ~5 MB.
+/// Linux keeps its standard error (the journal, or a script's redirect).
+/// Returns the log's path when it was redirected.
+pub fn log_to_file_if_unattended(data_dir: &Path) -> Option<PathBuf> {
+    use std::io::IsTerminal;
+    if cfg!(target_os = "linux") || std::io::stderr().is_terminal() || std::env::var_os("HIDAY_LOG_TO_STDERR").is_some() {
+        return None;
+    }
+    let dir = data_dir.join("logs");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join("hiday.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 5 * 1024 * 1024) {
+        let _ = std::fs::rename(&path, dir.join("hiday.log.1"));
+    }
+    let file = std::fs::OpenOptions::new().create(true).append(true).open(&path).ok()?;
+    #[cfg(windows)]
+    win::redirect_stderr(file);
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        // SAFETY: duplicates an open descriptor onto standard error.
+        unsafe { libc::dup2(file.as_raw_fd(), 2) };
+    }
+    eprintln!("--- Hi Day {} started {}", env!("CARGO_PKG_VERSION"), now_iso());
+    Some(path)
 }
 
 /// Now, as the backend writes timestamps (`2026-10-30T08:00:00.000Z`).

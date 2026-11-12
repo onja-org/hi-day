@@ -35,11 +35,16 @@ pub fn platform() -> &'static str {
     }
 }
 
-/// What Node's `os.release()` reports: the kernel release on Linux.
+/// What Node's `os.release()` reports: the kernel release on Linux,
+/// "10.0.<build>" on Windows.
 fn os_version() -> String {
     #[cfg(target_os = "linux")]
     if let Ok(release) = fs::read_to_string("/proc/sys/kernel/osrelease") {
         return release.trim().to_owned();
+    }
+    #[cfg(windows)]
+    if let Some(version) = crate::win::os_version() {
+        return version;
     }
     std::env::consts::OS.to_owned()
 }

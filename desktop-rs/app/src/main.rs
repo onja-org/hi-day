@@ -1,3 +1,5 @@
+// A windowed app on Windows: no console window behind it (logs go to a file).
+#![cfg_attr(windows, windows_subsystem = "windows")]
 //! The Slint shell: wires `hiday-core` to the window and the tray.
 //!
 //! Threading: every API call is blocking and runs on a worker thread
@@ -23,7 +25,6 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 slint::include_modules!();
 
-#[cfg(target_os = "linux")]
 mod tray;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -99,13 +100,11 @@ fn set_tracker(tracker: Option<Arc<Tracker>>) {
 }
 
 /// The tray, when there's a host for it: its menu follows the session.
-#[cfg(target_os = "linux")]
-static TRAY: Mutex<Option<ksni::blocking::Handle<tray::HidayTray>>> = Mutex::new(None);
+static TRAY: Mutex<Option<tray::Tray>> = Mutex::new(None);
 
 /// Rebuilds the tray menu from where things stand: on sign-in and out, a
 /// timer action, a status refresh and a settings change.
 fn refresh_tray() {
-    #[cfg(target_os = "linux")]
     {
         let Some(handle) = TRAY.lock().unwrap_or_else(|e| e.into_inner()).as_ref().cloned() else { return };
         let signed_in = tracker().is_some();
@@ -134,7 +133,7 @@ fn refresh_tray() {
             return;
         }
         *last = Some(state.clone());
-        handle.update(move |t| t.state = state);
+        handle.update(state);
     }
 }
 
@@ -1661,9 +1660,9 @@ fn notify_titled(title: &str, body: &str) {
     });
 }
 
-/// Sleep and shutdown, from logind. Runs on the watcher's thread while the
-/// delay lock holds the machine back, so the stop is on disk before it goes.
-#[cfg(target_os = "linux")]
+/// Sleep and shutdown, from logind or Windows. Runs on the watcher's thread
+/// while the OS holds the machine back, so the stop is on disk before it goes.
+#[cfg(any(target_os = "linux", windows))]
 fn on_power_event(event: hiday_core::os::PowerEvent) {
     use hiday_core::os::PowerEvent;
     // Before anything that could wait: this is the time to record.
@@ -1758,9 +1757,10 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         std::process::exit(0);
     }
+    // Before anything logs: Windows and macOS apps have nowhere else to write.
+    hiday_core::log_to_file_if_unattended(&hiday_core::data_dir());
     // One agent per person: a second launch shows the first one's window
     // and leaves — before it sweeps launchers or touches anything else.
-    #[cfg(unix)]
     let instance = {
         use hiday_core::instance::{self, Claim};
         match instance::claim(&instance::dir(&hiday_core::data_dir()), instance::SHOW) {
@@ -1776,22 +1776,8 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     };
     // Start at login — only as an install, never as a build being worked on.
-    #[cfg(target_os = "linux")]
-    {
-        use hiday_core::autostart;
-        let forced = std::env::var("HIDAY_LAUNCH_AT_LOGIN").is_ok_and(|v| v == "1");
-        if let (Some(exe), Some(config_home)) = (autostart::executable(), autostart::config_home()) {
-            let installed = autostart::installed(&exe, std::env::var_os("APPIMAGE").is_some());
-            // Only when asked for, while this is a preview beside Electron.
-            if forced || (installed && autostart::wanted(&hiday_core::data_dir())) {
-                if let Err(e) = autostart::enable(&config_home, &exe) {
-                    eprintln!("could not set Hi Day to start at login: {e}");
-                }
-            } else if installed {
-                autostart::disable(&config_home);
-            }
-        }
-    }
+    // Only when asked for, while this is a preview beside Electron.
+    hiday_core::autostart::sync_at_start(&hiday_core::data_dir(), std::env::var("HIDAY_LAUNCH_AT_LOGIN").is_ok_and(|v| v == "1"));
     // Shadow browsers' launchers so every browser opened from now on is
     // readable — at every start, like the Electron agent, and best-effort:
     // a failure here must never stop time tracking. The browsers open just
@@ -1924,7 +1910,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     #[cfg(unix)]
     watch_signals();
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     if !hiday_core::os::watch_screen_lock(|locked| {
         if let Some(agent) = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             agent.set_screen_locked(locked);
@@ -1932,13 +1918,12 @@ fn main() -> Result<(), slint::PlatformError> {
     }) {
         eprintln!("no screensaver on the session bus: website time won't pause behind a lock screen");
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     if !hiday_core::os::watch_power(on_power_event) {
-        eprintln!("no logind: the timer won't be stopped automatically on sleep or shutdown");
+        eprintln!("no power events: the timer won't be stopped automatically on sleep or shutdown");
     }
 
     // A second launch asks for the window, as opening it from the tray does.
-    #[cfg(unix)]
     let _instance_lock = instance.map(|(lock, listener)| {
         if let Some(listener) = listener {
             hiday_core::instance::listen(listener, |_| {
@@ -1948,7 +1933,6 @@ fn main() -> Result<(), slint::PlatformError> {
         lock
     });
 
-    #[cfg(target_os = "linux")]
     let tray = tray::spawn(|command| {
         let _ = slint::invoke_from_event_loop(move || match command {
             TrayCommand::Show => show_window(),
@@ -1981,18 +1965,10 @@ fn main() -> Result<(), slint::PlatformError> {
                 refresh_tray();
             }
             TrayCommand::ToggleLaunchAtLogin => {
-                use hiday_core::autostart;
                 let data_dir = &core().data_dir;
-                let on = !autostart::wanted(data_dir);
-                autostart::set_wanted(data_dir, on);
-                if let (Some(exe), Some(config_home)) = (autostart::executable(), autostart::config_home()) {
-                    if on {
-                        if let Err(e) = autostart::enable(&config_home, &exe) {
-                            show_error(format!("Could not set Hi Day to start at login: {e}"));
-                        }
-                    } else {
-                        autostart::disable(&config_home);
-                    }
+                let on = !hiday_core::autostart::wanted(data_dir);
+                if let Err(e) = hiday_core::autostart::set(data_dir, on) {
+                    show_error(format!("Could not set Hi Day to start at login: {e}"));
                 }
                 refresh_tray();
             }
@@ -2005,15 +1981,9 @@ fn main() -> Result<(), slint::PlatformError> {
             TrayCommand::Quit => quit(),
         });
     });
-    #[cfg(target_os = "linux")]
     let has_tray = tray.is_some();
-    #[cfg(target_os = "linux")]
-    {
-        *TRAY.lock().unwrap_or_else(|e| e.into_inner()) = tray;
-        refresh_tray();
-    }
-    #[cfg(not(target_os = "linux"))]
-    let has_tray = false;
+    *TRAY.lock().unwrap_or_else(|e| e.into_inner()) = tray;
+    refresh_tray();
 
     // With a tray, closing the window hides it and the app keeps running
     // there, like the Electron agent does. Without one (e.g. GNOME minus the

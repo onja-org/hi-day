@@ -35,8 +35,20 @@ fn resolver_spawn_config() -> Option<SpawnConfig> {
     // of the side-car fails; /proc/self/exe still opens the running one.
     #[cfg(target_os = "linux")]
     let command = std::path::PathBuf::from("/proc/self/exe");
-    #[cfg(not(target_os = "linux"))]
+    // Windows keeps Electron's UI Automation side-car (native/win/resolver),
+    // installed beside hiday.exe with the two JSON files it reads at start.
+    #[cfg(windows)]
+    {
+        let command = std::env::current_exe().ok()?.parent()?.join("win-resolver.exe");
+        if !command.is_file() {
+            eprintln!("[url] no win-resolver.exe beside the app: website tracking unavailable");
+            return None;
+        }
+        return Some(SpawnConfig { command, args: Vec::new() });
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     let command = std::env::current_exe().ok()?;
+    #[cfg(not(windows))]
     Some(SpawnConfig { command, args: vec!["--resolver".into()] })
 }
 
@@ -183,10 +195,16 @@ impl Agent {
                     let sampling = allowed && tracker.is_tracking() && tracker.capture_trusted();
                     if sampling {
                         #[cfg(target_os = "linux")]
-                        {
+                        let sample = {
                             let x11_focus = x11.as_ref().as_ref().and_then(|x| x.read());
                             let atspi_focus = atspi.as_ref().and_then(|a| a.last());
-                            let sample = capture::linux_sample(x11_focus.as_ref(), wayland, atspi_focus.as_ref(), &crate::now_iso());
+                            Some(capture::linux_sample(x11_focus.as_ref(), wayland, atspi_focus.as_ref(), &crate::now_iso()))
+                        };
+                        #[cfg(windows)]
+                        let sample = Some(capture::sample(crate::win::foreground().as_ref(), &crate::now_iso()));
+                        #[cfg(not(any(target_os = "linux", windows)))]
+                        let sample: Option<capture::WindowSample> = None;
+                        if let Some(sample) = sample {
                             if std::env::var_os("HIDAY_DEBUG_FOCUS").is_some() {
                                 eprintln!("sample: {:?} — {:?} ({:?})", sample.app_name, sample.title, sample.title_unavailable);
                             }
@@ -245,7 +263,9 @@ impl Agent {
                                 } else {
                                     screenshot::capture_x11()
                                 };
-                                #[cfg(not(target_os = "linux"))]
+                                #[cfg(windows)]
+                                let jpeg = crate::win::capture_primary_screen();
+                                #[cfg(not(any(target_os = "linux", windows)))]
                                 let jpeg: Option<Vec<u8>> = None;
                                 if std::env::var_os("HIDAY_DEBUG_SCREENSHOTS").is_some() {
                                     eprintln!("screenshot at {captured_at}: {:?} bytes", jpeg.as_ref().map(Vec::len));
@@ -390,8 +410,10 @@ impl Agent {
                     x11_state,
                     atspi.as_ref().map(|a| a.state()).unwrap_or(SourceState::Down),
                 );
+                // Elsewhere the OS names the window in front: as Electron
+                // reports once its window library has loaded.
                 #[cfg(not(target_os = "linux"))]
-                let health: Option<capture::CaptureHealth> = None;
+                let health = Some(capture::CaptureHealth { status: "ok", detail: None });
                 let capture = url.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 // Checked on every beat, not once: a browser goes blind again
                 // whenever its first process of the day starts without the flag.

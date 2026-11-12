@@ -27,5 +27,9 @@ signal-hook = "0.3"
 # async-io (not tokio) matches the zbus runtime notify-rust already pulls in.
 ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
 
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+# The system tray on Windows and macOS (on Linux it would need GTK: ksni instead).
+tray-icon = "0.21"
+
 [build-dependencies]
 slint-build = "1"

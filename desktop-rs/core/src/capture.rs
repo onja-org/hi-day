@@ -127,6 +127,15 @@ fn from_focus(focus: &Focus, sampled_at: &str) -> WindowSample {
     }
 }
 
+/// One sample where the OS names the window in front directly (Windows,
+/// macOS): nothing in front is a sample with no app, which isn't sent.
+pub fn sample(focus: Option<&Focus>, sampled_at: &str) -> WindowSample {
+    match focus {
+        Some(focus) => from_focus(focus, sampled_at),
+        None => WindowSample { app_name: None, title: None, title_unavailable: None, sampled_at: sampled_at.to_owned() },
+    }
+}
+
 /// One Linux sample (`WindowSampler.tick`). X11 is read on every session:
 /// on Wayland it still sees every XWayland client (JetBrains IDEs, VLC,
 /// Teams — apps with no accessibility tree). Only when X11 reports nothing

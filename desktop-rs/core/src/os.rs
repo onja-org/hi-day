@@ -1,10 +1,24 @@
 //! What the operating system knows: how long since the last input, and
-//! when the machine is about to sleep or shut down. Linux only so far.
+//! when the machine is about to sleep or shut down. Linux here; Windows in
+//! `win.rs`, re-exported below.
 
 use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 pub use linux::*;
+#[cfg(windows)]
+pub use crate::win::{system_idle, watch_power, watch_screen_lock};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PowerEvent {
+    /// About to sleep. Runs while the OS holds the sleep back (a logind
+    /// delay lock; Windows' suspend notice), so the handler's stop is
+    /// written before the machine goes.
+    Sleeping,
+    Woke,
+    /// About to power off, reboot or log off (also held back).
+    ShuttingDown,
+}
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -42,16 +56,6 @@ mod linux {
     /// works (a non-GNOME Wayland session without XWayland, say).
     pub fn system_idle() -> Option<Duration> {
         mutter_idle().or_else(x11_idle)
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq)]
-    pub enum PowerEvent {
-        /// About to sleep. Runs while a logind delay lock holds the sleep
-        /// back, so the handler's stop is written before the machine goes.
-        Sleeping,
-        Woke,
-        /// About to power off or reboot (also held back by the delay lock).
-        ShuttingDown,
     }
 
     /// Watches logind for sleep and shutdown on its own thread, calling
@@ -326,7 +330,7 @@ mod focus {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn system_idle() -> Option<Duration> {
     None
 }
