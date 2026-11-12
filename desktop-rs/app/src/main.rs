@@ -52,6 +52,8 @@ pub enum TrayCommand {
     ToggleTimer,
     ToggleAutoStartTimer,
     ToggleLaunchAtLogin,
+    /// "Ask before closing again": forget a remembered close choice.
+    ForgetCloseChoice,
     /// One of the tray's recent projects: start or switch to it.
     TrackProject(String),
     SignOut,
@@ -120,6 +122,7 @@ fn refresh_tray() {
             web_app_url: hiday_core::server::web_app_url(data_dir),
             auto_start_timer: hiday_core::power_on::enabled(data_dir),
             launch_at_login: hiday_core::autostart::wanted(data_dir),
+            close_choice_remembered: hiday_core::prefs::close_action(data_dir).is_some(),
         });
         // Re-exporting an unchanged menu flickers one that's open.
         static LAST: Mutex<Option<tray::TrayState>> = Mutex::new(None);
@@ -1927,6 +1930,10 @@ fn main() -> Result<(), slint::PlatformError> {
                 sign_out();
             }
             TrayCommand::OpenWeb(path) => open_web(path),
+            TrayCommand::ForgetCloseChoice => {
+                hiday_core::prefs::remember_close_action(&core().data_dir, None);
+                refresh_tray();
+            }
             TrayCommand::ToggleLaunchAtLogin => {
                 use hiday_core::autostart;
                 let data_dir = &core().data_dir;
@@ -1965,11 +1972,49 @@ fn main() -> Result<(), slint::PlatformError> {
     // With a tray, closing the window hides it and the app keeps running
     // there, like the Electron agent does. Without one (e.g. GNOME minus the
     // AppIndicator extension) a hidden window would be unreachable, so quit.
+    // With a tray, closing asks whether to minimise there (tracking carries
+    // on) or quit (which stops the timer), until a choice is remembered.
     main_window.window().on_close_requested(move || {
+        use hiday_core::prefs::CloseAction;
+        use slint::CloseRequestResponse::{HideWindow, KeepWindowShown};
         if !has_tray {
             quit();
+            return KeepWindowShown; // the quitting dialog stays up
         }
-        slint::CloseRequestResponse::HideWindow
+        if with_state(|s| s.quitting) {
+            return KeepWindowShown;
+        }
+        match hiday_core::prefs::close_action(&core().data_dir) {
+            Some(CloseAction::Minimize) => HideWindow,
+            Some(CloseAction::Quit) => {
+                quit();
+                KeepWindowShown
+            }
+            None => {
+                window().set_close_prompt(true);
+                KeepWindowShown
+            }
+        }
+    });
+    main_window.on_close_answer(|action, remember| {
+        use hiday_core::prefs::CloseAction;
+        let w = window();
+        w.set_close_prompt(false);
+        let action = match action.as_str() {
+            "minimize" => CloseAction::Minimize,
+            "quit" => CloseAction::Quit,
+            _ => return, // Cancel
+        };
+        if remember {
+            hiday_core::prefs::remember_close_action(&core().data_dir, Some(action));
+            refresh_tray();
+        }
+        match action {
+            CloseAction::Minimize => {
+                let _ = w.hide();
+            }
+            CloseAction::Quit => quit(),
+        }
     });
 
     // The one-time browser restart screen comes before anything else.

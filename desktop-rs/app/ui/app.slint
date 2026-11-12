@@ -1,4 +1,4 @@
-import { ListView, AboutSlint, Spinner, Palette, LineEdit } from "std-widgets.slint";
+import { ListView, AboutSlint, Spinner, Palette, LineEdit, CheckBox } from "std-widgets.slint";
 
 // Brand tokens, from desktop/src/renderer/styles.css.
 global Theme {
@@ -325,6 +325,10 @@ export component AppWindow inherits Window {
     in property <string> update-message;
     in property <string> update-action;
     callback update-clicked();
+    /// Closing the window: minimise to the tray, or quit?
+    in-out property <bool> close-prompt;
+    /// "minimize", "quit" or "cancel", and whether to remember it.
+    callback close-answer(string, bool);
     /// Quitting: uploading what's waiting, or saving the timer.
     in property <bool> draining;
     in property <int> drain-remaining;
@@ -908,6 +912,54 @@ export component AppWindow inherits Window {
                     selected: project.id == root.selected-project-id;
                     tracking: root.running && project.id == root.tracking-project-id;
                     clicked => { root.select-project(project.id); }
+                }
+            }
+        }
+    }
+
+    if root.close-prompt: Rectangle {
+        background: #12111766;
+        TouchArea { }
+        Rectangle {
+            x: 16px;
+            y: (parent.height - self.height) / 2;
+            width: parent.width - 32px;
+            height: close-card.preferred-height;
+            background: white;
+            border-radius: 14px;
+            close-card := VerticalLayout {
+                padding: 18px;
+                spacing: 10px;
+                Text {
+                    text: "Quit Hi Day?";
+                    color: Theme.ink;
+                    font-size: 17px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: "Quitting stops your timer. Minimise to keep tracking from the tray.";
+                    color: Theme.ink;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                remember := CheckBox {
+                    text: "Remember my choice";
+                }
+                PrimaryButton {
+                    text: "Minimise to tray";
+                    clicked => { root.close-answer("minimize", remember.checked); }
+                }
+                SecondaryButton {
+                    text: "Quit";
+                    clicked => { root.close-answer("quit", remember.checked); }
+                }
+                LinkText {
+                    text: "Cancel";
+                    horizontal-alignment: center;
+                    accessible-role: button;
+                    accessible-label: self.text;
+                    accessible-action-default => { root.close-answer("cancel", false); }
+                    clicked => { root.close-answer("cancel", false); }
                 }
             }
         }

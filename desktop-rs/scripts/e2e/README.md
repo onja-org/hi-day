@@ -205,6 +205,18 @@ About 2½ minutes.
 
 The scripts that change the organisation's settings snapshot them first and put them back exactly on exit (`org-settings.sh`). Deleting a key instead changes behaviour: an absent `projectsEnabled` means Projects off.
 
+## Closing the window: `close.sh`
+
+About 25 s, and it needs a tray host. No backend is needed. The close is the WM_DELETE_WINDOW message a close button sends (`close_window.py`, for windows rendered through X11).
+
+- **A.** Closing asks "Quit Hi Day?". Cancel keeps the window.
+- **B.** "Minimise to tray" hides the window, and the app keeps running.
+- **C.** "Quit" with "Remember my choice" ticked quits, and remembers it.
+- **D.** Next time, closing quits without asking, and the tray offers "Ask before closing again".
+- **E.** That item brings the question back.
+
+Without a tray host, closing always quits: a hidden window would be unreachable.
+
 ## Signing out with unsent changes: `signout-warning.sh`
 
 Covers:

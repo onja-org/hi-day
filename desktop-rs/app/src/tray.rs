@@ -19,6 +19,8 @@ pub struct TrayState {
     pub auto_start_timer: bool,
     /// The preview starts at login only when asked to (see `autostart`).
     pub launch_at_login: bool,
+    /// Closing the window no longer asks: offer to make it ask again.
+    pub close_choice_remembered: bool,
 }
 
 /// Electron's recording indicator: one icon while a timer runs, another
@@ -155,6 +157,10 @@ impl ksni::Tray for HidayTray {
                         ..Default::default()
                     }
                     .into()];
+                    // The only way back from a remembered close choice.
+                    if st.close_choice_remembered {
+                        items.push(item("Ask before closing again".into(), || TrayCommand::ForgetCloseChoice));
+                    }
                     if st.signed_in {
                         items.push(
                             CheckmarkItem {

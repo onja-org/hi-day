@@ -20,6 +20,7 @@ pub mod instance;
 pub mod os;
 pub mod pending;
 pub mod power_on;
+pub mod prefs;
 pub mod queue;
 pub mod recovery;
 pub mod reminder;
