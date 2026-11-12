@@ -1,0 +1,12 @@
+#!/bin/sh
+# cc-rs passes clang's --target=arm64-apple-macosx, which zig can't parse;
+# drop it (and any -target pair) and give zig its own.
+args=""
+skip=0
+for a in "$@"; do
+  if [ $skip = 1 ]; then skip=0; continue; fi
+  case $a in --target=*) continue ;; -target) skip=1; continue ;; esac
+  args="$args '$(printf %s "$a" | sed "s/'/'\\\\''/g")'"
+done
+export ZIG_GLOBAL_CACHE_DIR=${ZIG_GLOBAL_CACHE_DIR:-/tmp/zig-cache}
+eval exec zig cc -target aarch64-macos $args
