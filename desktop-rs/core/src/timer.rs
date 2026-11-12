@@ -129,6 +129,7 @@ mod tests {
         let current = CurrentTimer {
             entry: Some(entry(Some("2026-10-30T08:30:00.000Z"), 0)),
             now: "2026-10-30T09:00:00.000Z".into(),
+            limit_reached: None,
         };
         let running = RunningTimer::from_current(&current).unwrap();
         assert_eq!(running.elapsed(), Duration::from_secs(1800));
@@ -145,7 +146,7 @@ mod tests {
         };
         let mut e = entry(None, 0);
         e.project_id = Some("p1".into());
-        let running = RunningTimer::from_current(&CurrentTimer { entry: Some(e), now: "2026-10-30T08:10:00.000Z".into() }).unwrap();
+        let running = RunningTimer::from_current(&CurrentTimer { entry: Some(e), now: "2026-10-30T08:10:00.000Z".into(), limit_reached: None }).unwrap();
         let p1 = project_today(Some(&totals), Some("p1"), Some(&running));
         assert!((4200..4202).contains(&p1.as_secs()), "{p1:?}");
         assert_eq!(project_today(Some(&totals), Some("p2"), Some(&running)).as_secs(), 1800);

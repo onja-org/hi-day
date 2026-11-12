@@ -89,9 +89,11 @@ fn update_state(data_dir: &Path, change: impl FnOnce(&mut serde_json::Value)) {
     }
 }
 
-/// On unless switched off: the default is to start.
+/// Off unless switched on, for the preview: on by default (as Electron is)
+/// it would start a timer beside the Electron app's and track the person
+/// twice. At cutover the default returns to on.
 pub fn enabled(data_dir: &Path) -> bool {
-    read_state(data_dir).get("autoStartTimer").and_then(serde_json::Value::as_bool) != Some(false)
+    read_state(data_dir).get("autoStartTimer").and_then(serde_json::Value::as_bool) == Some(true)
 }
 
 pub fn set_enabled(data_dir: &Path, on: bool) {
@@ -177,6 +179,8 @@ mod tests {
     fn due_spends_the_occasion_once_and_keeps_other_setup_state() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(SETUP_STATE_FILE), r#"{"waylandScreenshotGranted":true}"#).unwrap();
+        assert!(!due(dir.path(), true, false, false), "off by default while it's a preview");
+        set_enabled(dir.path(), true);
         assert!(due(dir.path(), true, false, false));
         assert!(!due(dir.path(), true, false, false), "the same power-on and day again");
         assert_eq!(read_state(dir.path())["waylandScreenshotGranted"], true);

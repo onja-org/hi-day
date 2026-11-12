@@ -28,6 +28,9 @@ launch(){
 relaunch(){ kill -TERM $pid; while kill -0 $pid 2>/dev/null; do wait_s 0.05; done; launch; }
 trap 'kill $pid 2>/dev/null' EXIT
 : > "$OUT/poweron.log"
+# Off by default in the preview (it would double-track beside Electron):
+# switched on, as the tray's Preferences does.
+mkdir -p "$(dirname "$STATE")"; echo '{"autoStartTimer":true}' > "$STATE"
 launch
 
 step "A. Signing in on a fresh install is a first occasion: the timer starts, with a card"

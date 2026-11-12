@@ -16,6 +16,8 @@ slint = { version = "1", default-features = false, features = ["std", "compat-1-
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 notify-rust = "4"
 open = "5"
+# The tray's recording and idle icons (the PNGs the Electron agent ships).
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(unix)'.dependencies]
 signal-hook = "0.3"

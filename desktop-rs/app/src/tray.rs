@@ -17,6 +17,35 @@ pub struct TrayState {
     /// The web app's origin, for the links into it; `None` until known.
     pub web_app_url: Option<String>,
     pub auto_start_timer: bool,
+    /// The preview starts at login only when asked to (see `autostart`).
+    pub launch_at_login: bool,
+}
+
+/// Electron's recording indicator: one icon while a timer runs, another
+/// while not, decoded once from the PNGs it ships.
+fn indicator(recording: bool) -> Vec<ksni::Icon> {
+    use std::sync::OnceLock;
+    static ICONS: OnceLock<[Vec<ksni::Icon>; 2]> = OnceLock::new();
+    let icons = ICONS.get_or_init(|| {
+        [
+            decode(include_bytes!("../assets/icon-idle.png")),
+            decode(include_bytes!("../assets/icon-recording.png")),
+        ]
+    });
+    icons[usize::from(recording)].clone()
+}
+
+/// A PNG as the StatusNotifier's ARGB32 (network order), at a few sizes.
+fn decode(png: &[u8]) -> Vec<ksni::Icon> {
+    let Ok(image) = image::load_from_memory_with_format(png, image::ImageFormat::Png) else { return vec![dot_icon(32)] };
+    [22u32, 32, 48, 64]
+        .iter()
+        .map(|&size| {
+            let rgba = image.resize_exact(size, size, image::imageops::FilterType::Lanczos3).to_rgba8();
+            let data = rgba.pixels().flat_map(|p| [p[3], p[0], p[1], p[2]]).collect();
+            ksni::Icon { width: size as i32, height: size as i32, data }
+        })
+        .collect()
 }
 
 pub struct HidayTray {
@@ -49,7 +78,14 @@ impl ksni::Tray for HidayTray {
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        vec![dot_icon(32)]
+        indicator(self.state.timer_running)
+    }
+
+    fn tool_tip(&self) -> ksni::ToolTip {
+        ksni::ToolTip {
+            title: if self.state.timer_running { "Hi Day — tracking" } else { "Hi Day — not tracking" }.into(),
+            ..Default::default()
+        }
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
@@ -111,16 +147,26 @@ impl ksni::Tray for HidayTray {
         menu.push(
             SubMenu {
                 label: "Preferences".into(),
-                submenu: if st.signed_in {
-                    vec![CheckmarkItem {
-                        label: "Start timer when the computer starts".into(),
-                        checked: st.auto_start_timer,
-                        activate: Box::new(|t: &mut Self| (t.on_command)(TrayCommand::ToggleAutoStartTimer)),
+                submenu: {
+                    let mut items: Vec<ksni::MenuItem<Self>> = vec![CheckmarkItem {
+                        label: "Start Hi Day when you log in".into(),
+                        checked: st.launch_at_login,
+                        activate: Box::new(|t: &mut Self| (t.on_command)(TrayCommand::ToggleLaunchAtLogin)),
                         ..Default::default()
                     }
-                    .into()]
-                } else {
-                    vec![heading("Sign in to change preferences".into())]
+                    .into()];
+                    if st.signed_in {
+                        items.push(
+                            CheckmarkItem {
+                                label: "Start timer when the computer starts".into(),
+                                checked: st.auto_start_timer,
+                                activate: Box::new(|t: &mut Self| (t.on_command)(TrayCommand::ToggleAutoStartTimer)),
+                                ..Default::default()
+                            }
+                            .into(),
+                        );
+                    }
+                    items
                 },
                 ..Default::default()
             }

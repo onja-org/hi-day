@@ -51,6 +51,7 @@ pub enum TrayCommand {
     Show,
     ToggleTimer,
     ToggleAutoStartTimer,
+    ToggleLaunchAtLogin,
     /// One of the tray's recent projects: start or switch to it.
     TrackProject(String),
     SignOut,
@@ -118,7 +119,15 @@ fn refresh_tray() {
             organisation_name: s.session.as_ref().map(|x| x.organisation_name.clone()).unwrap_or_default(),
             web_app_url: hiday_core::server::web_app_url(data_dir),
             auto_start_timer: hiday_core::power_on::enabled(data_dir),
+            launch_at_login: hiday_core::autostart::wanted(data_dir),
         });
+        // Re-exporting an unchanged menu flickers one that's open.
+        static LAST: Mutex<Option<tray::TrayState>> = Mutex::new(None);
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if last.as_ref() == Some(&state) {
+            return;
+        }
+        *last = Some(state.clone());
         handle.update(move |t| t.state = state);
     }
 }
@@ -203,6 +212,8 @@ struct State {
     backlog_warned: bool,
     /// Where a package install gets the next version.
     update_link: Option<String>,
+    /// The work-time limit stop last shown, so it's said once.
+    limit_shown: Option<String>,
     pairing_cancelled: Option<Arc<AtomicBool>>,
 }
 
@@ -356,15 +367,26 @@ fn apply_capture_settings(settings: &CaptureSettings) {
     if with_state(|s| s.screenshots_on.replace(enabled) == Some(false)) && enabled {
         surface_screenshots_enabled();
     }
-    use hiday_core::agent::ScreenshotGrant;
-    let grant = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(ScreenshotGrant::NotNeeded, |a| a.screenshot_grant());
-    window().set_screenshots_need_grant(grant != ScreenshotGrant::NotNeeded);
-    window().set_screenshots_noisy(grant == ScreenshotGrant::Noisy);
+    // Off the UI thread: the first answer asks GStreamer and the portal.
+    background(
+        || {
+            use hiday_core::agent::ScreenshotGrant;
+            AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(ScreenshotGrant::NotNeeded, |a| a.screenshot_grant())
+        },
+        |grant| {
+            use hiday_core::agent::ScreenshotGrant;
+            window().set_screenshots_need_grant(grant != ScreenshotGrant::NotNeeded);
+            window().set_screenshots_noisy(grant == ScreenshotGrant::Noisy);
+        },
+    );
     let notice = capture::allowed_apps_notice(settings.allowed_apps);
     let was = with_state(|s| std::mem::replace(&mut s.blocked, notice));
     if was != notice {
         clear_error();
         if notice.is_some() {
+            // The server ended the timer, not the person: no reminder to
+            // start one it would refuse.
+            with_state(|s| s.stopped_by_agent = true);
             notify(notice.unwrap_or_default());
             refresh_status();
         }
@@ -450,11 +472,10 @@ fn reminder_tick() {
         }
         let untracked_minutes = (now - since) as f64 / 60_000.0;
         match settings.delivery {
-            hiday_core::reminder::Delivery::Notification => notify(if signed_out {
-                "Not tracking time — open Hi Day and log in to start tracking."
-            } else {
-                "Not tracking time — you're not tracking time."
-            }),
+            hiday_core::reminder::Delivery::Notification => notify_titled(
+                "Not tracking time",
+                if signed_out { "Open Hi Day and log in to start tracking." } else { "You're not tracking time." },
+            ),
             hiday_core::reminder::Delivery::Alert => {
                 // One question at a time: over another, this one is dropped.
                 let w = window();
@@ -471,6 +492,7 @@ fn reminder_tick() {
 }
 
 fn apply_status(status: Status, now_ms: i64, last_project: Option<(String, Option<String>)>) {
+    let status_limit = status.limit_reached.clone();
     let w = window();
     w.set_projects_enabled(status.projects_enabled);
     w.set_offline(status.offline);
@@ -485,7 +507,7 @@ fn apply_status(status: Status, now_ms: i64, last_project: Option<(String, Optio
     }
     // Offline the server's clock is unknown: ours, offset as last seen, is the best guess.
     let now = status.server_now.unwrap_or_else(|| idle::iso_from_ms(now_ms));
-    let running = RunningTimer::from_current(&CurrentTimer { entry: status.running, now });
+    let running = RunningTimer::from_current(&CurrentTimer { entry: status.running, now, limit_reached: None });
     let crossed_midnight = running.as_ref().is_some_and(|r| !r.is_paused() && timer::started_before(&r.entry, status.day_start_ms));
     with_state(|s| {
         // Started or stopped elsewhere (the web, another device) restarts
@@ -510,6 +532,7 @@ fn apply_status(status: Status, now_ms: i64, last_project: Option<(String, Optio
     if with_state(|s| std::mem::take(&mut s.auto_start_check)) {
         auto_start_if_due();
     }
+    show_limit_stop(status_limit);
 }
 
 /// Starts the timer when the computer has just come on (or a new day has
@@ -528,6 +551,22 @@ fn auto_start_if_due() {
             }
         },
     );
+}
+
+/// The server stopped the timer at a daily or weekly limit: said once per
+/// stop (it's reported for a couple of minutes), as a dialog and a
+/// notification — and it's the agent's stop, so no reminder follows.
+fn show_limit_stop(limit: Option<hiday_core::api::LimitReached>) {
+    let key = limit.as_ref().map(|l| format!("{}:{}", l.kind, l.limit_hours));
+    if with_state(|s| std::mem::replace(&mut s.limit_shown, key.clone())) == key {
+        return;
+    }
+    let Some(limit) = limit else { return };
+    let message = limit.message();
+    with_state(|s| s.stopped_by_agent = true);
+    window().set_stopped_message(message.clone().into());
+    notify_titled("Time tracking stopped", &message);
+    show_window();
 }
 
 /// The running entry began before the organisation's day did: it's split
@@ -587,7 +626,7 @@ fn project_colour(name: &str) -> slint::Color {
 
 /// The running entry as of now, counted from its own start.
 fn running_from(entry: TimeEntry, now_ms: i64) -> Option<RunningTimer> {
-    RunningTimer::from_current(&CurrentTimer { entry: Some(entry), now: idle::iso_from_ms(now_ms) })
+    RunningTimer::from_current(&CurrentTimer { entry: Some(entry), now: idle::iso_from_ms(now_ms), limit_reached: None })
 }
 
 fn render_timer() {
@@ -1426,10 +1465,14 @@ fn show_about() {
 }
 
 fn notify(body: &str) {
-    let body = body.to_owned();
+    notify_titled("Hi Day", body);
+}
+
+fn notify_titled(title: &str, body: &str) {
+    let (title, body) = (title.to_owned(), body.to_owned());
     // D-Bus round trip: keep it off the UI thread.
     std::thread::spawn(move || {
-        let _ = notify_rust::Notification::new().summary("Hi Day").body(&body).show();
+        let _ = notify_rust::Notification::new().summary(&title).body(&body).show();
     });
 }
 
@@ -1553,10 +1596,14 @@ fn main() -> Result<(), slint::PlatformError> {
         use hiday_core::autostart;
         let forced = std::env::var("HIDAY_LAUNCH_AT_LOGIN").is_ok_and(|v| v == "1");
         if let (Some(exe), Some(config_home)) = (autostart::executable(), autostart::config_home()) {
-            if forced || autostart::installed(&exe, std::env::var_os("APPIMAGE").is_some()) {
+            let installed = autostart::installed(&exe, std::env::var_os("APPIMAGE").is_some());
+            // Only when asked for, while this is a preview beside Electron.
+            if forced || (installed && autostart::wanted(&hiday_core::data_dir())) {
                 if let Err(e) = autostart::enable(&config_home, &exe) {
                     eprintln!("could not set Hi Day to start at login: {e}");
                 }
+            } else if installed {
+                autostart::disable(&config_home);
             }
         }
     }
@@ -1601,6 +1648,7 @@ fn main() -> Result<(), slint::PlatformError> {
     main_window.on_server_save(|value| save_server(value.to_string()));
     main_window.on_server_reset(reset_server);
     main_window.on_auto_start_ok(|| window().set_auto_started("".into()));
+    main_window.on_stopped_ok(|| window().set_stopped_message("".into()));
     main_window.on_update_clicked(update_action);
     main_window.on_reminder_dismiss(|| window().set_reminder("".into()));
     main_window.on_reminder_start(|| {
@@ -1704,6 +1752,22 @@ fn main() -> Result<(), slint::PlatformError> {
                 sign_out();
             }
             TrayCommand::OpenWeb(path) => open_web(path),
+            TrayCommand::ToggleLaunchAtLogin => {
+                use hiday_core::autostart;
+                let data_dir = &core().data_dir;
+                let on = !autostart::wanted(data_dir);
+                autostart::set_wanted(data_dir, on);
+                if let (Some(exe), Some(config_home)) = (autostart::executable(), autostart::config_home()) {
+                    if on {
+                        if let Err(e) = autostart::enable(&config_home, &exe) {
+                            show_error(format!("Could not set Hi Day to start at login: {e}"));
+                        }
+                    } else {
+                        autostart::disable(&config_home);
+                    }
+                }
+                refresh_tray();
+            }
             TrayCommand::ToggleAutoStartTimer => {
                 let data_dir = &core().data_dir;
                 hiday_core::power_on::set_enabled(data_dir, !hiday_core::power_on::enabled(data_dir));

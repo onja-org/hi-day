@@ -37,6 +37,8 @@ pub struct Status {
     /// The day's finished time, per project and overall; `None` when it
     /// isn't known (an older backend, or offline on a new day).
     pub totals: Option<CompletedTotals>,
+    /// The server stopped the timer at a work-time limit (recently).
+    pub limit_reached: Option<crate::api::LimitReached>,
 }
 
 /// What one status fetch read from the server.
@@ -352,6 +354,7 @@ impl Tracker {
                     refused,
                     day_start_ms,
                     totals,
+                    limit_reached: current.limit_reached,
                 })
             }
             Err(ApiError::Unreachable(_)) => {
@@ -361,6 +364,7 @@ impl Tracker {
                 let today = day::day_key(now_ms, zone);
                 let totals = c.today.filter(|t| t.day == today).map(|t| t.totals);
                 Ok(Status {
+                    limit_reached: None,
                     day_start_ms: day::start_of_day(now_ms, zone),
                     totals,
                     projects_enabled: c.projects_enabled.unwrap_or(true),

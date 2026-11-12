@@ -69,6 +69,29 @@ pub fn enable(config_home: &Path, executable: &Path) -> std::io::Result<()> {
     crate::write_atomic(&path, wanted.as_bytes())
 }
 
+/// Whether the preview starts at login: only when someone asked for it, in
+/// the tray's Preferences. On by default it would start beside the Electron
+/// app at every login and track the same person twice. At cutover this
+/// follows Electron again: always on.
+pub fn wanted(data_dir: &Path) -> bool {
+    std::fs::read(data_dir.join("setup-state.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v.get("launchAtLogin")?.as_bool())
+        == Some(true)
+}
+
+pub fn set_wanted(data_dir: &Path, on: bool) {
+    let path = data_dir.join("setup-state.json");
+    let mut state: serde_json::Value = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}));
+    state["launchAtLogin"] = on.into();
+    let _ = crate::write_atomic(&path, state.to_string().as_bytes());
+}
+
 /// Removes the entry only if it's ours (the marker): never somebody else's.
 pub fn disable(config_home: &Path) {
     let path = file_path(config_home);

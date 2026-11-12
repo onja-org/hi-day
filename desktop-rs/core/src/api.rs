@@ -137,9 +137,36 @@ impl CompletedTotals {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CurrentTimer {
     pub entry: Option<TimeEntry>,
     pub now: String,
+    /// The server stopped the timer at a work-time limit; reported for a
+    /// couple of minutes after, so whichever client polls next hears it.
+    #[serde(default)]
+    pub limit_reached: Option<LimitReached>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LimitReached {
+    /// "daily" or "weekly".
+    pub kind: String,
+    pub limit_hours: f64,
+}
+
+impl LimitReached {
+    /// What the person is told (the Electron renderer's showTimerStoppedByLimit).
+    pub fn message(&self) -> String {
+        let (period, resets) = if self.kind == "daily" { ("today", "tomorrow") } else { ("this week", "when the week resets") };
+        let seconds = (self.limit_hours * 3600.0).round() as u64;
+        format!(
+            "You have tracked the {:02}:{:02}:{:02} your organisation allows {period}, so your timer was stopped. The time you tracked is saved. You can track again {resets}.",
+            seconds / 3600,
+            (seconds / 60) % 60,
+            seconds % 60
+        )
+    }
 }
 
 /// Why a device request failed. Mirrors the `TrackingResult` failure cases.

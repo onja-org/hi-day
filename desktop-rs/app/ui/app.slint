@@ -320,6 +320,9 @@ export component AppWindow inherits Window {
     in property <string> update-message;
     in property <string> update-action;
     callback update-clicked();
+    /// The server stopped the timer at a work-time limit: why.
+    in property <string> stopped-message;
+    callback stopped-ok();
     /// Set when the timer started by itself at power-on: what it's on.
     in property <string> auto-started;
     callback auto-start-ok();
@@ -655,6 +658,31 @@ export component AppWindow inherits Window {
                     wrap: word-wrap;
                 }
                 min-height: 64px;
+            }
+
+            if root.stopped-message != "": Rectangle {
+                background: #fdecea;
+                border-radius: 14px;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 8px;
+                    Text {
+                        text: "Your timer has stopped";
+                        color: Theme.ink;
+                        font-size: 16px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: root.stopped-message;
+                        color: Theme.ink;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    PrimaryButton {
+                        text: "OK";
+                        clicked => { root.stopped-ok(); }
+                    }
+                }
             }
 
             if root.auto-started != "": Rectangle {

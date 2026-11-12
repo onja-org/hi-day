@@ -108,6 +108,8 @@ The task line's accessible name is "Task: <name>". `ui.py click-prefix "Task: "`
 
 ## Starting the timer at power-on: `poweron.sh`
 
+While the Rust app is a preview beside Electron, starting the timer at power-on and starting at login are both **off unless switched on**. Both are in the tray's Preferences. With either on by default, both apps would track the same person at once. The script switches power-on start on first.
+
 About 40 s. It simulates a new power-on by changing the remembered boot in `setup-state.json`.
 
 - **A.** Signing in on a fresh install is a first occasion. The timer starts, and a card says so.
@@ -163,6 +165,14 @@ About a minute plus a package build. It needs no backend, and nothing is publish
 - **D.** An old build signed for its own version, offered as 9.9.9, is refused.
 
 The real channel and key are deliberately unset (`core/src/updater.rs`), so updates are off until the team decides where Rust builds live. `packaging/sign-release.sh` is the release side, for whoever holds the key.
+
+## A work-time limit: `limit.sh`
+
+About 2½ minutes. The organisation's daily limit is set 45 s above what's tracked today, and restored on exit.
+
+- **The stop:** the server stops the timer at the limit.
+- **What the person sees:** the "Your timer has stopped" card ("…your organisation allows today…") and one notification. It isn't repeated after OK.
+- **No reminder follows:** the stop was the agent's, so no "not tracking" reminder fires. Starting would be refused anyway.
 
 ## Signing out with unsent changes: `signout-warning.sh`
 
