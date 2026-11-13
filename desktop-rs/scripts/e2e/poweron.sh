@@ -34,7 +34,7 @@ mkdir -p "$(dirname "$STATE")"; echo '{"autoStartTimer":true}' > "$STATE"
 launch
 
 step "A. Signing in on a fresh install is a first occasion: the timer starts, with a card"
-ui click "Sign in" >/dev/null; wait_s 1.5
+ui click "Log in" >/dev/null; wait_s 1.5
 code=$(sed -E 's/.*code=//' "$HIDAY_E2E_OPENED" | tail -1)
 jwt=$(python3 "$D/jwt.py" "$BACKEND_ENV" "$USER_ID")
 curl -s -o /dev/null -w "   approve: HTTP %{http_code}\n" -X POST -H "Cookie: access_token=$jwt" -H "Content-Type: application/json" -d '{}' "localhost:3001/device-pairing/$code/approve"
@@ -60,12 +60,12 @@ step "E. Quitting pauses the timer, so the next power-on finds nothing running a
 # only spends the occasion: covered by power_on's unit tests.)
 new_power_on; relaunch; wait_s 2
 echo "   running: $(running), automatic starts so far: $(grep -c 'timer action: start.*(automatic)' "$OUT/poweron.log") (A, D, E)"
-ui click "OK" >/dev/null; ui click "Stop" >/dev/null; wait_s 2
+ui click "OK" >/dev/null; ui click "Stop timer" >/dev/null; wait_s 2
 
 step "F. Switched off in Preferences: a new power-on starts nothing"
 new_power_on '{"autoStartTimer": false}'; relaunch; wait_s 2
 echo "   running: $(running), card shown: $(card)"
 
 step "Sign out"
-ui click "Sign out" >/dev/null; wait_s 3
+ui click "Account menu" >/dev/null; ui click "Sign out" >/dev/null; wait_s 3
 grep "timer action" "$OUT/poweron.log" | sed 's/^[0-9.]* /   log: /'

@@ -27,10 +27,10 @@ step "Signed out"
 tray dump | sed 's/^/   /'
 
 step "Signed in, two projects tracked: recent projects, most recent first"
-ui click "Sign in" >/dev/null; wait_s 1.5
+ui click "Log in" >/dev/null; wait_s 1.5
 code=$(sed -E 's/.*code=//' "$HIDAY_E2E_OPENED" | tail -1)
 curl -s -o /dev/null -X POST -H "Cookie: access_token=$(python3 "$D/jwt.py" "$BACKEND_ENV" "$USER_ID")" -H "Content-Type: application/json" -d '{}' "localhost:3001/device-pairing/$code/approve"
-wait_s 5; ui click "$P1" >/dev/null; wait_s 2; ui click "$P2" >/dev/null; wait_s 2; ui click "Stop" >/dev/null; wait_s 20
+wait_s 5; ui click "$P1" >/dev/null; wait_s 2; ui click "$P2" >/dev/null; wait_s 2; ui click "Stop timer" >/dev/null; wait_s 20
 tray dump | sed 's/^/   /'
 
 step "A recent project starts it; the first item now reads Stop timer"
@@ -51,4 +51,4 @@ tray click "Start timer when the computer starts" >/dev/null; wait_s 1
 python3 -c "import json;print('   autoStartTimer:', json.load(open('$HOME/.config/hiday/setup-state.json')).get('autoStartTimer'))"
 
 step "Sign out… shows the window and signs out"
-tray click "Sign out…" >/dev/null; wait_s 4; echo "   signed in: $(ui dump | grep -q "push button: 'Sign out'" && echo yes || echo no)"
+tray click "Sign out…" >/dev/null; wait_s 4; echo "   signed in: $(ui dump | grep -q "push button: 'Account menu'" && echo yes || echo no)"

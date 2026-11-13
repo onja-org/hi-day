@@ -45,7 +45,7 @@ env PATH="$D/bin:$PATH" WAYLAND_DISPLAY= DESKTOP_API_URL=http://localhost:3001 H
 pid=$!; wait_s 2.5
 
 step "Sign in and start the timer before the mock's first focus event"
-ui click "Sign in" >/dev/null; wait_s 1.5
+ui click "Log in" >/dev/null; wait_s 1.5
 code=$(sed -E 's/.*code=//' "$HIDAY_E2E_OPENED" | tail -1)
 jwt=$(python3 "$D/jwt.py" "$BACKEND_ENV" "$USER_ID")
 curl -s -o /dev/null -w "   approve: HTTP %{http_code}\n" -X POST -H "Cookie: access_token=$jwt" -H "Content-Type: application/json" -d '{}' "localhost:3001/device-pairing/$code/approve"
@@ -59,7 +59,7 @@ echo "   resolver processes now: $(pgrep -f mock-resolver.mjs | wc -l) (restarte
 q "select '   heartbeat url capture: '||coalesce(\"urlCaptureStatus\"::text,'-') from devices where id='$(device)'"
 
 step "Stop and sign out → everything syncs"
-ui click "Stop" >/dev/null; wait_s 2; ui click "Sign out" >/dev/null; wait_s 6
+ui click "Stop timer" >/dev/null; wait_s 2; ui click "Account menu" >/dev/null; ui click "Sign out" >/dev/null; wait_s 6
 q "select '   '||rpad(case when private then '(private)' else host end,24)||' path='||coalesce(path,'-')||' active='||\"activeMs\"||'ms conf='||confidence||' src='||source||' private='||coalesce(private::text,'null')||' url_len='||length(url) from url_sessions where \"deviceId\"='$(device)' order by \"startedAt\""
 q "select '   private rows still carrying a url or host: '||count(*) from url_sessions where \"deviceId\"='$(device)' and private and (url<>'' or host<>'')"
 q "select '   rows with a search phrase as host: '||count(*) from url_sessions where \"deviceId\"='$(device)' and host like '% %'"

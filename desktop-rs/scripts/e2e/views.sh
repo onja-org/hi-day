@@ -20,7 +20,7 @@ running(){ ui dump | grep -cE "push button: 'Stop timer'"; }
 trap 'kill $pid 2>/dev/null' EXIT
 mkdir -p "$HOME/.config/hiday"; echo '{}' > "$HOME/.config/hiday/setup-state.json"
 env PATH="$D/bin:$PATH" WAYLAND_DISPLAY= DESKTOP_API_URL=http://localhost:3001 "$B" > "$OUT/views.log" 2>&1 & pid=$!; wait_s 3
-ui click "Sign in" >/dev/null; wait_s 1.5
+ui click "Log in" >/dev/null; wait_s 1.5
 code=$(sed -E 's/.*code=//' "$HIDAY_E2E_OPENED" | tail -1)
 curl -s -o /dev/null -X POST -H "Cookie: access_token=$(python3 "$D/jwt.py" "$BACKEND_ENV" "$USER_ID")" -H "Content-Type: application/json" -d '{}' "localhost:3001/device-pairing/$code/approve"
 wait_s 5
@@ -39,4 +39,4 @@ python3 "$D/traymenu.py" "$pid" click "Always on top (compact views)" >/dev/null
 ui click "Switch to compact view" >/dev/null; wait_s 1; echo "   $(geometry)"
 step "A question brings the full window back (a close with nothing remembered)"
 python3 "$D/close_window.py" "$pid" >/dev/null; wait_s 1.5; echo "   $(geometry); asked: $(ui dump | grep -c 'Quit Hi Day?')"
-ui click "Cancel" >/dev/null; ui click "Sign out" >/dev/null; wait_s 3
+ui click "Cancel" >/dev/null; ui click "Account menu" >/dev/null; ui click "Sign out" >/dev/null; wait_s 3

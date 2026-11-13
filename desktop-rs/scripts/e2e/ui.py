@@ -43,14 +43,17 @@ def main():
     elif cmd in ("click", "click-prefix"):
         target = sys.argv[3]
         matches = (lambda name: name.startswith(target)) if cmd == "click-prefix" else (lambda name: name == target)
-        for n, _ in walk(app):
-            if matches(n.get_name() or "") and n.get_role_name() in ("push button", "list item"):
-                ai = n.get_action_iface()
-                if ai and ai.get_n_actions() > 0:
-                    ai.do_action(0)
-                    print(f"clicked {target!r}")
-                    return
-        sys.exit(f"no clickable {target!r}")
+        # The last match: dialogs are drawn over the window and come later in
+        # the tree, so it's the one a person would see and press (the
+        # reminder's "Start timer" over the timer's, the task panel's "Close"
+        # over the title bar's).
+        hits = [n for n, _ in walk(app)
+                if matches(n.get_name() or "") and n.get_role_name() in ("push button", "list item", "check box")
+                and (n.get_action_iface() and n.get_action_iface().get_n_actions() > 0)]
+        if not hits:
+            sys.exit(f"no clickable {target!r}")
+        hits[-1].get_action_iface().do_action(0)
+        print(f"clicked {target!r}")
     elif cmd == "type":
         target, text = sys.argv[3], sys.argv[4]
         for n, _ in walk(app):

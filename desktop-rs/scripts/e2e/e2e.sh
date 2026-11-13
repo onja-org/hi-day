@@ -14,7 +14,7 @@ envs=(PATH="$D/bin:$PATH" DESKTOP_API_URL=http://localhost:3001 HIDAY_DEBUG_TIME
 [ "${1:-x11}" = x11 ] && envs+=(WAYLAND_DISPLAY=)
 env "${envs[@]}" "$B" > "$OUT/app.log" 2>&1 & pid=$!; echo "$pid" > "$OUT/app.pid"; wait_s 2
 ui(){ python3 "$D/ui.py" "$pid" "$@"; }
-ui click "Sign in" && wait_s 1.5
+ui click "Log in" && wait_s 1.5
 code=$(sed -E 's/.*code=//' "$HIDAY_E2E_OPENED" | tail -1)
 jwt=$(python3 "$D/jwt.py" "$BACKEND_ENV" "$USER_ID")
 curl -s -o /dev/null -w "approve: HTTP %{http_code}\n" -X POST -H "Cookie: access_token=$jwt" \
@@ -27,8 +27,8 @@ for i in 1 2 3; do echo "  shown $(ui dump | grep -oE "[0-9]{2}:[0-9]{2}:[0-9]{2
 cpu0=$(awk '{print $14+$15}' /proc/$pid/stat); wait_s "${HIDAY_E2E_CPU_SECONDS:-30}"; cpu1=$(awk '{print $14+$15}' /proc/$pid/stat)
 echo "CPU with timer running over ${HIDAY_E2E_CPU_SECONDS:-30}s: $(echo "scale=2; ($cpu1-$cpu0)/$(getconf CLK_TCK)/${HIDAY_E2E_CPU_SECONDS:-30}*100" | bc)% of one core"
 echo "PSS: $(awk '/^Pss:/{printf "%.1fMB", $2/1024}' /proc/$pid/smaps_rollup)"
-ui click "Stop"; wait_s 1.5
+ui click "Stop timer"; wait_s 1.5
 q "select 'last entry: '||p.name||', '||extract(epoch from te.\"endedAt\"-te.\"startedAt\")::int||'s' from time_entries te join projects p on p.id=te.\"projectId\" join memberships m on m.id=te.\"membershipId\" where m.\"userId\"='$USER_ID' order by te.\"startedAt\" desc limit 1"
-ui click "Sign out"; wait_s 2
+ui click "Account menu" >/dev/null; ui click "Sign out"; wait_s 2
 echo "data dir after sign-out: $(ls ~/.config/hiday | tr '\n' ' ')"
 kill "$pid" 2>/dev/null

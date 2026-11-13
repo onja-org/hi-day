@@ -28,16 +28,16 @@ trap 'q "update organisations set settings = settings - '"'"'projectsEnabled'"'"
 mkdir -p "$HOME/.config/hiday"; echo '{"autoStartTimer":false}' > "$HOME/.config/hiday/setup-state.json"
 proxy_up
 env PATH="$D/bin:$PATH" WAYLAND_DISPLAY= DESKTOP_API_URL=http://localhost:$PROXY_PORT "$B" > "$OUT/notices.log" 2>&1 & pid=$!; wait_s 3
-ui click "Sign in" >/dev/null; wait_s 1.5
+ui click "Log in" >/dev/null; wait_s 1.5
 code=$(sed -E 's/.*code=//' "$HIDAY_E2E_OPENED" | tail -1)
 curl -s -o /dev/null -X POST -H "Cookie: access_token=$(python3 "$D/jwt.py" "$BACKEND_ENV" "$USER_ID")" -H "Content-Type: application/json" -d '{}' "localhost:3001/device-pairing/$code/approve"
 wait_s 5
 
 step "A. Projects switched off, then on, by an admin"
 q "update organisations set settings = coalesce(settings,'{}'::jsonb) || '{\"projectsEnabled\":false}' where id='$ORG_ID'" >/dev/null; wait_s 33; shows
-ui click "OK" >/dev/null; wait_s 1
+ui click "Got it" >/dev/null; wait_s 1
 q "update organisations set settings = settings || '{\"projectsEnabled\":true}' where id='$ORG_ID'" >/dev/null; wait_s 33; shows
-ui click "OK" >/dev/null; wait_s 1
+ui click "Got it" >/dev/null; wait_s 1
 
 step "B. Offline with the last word from the server 8 days old: capture paused"
 proxy_down; wait_s 1
@@ -48,4 +48,4 @@ s['lastContactAt'] = (datetime.datetime.now(datetime.timezone.utc) - datetime.ti
 json.dump(s, open(p, 'w'))"
 wait_s 33; shows
 echo "   (back online)"; proxy_up; wait_s 33; echo "   banner after reconnecting: $(shows | grep -c 'are paused until')"
-ui click "Sign out" >/dev/null; wait_s 3
+ui click "Account menu" >/dev/null; ui click "Sign out" >/dev/null; wait_s 3

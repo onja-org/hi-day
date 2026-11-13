@@ -33,7 +33,7 @@ env PATH="$D/bin:$PATH" WAYLAND_DISPLAY= DESKTOP_API_URL=http://localhost:$PROXY
 pid=$!; wait_s 2.5
 
 step "Sign in → heartbeat"
-ui click "Sign in" >/dev/null; wait_s 1.5
+ui click "Log in" >/dev/null; wait_s 1.5
 code=$(sed -E 's/.*code=//' "$HIDAY_E2E_OPENED" | tail -1)
 jwt=$(python3 "$D/jwt.py" "$BACKEND_ENV" "$USER_ID")
 curl -s -o /dev/null -w "   approve: HTTP %{http_code}\n" -X POST -H "Cookie: access_token=$jwt" -H "Content-Type: application/json" -d '{}' "localhost:3001/device-pairing/$code/approve"
@@ -54,20 +54,20 @@ proxy_up; wait_s 36
 echo "   36s after reconnect (failed batches back off 30s): DB $(events), queued locally $(queued)"
 
 step "Stop → sampling stops"
-ui click "Stop" >/dev/null; wait_s 12
+ui click "Stop timer" >/dev/null; wait_s 12
 q "select '   samples taken after the entry ended: '||count(*) from app_events a where a.\"deviceId\"='$(device)' and a.\"sampledAt\" > (select max(\"endedAt\") from time_entries where \"deviceId\"='$(device)')"
 
 step "allowedApps = mobile_only → notice, Start refused"
 q "update organisations set settings = settings || '{\"allowedApps\":\"mobile_only\"}' where id='$ORG_ID'" >/dev/null; wait_s 17
 # (The notice has "can't" in it, so the dump prints it in double quotes.)
 ui dump | grep -E "Your organisation now tracks" | sed "s/^ */   ui: /"
-ui click "Start" >/dev/null; wait_s 1.5
+ui click "Start timer" >/dev/null; wait_s 1.5
 q "select '   running entries: '||count(*) from time_entries te join memberships m on m.id=te.\"membershipId\" where m.\"userId\"='$USER_ID' and te.\"endedAt\" is null"
 q "update organisations set settings = settings || '{\"allowedApps\":\"all\"}' where id='$ORG_ID'" >/dev/null; wait_s 17
 echo "   after restoring 'all', notice shown: $(ui dump | grep -c "Your organisation now tracks")"
 
 step "Sign out → what's queued uploads before the session is revoked"
 before=$(events); echo "   before sign-out: DB $before, queued locally $(queued)"
-ui click "Sign out" >/dev/null; wait_s 3
+ui click "Account menu" >/dev/null; ui click "Sign out" >/dev/null; wait_s 3
 echo "   after sign-out: DB $(events), queued locally $(queued)"
 grep -E "atspi (activate|initially)|unavailable|failed|capture settings: Err" "$OUT/capture.log" | sed -E "s/ — .*//" | sort | uniq -c | sed 's/^/   log: /' | head -8

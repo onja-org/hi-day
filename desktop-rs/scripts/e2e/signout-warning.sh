@@ -18,11 +18,11 @@ proxy_up(){ socat TCP-LISTEN:$PROXY_PORT,fork,reuseaddr TCP:localhost:3001 2>/de
 proxy_down(){ pkill -P "$(cat "$OUT/proxy.pid")" 2>/dev/null; kill "$(cat "$OUT/proxy.pid")" 2>/dev/null; wait_s 0.3; }
 ui(){ python3 "$D/ui.py" "$pid" "$@"; }
 warning(){ ui dump | grep -E "Not everything has been sent|timer|activity record" | grep -vE "push button|^ *label: '(Stop|Start)'" | sed "s/^ */   ui: /"; }
-signed_in(){ ui dump | grep -qE "push button: 'Sign out'" && echo yes || echo no; }
+signed_in(){ ui dump | grep -qE "push button: 'Account menu'" && echo yes || echo no; }
 entries(){ q "select coalesce(p.name,'-')||'  '||to_char(te.\"startedAt\",'HH24:MI:SS')||' → '||coalesce(to_char(te.\"endedAt\",'HH24:MI:SS'),'running') from time_entries te left join projects p on p.id=te.\"projectId\" join memberships m on m.id=te.\"membershipId\" where m.\"userId\"='$USER_ID' and te.\"startedAt\" > now() - interval '10 minutes' order by te.\"startedAt\""; }
 sign_in(){
   rm -f "$HIDAY_E2E_OPENED"
-  ui click "Sign in" >/dev/null; wait_s 1.5
+  ui click "Log in" >/dev/null; wait_s 1.5
   local code jwt; code=$(sed -E 's/.*code=//' "$HIDAY_E2E_OPENED" | tail -1)
   jwt=$(python3 "$D/jwt.py" "$BACKEND_ENV" "$USER_ID")
   curl -s -o /dev/null -X POST -H "Cookie: access_token=$jwt" -H "Content-Type: application/json" -d '{}' "localhost:3001/device-pairing/$code/approve"
@@ -38,8 +38,8 @@ sign_in
 step "Offline with a running timer, two queued timer changes and queued activity → warning"
 ui click "$P1" >/dev/null; wait_s 3
 proxy_down
-ui click "Stop" >/dev/null; wait_s 2; ui click "Start" >/dev/null; wait_s 11
-ui click "Sign out" >/dev/null; wait_s 4
+ui click "Stop timer" >/dev/null; wait_s 2; ui click "Start timer" >/dev/null; wait_s 11
+ui click "Account menu" >/dev/null; ui click "Sign out" >/dev/null; wait_s 4
 warning
 
 step "Stay signed in → warning gone, still signed in"
@@ -48,14 +48,14 @@ echo "   warning shown: $(ui dump | grep -c 'Not everything has been sent'); sig
 
 step "Reconnected → sign out sends everything first, no warning"
 proxy_up; wait_s 1
-ui click "Sign out" >/dev/null; wait_s 5
+ui click "Account menu" >/dev/null; ui click "Sign out" >/dev/null; wait_s 5
 echo "   warning shown: $(ui dump | grep -c 'Not everything has been sent'); signed in: $(signed_in)"
 entries | sed 's/^/   db: /'
 
 step "Offline again → Sign out anyway does what the warning said"
 sign_in
 ui click "$P1" >/dev/null; wait_s 3
-proxy_down; ui click "Sign out" >/dev/null; wait_s 4
+proxy_down; ui click "Account menu" >/dev/null; ui click "Sign out" >/dev/null; wait_s 4
 warning | head -2
 ui click "Sign out anyway" >/dev/null; wait_s 4
 echo "   signed in: $(signed_in); queued timer changes kept: $(python3 -c "import json;print(len(json.load(open('$HOME/.config/hiday/pending-timer-ops.json'))))" 2>/dev/null || echo 0)"
@@ -67,4 +67,4 @@ step "Same person signs in again → the queued pause ends the entry when they s
 wait_s 3; sign_in; wait_s 3
 entries | tail -1 | sed 's/^/   db: /'
 echo "   queued timer changes left: $(python3 -c "import json;print(len(json.load(open('$HOME/.config/hiday/pending-timer-ops.json'))))" 2>/dev/null || echo 0)"
-ui click "Sign out" >/dev/null; wait_s 3
+ui click "Account menu" >/dev/null; ui click "Sign out" >/dev/null; wait_s 3

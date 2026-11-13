@@ -43,7 +43,7 @@ env PATH="$D/bin:$PATH" WAYLAND_DISPLAY= DESKTOP_API_URL=http://localhost:3001 H
 pid=$!; wait_s 2.5
 
 step "Sign in and start the timer; the page is read"
-ui click "Sign in" >/dev/null; wait_s 1.5
+ui click "Log in" >/dev/null; wait_s 1.5
 code=$(sed -E 's/.*code=//' "$HIDAY_E2E_OPENED" | tail -1)
 jwt=$(python3 "$D/jwt.py" "$BACKEND_ENV" "$USER_ID")
 curl -s -o /dev/null -w "   approve: HTTP %{http_code}\n" -X POST -H "Cookie: access_token=$jwt" -H "Content-Type: application/json" -d '{}' "localhost:3001/device-pairing/$code/approve"
@@ -59,5 +59,5 @@ echo 0 > "$LOCK"; wait_s 8
 echo "   unlocked logged: $(logged 'screen unlocked'); sessions opened in all: $(logged 'url capture: Opened .*host=example.com') (expect 1)"
 
 step "Stop and sign out: the one session ends at the lock"
-ui click "Stop" >/dev/null; wait_s 2; ui click "Sign out" >/dev/null; wait_s 6
+ui click "Stop timer" >/dev/null; wait_s 2; ui click "Account menu" >/dev/null; ui click "Sign out" >/dev/null; wait_s 6
 q "select '   example.com active '||round(\"activeMs\"/1000.0)||'s, ended '||(extract(epoch from \"endedAt\")::bigint - $locked_at)||'s from the lock' from url_sessions where \"deviceId\"='$(device)' order by \"startedAt\""

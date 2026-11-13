@@ -36,14 +36,14 @@ ui(){ python3 "$D/ui.py" "$pid" "$@"; }
 # Scenario E ends with the app quit: later ones start it again if needed.
 ensure_app(){ kill -0 "$pid" 2>/dev/null || launch; }
 stop_app(){ kill -TERM "$pid" 2>/dev/null; while kill -0 "$pid" 2>/dev/null; do wait_s 0.05; done; }
-shows(){ ui dump | grep -E "label: '(You were away|Idle for|Offline|.*waiting|Timer stopped|Tracking resumed)|push button: '(Start|Stop|Keep it — I was working|Discard idle time & resume)'" | sed "s/^ */   ui: /"; }
+shows(){ ui dump | grep -E "label: '(You were away|IDLE FOR|Offline|.*waiting|Timer stopped|Tracking resumed)|push button: '(Start timer|Stop timer|Keep it — I was working|Discard idle time & resume)'" | sed "s/^ */   ui: /"; }
 
 q "update organisations set settings = coalesce(settings,'{}'::jsonb) || '{\"idleThresholdMinutes\":1}' where id='$ORG_ID'" >/dev/null
 trap 'q "update organisations set settings = settings - '"'"'idleThresholdMinutes'"'"' where id='"'"'$ORG_ID'"'"'" >/dev/null; proxy_down; kill $pid 2>/dev/null; org_settings_restore' EXIT
 : > "$OUT/app.log"; proxy_up; launch
 
 step "Sign in"
-ui click "Sign in" >/dev/null; wait_s 1.5
+ui click "Log in" >/dev/null; wait_s 1.5
 code=$(sed -E 's/.*code=//' "$HIDAY_E2E_OPENED" | tail -1)
 jwt=$(python3 "$D/jwt.py" "$BACKEND_ENV" "$USER_ID")
 curl -s -o /dev/null -w "   approve: HTTP %{http_code}\n" -X POST -H "Cookie: access_token=$jwt" -H "Content-Type: application/json" -d '{}' "localhost:3001/device-pairing/$code/approve"
@@ -84,13 +84,13 @@ step "D. Offline: stop; start other project; quit + relaunch offline; start/stop
 queued(){ python3 -c "import json;print([o['type'] for o in json.load(open('$HOME/.config/hiday/pending-timer-ops.json'))])" 2>/dev/null || echo "[]"; }
 ui click "$P1" >/dev/null; wait_s 3
 proxy_down
-ui click "Stop" >/dev/null; wait_s 1; t1=$(date +%T.%3N)
+ui click "Stop timer" >/dev/null; wait_s 1; t1=$(date +%T.%3N)
 ui click "$P2" >/dev/null; wait_s 1; t2=$(date +%T.%3N)
 shows; echo "   queued: $(queued)"
 wait_s 3; echo "   quitting (SIGTERM pauses) and relaunching while offline…"; kill -TERM "$pid"; wait_s 2; t3=$(date +%T.%3N); launch
 shows; ui dump | grep -E "list item" | sed "s/^ */   ui (from cache): /"; echo "   queued: $(queued)"
 ui click "$P1" >/dev/null; wait_s 1; t4=$(date +%T.%3N)
-wait_s 3; ui click "Stop" >/dev/null; wait_s 1; t5=$(date +%T.%3N)
+wait_s 3; ui click "Stop timer" >/dev/null; wait_s 1; t5=$(date +%T.%3N)
 shows; echo "   queued: $(queued)"
 echo "   clicked: stop ~$t1, start P2 ~$t2, quit ~<$t3, start P1 ~$t4, stop ~$t5"
 proxy_up; echo "   reconnected; waiting for the 30s refresh…"; wait_s 32
@@ -112,7 +112,7 @@ proxy_down; kill -USR1 "$pid"; wait_s 2
 echo "   queued while asleep: $(python3 -c "import json;print([o['type'] for o in json.load(open('$HOME/.config/hiday/pending-timer-ops.json'))])" 2>/dev/null || echo "[]")"
 wait_s 3; proxy_up; kill -USR2 "$pid"; wait_s 4
 shows; entries | tail -2 | sed 's/^/   db: /'
-ui click "Stop" >/dev/null; wait_s 1
+ui click "Stop timer" >/dev/null; wait_s 1
 fi
 
 if want F; then
@@ -127,21 +127,21 @@ s=$(date +%s%N); kill -TERM "$pid"; while kill -0 "$pid" 2>/dev/null; do timeout
 echo "   quit (refresh still hanging) took $(( ($(date +%s%N)-s)/1000000 )) ms"
 proxy_down; proxy_up; launch; wait_s 3
 shows; entries | tail -2 | sed 's/^/   db: /'
-ui click "Stop" >/dev/null; wait_s 1
+ui click "Stop timer" >/dev/null; wait_s 1
 fi
 
 if want G; then
 step "G. Idle past the threshold, then 'Assign to another project…': the idle time is kept on that project"
-echo 0 > "$IDLE"; ui click "Stop" >/dev/null 2>&1; wait_s 1
+echo 0 > "$IDLE"; ui click "Stop timer" >/dev/null 2>&1; wait_s 1
 ui click "$P1" >/dev/null; wait_s 64; echo 61 > "$IDLE"; wait_s 3
 echo 2 > "$IDLE"; wait_s 2
 ui click "Assign to another project…" >/dev/null; wait_s 1; ui click "$P2" >/dev/null; wait_s 3
 entries | tail -2 | sed 's/^/   db: /'
 q "select '   idle seconds kept on the new entry: '||coalesce(\"idleSeconds\"::text,'none') from time_entries te join memberships m on m.id=te.\"membershipId\" where m.\"userId\"='$USER_ID' order by te.\"startedAt\" desc limit 1"
 echo "   expected: $P2 starting where $P1 was cut, still running"
-ui click "Stop" >/dev/null; wait_s 2
+ui click "Stop timer" >/dev/null; wait_s 2
 
 fi
 step "Sign out"
-stop_app; launch; ui click "Sign out" >/dev/null; wait_s 2
+stop_app; launch; ui click "Account menu" >/dev/null; ui click "Sign out" >/dev/null; wait_s 2
 grep -vE "^\s*$" "$OUT/app.log" | grep -v "^[0-9]*\.[0-9]* (timer|idle)" | sed 's/^/   log: /' | head -10

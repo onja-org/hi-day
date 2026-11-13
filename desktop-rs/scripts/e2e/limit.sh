@@ -29,17 +29,17 @@ env PATH="$D/bin:$PATH" WAYLAND_DISPLAY= DESKTOP_API_URL=http://localhost:3001 H
 dbus-monitor --session "interface='org.freedesktop.Notifications',member='Notify'" > "$OUT/notify.log" 2>&1 & mon=$!
 
 step "Start with 45 s left of today's limit (${tracked}s tracked, limit ${limit} h)"
-ui click "Sign in" >/dev/null; wait_s 1.5
+ui click "Log in" >/dev/null; wait_s 1.5
 code=$(sed -E 's/.*code=//' "$HIDAY_E2E_OPENED" | tail -1)
 curl -s -o /dev/null -X POST -H "Cookie: access_token=$(python3 "$D/jwt.py" "$BACKEND_ENV" "$USER_ID")" -H "Content-Type: application/json" -d '{}' "localhost:3001/device-pairing/$code/approve"
 wait_s 5; ui click "$P1" >/dev/null; wait_s 80
 
 step "The server stops it at the limit: said once, with a notification"
-ui dump | grep -E "Your timer has stopped|your organisation allows today|push button: '(Start|Stop)'" | sed "s/^ */   ui: /"
+ui dump | grep -E "Your timer has stopped|your organisation allows today|push button: '(Start timer|Stop timer)'" | sed "s/^ */   ui: /"
 echo "   'Time tracking stopped' notifications: $(grep -c 'Time tracking stopped' "$OUT/notify.log") (dbus-monitor shows each twice)"
-ui click "OK" >/dev/null; wait_s 40
-echo "   said again after OK: $(ui dump | grep -c 'Your timer has stopped')"
+ui click "Dismiss" >/dev/null; wait_s 40
+echo "   said again after Dismiss: $(ui dump | grep -c 'Your timer has stopped')"
 
 step "No reminder to start a timer the server would refuse (interval 1 min)"
-echo "   reminders: $(ui dump | grep -c "You're not tracking time") card, $(grep -c 'Not tracking time' "$OUT/notify.log") notifications"
-ui click "Sign out" >/dev/null; wait_s 3
+echo "   reminders: $(ui dump | grep -c "You.re not tracking time") card, $(grep -c 'Not tracking time' "$OUT/notify.log") notifications"
+ui click "Account menu" >/dev/null; ui click "Sign out" >/dev/null; wait_s 3

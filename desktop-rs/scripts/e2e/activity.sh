@@ -40,7 +40,7 @@ trap 'q "update organisations set settings = jsonb_set(settings, '"'"'{activityT
 proxy_up; launch
 
 step "Sign in"
-ui click "Sign in" >/dev/null; wait_s 1.5
+ui click "Log in" >/dev/null; wait_s 1.5
 code=$(sed -E 's/.*code=//' "$HIDAY_E2E_OPENED" | tail -1)
 jwt=$(python3 "$D/jwt.py" "$BACKEND_ENV" "$USER_ID")
 curl -s -o /dev/null -w "   approve: HTTP %{http_code}\n" -X POST -H "Cookie: access_token=$jwt" -H "Content-Type: application/json" -d '{}' "localhost:3001/device-pairing/$code/approve"
@@ -50,12 +50,12 @@ step "A. A busy period, then an idle one, then Stop mid-period (expect ~100%, ~0
 t=$(mark)
 ui click "$P1" >/dev/null
 wait_s 12.4; echo 5 > "$IDLE"; wait_s 12; echo 0 > "$IDLE"; wait_s 4
-ui click "Stop" >/dev/null; wait_s 5
+ui click "Stop timer" >/dev/null; wait_s 5
 show "$t"
 
 step "B. Offline: a period closes and waits in SQLite, then uploads on reconnect"
 t=$(mark); before=$(samples)
-ui click "Start" >/dev/null; wait_s 1; proxy_down; wait_s 13
+ui click "Start timer" >/dev/null; wait_s 1; proxy_down; wait_s 13
 echo "   while offline: DB $(samples) (was $before), queued locally $(queued)"
 proxy_up; wait_s 36
 echo "   36s after reconnect (failed batches back off 30s): DB $(samples), queued locally $(queued)"
@@ -72,7 +72,7 @@ step "D. Sleep mid-period: the period ends where measuring stopped"
 t=$(mark)
 ui click "$P1" >/dev/null; wait_s 5
 kill -USR1 $pid; wait_s 8; kill -USR2 $pid; wait_s 3
-ui click "Stop" >/dev/null 2>&1; wait_s 5
+ui click "Stop timer" >/dev/null 2>&1; wait_s 5
 show "$t"
 
 step "E. Record activity switched off, then on, while the timer runs: the entry splits at each change, no samples while off"
@@ -93,12 +93,12 @@ echo "   began before the switch-off: $(logged "$t_utc" "$switch_utc") measured,
 echo "   began after it, before the agent noticed: $(logged "$switch_utc" "$off_utc") measured, $(stored "$switch_utc" "$off_utc") in DB (expect 0)"
 echo "   samples while off: $(( $(samples) - before )) (DB) — expect 0"
 setting true; wait_s 17; wait_s 13
-ui click "Stop" >/dev/null 2>&1; wait_s 5
+ui click "Stop timer" >/dev/null 2>&1; wait_s 5
 show "$t"
 q "select '   entry: '||to_char(\"startedAt\",'HH24:MI:SS')||' → '||coalesce(to_char(\"endedAt\",'HH24:MI:SS'),'running') from time_entries where \"deviceId\"='$(device)' and \"startedAt\" >= '$t' order by \"startedAt\""
 
 step "Sign out"
-ui click "Sign out" >/dev/null; wait_s 3
+ui click "Account menu" >/dev/null; ui click "Sign out" >/dev/null; wait_s 3
 echo "   queued locally after sign-out: $(queued)"
 grep -E "^activity" "$OUT/activity.log" | wc -l | sed 's/^/   samples logged: /'
 grep -E "activity: |panicked" "$OUT/activity.log" | sort | uniq -c | head -5 | sed 's/^/   log: /'

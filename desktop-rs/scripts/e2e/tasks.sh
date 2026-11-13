@@ -35,7 +35,7 @@ trap 'kill $pid 2>/dev/null; wait_s 0.5; remove_tasks' EXIT
 launch
 
 step "Sign in"
-ui click "Sign in" >/dev/null; wait_s 1.5
+ui click "Log in" >/dev/null; wait_s 1.5
 code=$(sed -E 's/.*code=//' "$HIDAY_E2E_OPENED" | tail -1)
 jwt=$(python3 "$D/jwt.py" "$BACKEND_ENV" "$USER_ID")
 curl -s -o /dev/null -w "   approve: HTTP %{http_code}\n" -X POST -H "Cookie: access_token=$jwt" -H "Content-Type: application/json" -d '{}' "localhost:3001/device-pairing/$code/approve"
@@ -49,16 +49,16 @@ ui click-prefix "Task: " >/dev/null; wait_s 2; shows
 ui click "E2E task Alpha" >/dev/null; wait_s 3; shows; entries
 
 step "C. Choosing one while stopped is what play starts on"
-ui click "Stop" >/dev/null; wait_s 2
+ui click "Stop timer" >/dev/null; wait_s 2
 ui click-prefix "Task: " >/dev/null; wait_s 2; ui click "E2E task Beta" >/dev/null; wait_s 1; shows
-ui click "Start" >/dev/null; wait_s 3; shows; entries | tail -1
+ui click "Start timer" >/dev/null; wait_s 3; shows; entries | tail -1
 
 step "D. After a relaunch, play resumes the last project's task"
-ui click "Stop" >/dev/null; wait_s 2
+ui click "Stop timer" >/dev/null; wait_s 2
 kill -TERM $pid; while kill -0 $pid 2>/dev/null; do wait_s 0.05; done
 launch; wait_s 3; shows
-ui click "Start" >/dev/null; wait_s 3; entries | tail -1
+ui click "Start timer" >/dev/null; wait_s 3; entries | tail -1
 
 step "Sign out"
-ui click "Stop" >/dev/null 2>&1; wait_s 2; ui click "Sign out" >/dev/null; wait_s 3
+ui click "Stop timer" >/dev/null 2>&1; wait_s 2; ui click "Account menu" >/dev/null; ui click "Sign out" >/dev/null; wait_s 3
 grep -E "timer action|panicked|could not list" "$OUT/tasks.log" | sed 's/^[0-9.]* /   log: /'

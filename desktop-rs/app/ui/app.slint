@@ -1,22 +1,63 @@
-import { ListView, AboutSlint, Spinner, Palette, LineEdit, CheckBox } from "std-widgets.slint";
-// The brand's body font (frontend/src/app/fonts, OFL), bundled so every
-// system draws the same text and none depends on what fonts it has.
+import { ListView, AboutSlint, Palette } from "std-widgets.slint";
+// The brand's three typefaces (frontend/src/app/fonts, OFL), as static
+// weights cut from the web app's variable fonts, bundled so every system
+// draws the same text and none depends on what fonts it has:
+// Bricolage Grotesque for titles, Figtree for text, JetBrains Mono for
+// every clock and number.
+import "fonts/BricolageGrotesque-ExtraBold.ttf";
 import "fonts/Figtree-Regular.ttf";
+import "fonts/Figtree-Medium.ttf";
 import "fonts/Figtree-SemiBold.ttf";
 import "fonts/Figtree-Bold.ttf";
 import "fonts/Figtree-ExtraBold.ttf";
+import "fonts/JetBrainsMono-Medium.ttf";
+import "fonts/JetBrainsMono-Bold.ttf";
 
-// Brand tokens, from desktop/src/renderer/styles.css.
+// The design is desktop/src/renderer (index.html, styles.css): every size,
+// colour and icon below is taken from there, so the two agents look alike.
+
+// The brand guide's palette, as styles.css's :root has it. Pairing rule:
+// ink text on every bright; chalk text only on ink and volt.
 global Theme {
     out property <color> ink: #121117;
+    out property <color> ink-raised: #1e1c25;
+    out property <color> ink-soft: #c9c6d1;
     out property <color> ink-muted: #4a4852;
     out property <color> chalk: #f8f6f1;
-    out property <color> line: #e4e1d9;
-    out property <color> volt: #3d5afe;
     out property <color> sun: #ffc72c;
+    out property <color> sun-tint: #fff0c4;
+    out property <color> volt: #3d5afe;
+    out property <color> volt-light: #8a9bff;
     out property <color> mint: #2bd99f;
     out property <color> punch: #ff4f33;
     out property <color> error: #b42318;
+    out property <color> white: #ffffff;
+    /// rgb(18 17 23 / 0.55): behind every dialog.
+    out property <color> scrim: #1211178c;
+    /// rgb(18 17 23 / 0.1) and 0.25: hovers.
+    out property <color> hover: #1211171a;
+    out property <color> hover-border: #12111740;
+    out property <string> display: "Bricolage Grotesque";
+    out property <string> data: "JetBrains Mono";
+}
+
+// Electron's SVG paths, verbatim (24-unit boxes unless noted).
+global Icons {
+    out property <string> play: "M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z";
+    out property <string> stop: "M8 5h8a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3z";
+    out property <string> row-play: "M7 4.5v15l13-7.5z";
+    out property <string> minimise: "M5 12h14";
+    out property <string> close: "M6 6l12 12M18 6L6 18";
+    out property <string> search: "M18 11A7 7 0 1 1 4 11A7 7 0 1 1 18 11ZM20 20l-4-4";
+    out property <string> check: "M5 12l5 5L20 7";
+    out property <string> to-compact: "M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7";
+    out property <string> to-mini: "M9 9H4m5 0V4m0 5L3 3m6 12H4m5 0v5m0-5l-6 6m12-6h5m-5 0v5m0-5l6 6m-6-12h5m-5 0V4m0 5l6-6";
+    out property <string> shrink: "M9 9H4m5 0V4m0 5L3 3m12 6h5m-5 0V4m0 5l6-6M9 15H4m5 0v5m0-5l-6 6m12-6h5m-5 0v5m0-5l6 6";
+    out property <string> expand: "M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7";
+    out property <string> grow: "M14 4h6v6M20 4l-8 8";
+    // 256-unit boxes (Phosphor, filled).
+    out property <string> moon: "M233.54,142.23a8,8,0,0,0-8-2,88.08,88.08,0,0,1-109.8-109.8,8,8,0,0,0-10-10,104.84,104.84,0,0,0-52.91,37.13,104,104,0,0,0,144.8,144.8,104.84,104.84,0,0,0,37.13-52.91A8,8,0,0,0,233.54,142.23Z";
+    out property <string> info: "M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm16-40a8,8,0,0,1-8,8,16,16,0,0,1-16-16V128a8,8,0,0,1,0-16,16,16,0,0,1,16,16v40A8,8,0,0,1,144,176ZM112,84a12,12,0,1,1,12,12A12,12,0,0,1,112,84Z";
 }
 
 export struct ProjectItem {
@@ -28,70 +69,6 @@ export struct ProjectItem {
     today: string,
 }
 
-component PrimaryButton inherits Rectangle {
-    in property <string> text;
-    in property <bool> danger: false;
-    in property <bool> enabled: true;
-    callback clicked();
-    accessible-role: button;
-    accessible-label: root.text;
-    accessible-enabled: root.enabled;
-    accessible-action-default => { if root.enabled { root.clicked(); } }
-    height: 44px;
-    border-radius: 10px;
-    background: !root.enabled ? Theme.line : root.danger ? Theme.punch : touch.has-hover ? #2f49e0 : Theme.volt;
-    Text {
-        text: root.text;
-        color: white;
-        font-size: 15px;
-        font-weight: 600;
-    }
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-component SecondaryButton inherits Rectangle {
-    in property <string> text;
-    in property <bool> enabled: true;
-    callback clicked();
-    accessible-role: button;
-    accessible-label: root.text;
-    accessible-enabled: root.enabled;
-    accessible-action-default => { if root.enabled { root.clicked(); } }
-    height: 40px;
-    border-radius: 10px;
-    border-width: 1px;
-    border-color: Theme.line;
-    background: touch.has-hover ? #f1efe9 : white;
-    Text {
-        text: root.text;
-        color: root.enabled ? Theme.ink : Theme.ink-muted;
-        font-size: 14px;
-        font-weight: 600;
-    }
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-component LinkText inherits Text {
-    callback clicked();
-    accessible-role: button;
-    accessible-label: root.text;
-    accessible-action-default => { root.clicked(); }
-    color: touch.has-hover ? Theme.volt : Theme.ink-muted;
-    font-size: 13px;
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
 export struct TaskItem {
     id: string,
     name: string,
@@ -100,35 +77,164 @@ export struct TaskItem {
     selected: bool,
 }
 
-component TaskRow inherits Rectangle {
-    in property <TaskItem> task;
+/// A stroked icon from an Electron SVG: `commands` on a 24-unit box,
+/// `weight` its stroke-width there.
+component Icon inherits Path {
+    in property <length> size: 16px;
+    in property <float> weight: 2.5;
+    width: root.size;
+    height: root.size;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: Theme.ink;
+    stroke-width: root.size * root.weight / 24;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    accessible-role: none;
+}
+
+/// A filled icon: the play/stop glyph and the row's play (24-unit box),
+/// or a Phosphor glyph (256).
+component Glyph inherits Path {
+    in property <length> size: 24px;
+    in property <float> box: 24;
+    width: root.size;
+    height: root.size;
+    viewbox-width: root.box;
+    viewbox-height: root.box;
+    fill: Theme.ink;
+    accessible-role: none;
+}
+
+/// The brand mark (120-unit box): the app icon on sun, or the title bar's
+/// inverse on ink.
+component Mark inherits Rectangle {
+    in property <bool> ink;
+    in property <length> size: 44px;
+    width: root.size;
+    height: root.size;
+    border-radius: root.size * 28 / 120;
+    background: root.ink ? Theme.ink : Theme.sun;
+    accessible-role: none;
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 120;
+        viewbox-height: 120;
+        commands: "M24 84 A36 36 0 0 1 96 84 Z";
+        fill: root.ink ? Theme.sun : Theme.ink;
+    }
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 120;
+        viewbox-height: 120;
+        commands: "M60 40 V30 M91.1 52.9 L98.2 45.8 M28.9 52.9 L21.8 45.8";
+        stroke: root.ink ? Theme.sun : Theme.ink;
+        stroke-width: root.size * (root.ink ? 10 : 8) / 120;
+        stroke-line-cap: round;
+    }
+    if !root.ink: Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 120;
+        viewbox-height: 120;
+        commands: "M60 84 V62 M60 84 L75 74";
+        stroke: Theme.sun;
+        stroke-width: root.size * 6 / 120;
+        stroke-line-cap: round;
+    }
+    if !root.ink: Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 120;
+        viewbox-height: 120;
+        commands: "M30 100 H90";
+        stroke: Theme.punch;
+        stroke-width: root.size * 8 / 120;
+        stroke-line-cap: round;
+    }
+}
+
+/// `.button` and its kinds: "sun", "primary" (volt), "secondary" (white),
+/// "ghost" (no border or fill) and "quiet"; `small` is `.button-small`.
+component Button inherits Rectangle {
+    in property <string> text;
+    in property <string> kind: "sun";
+    in property <bool> small;
+    in property <bool> enabled: true;
     callback clicked();
-    accessible-role: list-item;
-    accessible-label: root.task.name;
-    accessible-item-selected: root.task.selected;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    property <color> face: root.kind == "sun" ? Theme.sun : root.kind == "primary" ? Theme.volt : root.kind == "secondary" ? Theme.white : root.kind == "quiet" ? #efefef : transparent;
+    height: root.small ? 28px : 45px;
+    min-width: label.preferred-width + (root.small ? 24px : 34px);
+    horizontal-stretch: root.small ? 0 : 1;
+    border-radius: root.small ? 10px : 14px;
+    border-width: root.small ? 2px : 3px;
+    border-color: root.kind == "ghost" ? transparent : Theme.ink;
+    background: !touch.has-hover || !root.enabled ? root.face : root.kind == "ghost" ? Theme.hover : root.face.darker(0.06);
+    opacity: root.enabled ? 1 : 0.5;
+    label := Text {
+        text: root.text;
+        font-size: root.small ? 12px : 14px;
+        font-weight: 800;
+        color: root.kind == "primary" ? Theme.chalk : Theme.ink;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// `.link-button`: underlined text.
+component LinkButton inherits Text {
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.text;
     accessible-action-default => { root.clicked(); }
-    min-height: 40px;
+    color: Theme.ink;
+    font-size: 13px;
+    font-weight: 600;
+    // Drawn: Slint's Text has no underline.
+    Rectangle {
+        y: parent.height - 2px;
+        height: 1px;
+        background: Theme.ink;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// `.titlebar-button`: 36×32, a faint hover.
+component BarButton inherits Rectangle {
+    in property <string> icon;
+    in property <length> icon-size: 14px;
+    in property <float> weight: 3;
+    in property <string> label;
+    in property <color> stroke: Theme.ink;
+    in property <color> hover: Theme.hover;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    width: 36px;
+    height: 32px;
     border-radius: 8px;
-    background: root.task.selected ? #eef1ff : touch.has-hover ? #f1efe9 : transparent;
-    VerticalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        padding-top: 6px;
-        padding-bottom: 6px;
-        alignment: center;
-        Text {
-            text: root.task.name;
-            color: Theme.ink;
-            font-size: 14px;
-            font-weight: root.task.selected ? 600 : 400;
-            overflow: elide;
-        }
-        if root.task.detail != "": Text {
-            text: root.task.detail;
-            color: Theme.ink-muted;
-            font-size: 12px;
-            overflow: elide;
-        }
+    background: touch.has-hover ? root.hover : transparent;
+    Icon {
+        commands: root.icon;
+        size: root.icon-size;
+        weight: root.weight;
+        stroke: root.stroke;
     }
     touch := TouchArea {
         mouse-cursor: pointer;
@@ -136,8 +242,236 @@ component TaskRow inherits Rectangle {
     }
 }
 
-/// A small icon-like button for the compact views.
-/// A small drawn ▾/▴: the bundled font has no arrows (see SmallButton).
+/// `.banner`: sun-tint with an ink border; any actions go below the text.
+component Banner inherits Rectangle {
+    in property <string> text;
+    in property <string> title;
+    background: Theme.sun-tint;
+    border-width: 2px;
+    border-color: Theme.ink;
+    border-radius: 14px;
+    VerticalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 8px;
+        if root.title != "": Text {
+            text: root.title;
+            color: Theme.ink;
+            font-size: 13px;
+            font-weight: 800;
+            wrap: word-wrap;
+        }
+        Text {
+            text: root.text;
+            color: Theme.ink;
+            font-size: 13px;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        @children
+    }
+}
+
+/// `.banner-actions`: small buttons in a row.
+component BannerActions inherits HorizontalLayout {
+    spacing: 6px;
+    alignment: start;
+}
+
+/// `.error-text`.
+component ErrorText inherits Text {
+    color: Theme.error;
+    font-size: 13px;
+    font-weight: 600;
+    wrap: word-wrap;
+}
+
+/// `.search-field`: a magnifier and a borderless input in a white box.
+component SearchField inherits Rectangle {
+    in property <string> placeholder;
+    in-out property <string> text;
+    callback edited(string);
+    height: 44px;
+    border-width: 3px;
+    border-color: Theme.ink;
+    border-radius: 14px;
+    background: Theme.white;
+    // :focus-within: a volt ring, 2px outside.
+    Rectangle {
+        x: -5px;
+        y: -5px;
+        width: parent.width + 10px;
+        height: parent.height + 10px;
+        border-radius: 19px;
+        border-width: 3px;
+        border-color: input.has-focus ? Theme.volt : transparent;
+    }
+    HorizontalLayout {
+        padding-left: 15px;
+        padding-right: 15px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Icon { commands: Icons.search; size: 16px; weight: 2.5; }
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            if input.text == "": Text {
+                x: 0;
+                width: parent.width;
+                text: root.placeholder;
+                color: Theme.ink-muted;
+                font-size: 14px;
+                font-weight: 500;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            input := TextInput {
+                text <=> root.text;
+                x: 0;
+                width: parent.width;
+                color: Theme.ink;
+                font-size: 14px;
+                font-weight: 500;
+                vertical-alignment: center;
+                single-line: true;
+                accessible-label: root.placeholder;
+                edited => { root.edited(self.text); }
+            }
+        }
+    }
+}
+
+/// The dialogs' scrim: covers the whole window, title bar included, so
+/// nothing behind it can be clicked.
+component Scrim inherits Rectangle {
+    background: Theme.scrim;
+    TouchArea { }
+}
+
+/// `.close-prompt-card`: chalk, an ink border and a hard ink shadow below,
+/// 16px from the window's edges. `centred` is `.reminder-card` and
+/// `.timer-blocked-card`: at most 300px wide, centred, with the mark.
+component Card inherits Rectangle {
+    in property <bool> centred;
+    in property <string> title;
+    property <length> card-width: root.centred ? min(300px, root.width - 32px) : root.width - 32px;
+    property <length> card-x: (root.width - root.card-width) / 2;
+    property <length> card-y: (root.height - body.preferred-height) / 2;
+    Rectangle {
+        x: root.card-x;
+        y: root.card-y + 6px;
+        width: root.card-width;
+        height: body.preferred-height;
+        border-radius: 18px;
+        background: Theme.ink;
+    }
+    Rectangle {
+        x: root.card-x;
+        y: root.card-y;
+        width: root.card-width;
+        height: body.preferred-height;
+        border-radius: 18px;
+        border-width: 3px;
+        border-color: Theme.ink;
+        background: Theme.chalk;
+        accessible-role: groupbox;
+        accessible-label: root.title;
+        body := VerticalLayout {
+            padding: 21px; // 18px inside the 3px border
+            spacing: 12px;
+            if root.centred: HorizontalLayout {
+                alignment: center;
+                Mark { size: 44px; }
+            }
+            Text {
+                text: root.title;
+                color: Theme.ink;
+                font-family: Theme.display;
+                font-size: 22px;
+                font-weight: 800;
+                letter-spacing: -0.66px;
+                wrap: word-wrap;
+                horizontal-alignment: root.centred ? center : left;
+            }
+            @children
+        }
+    }
+}
+
+/// `.close-prompt-message`.
+component CardText inherits Text {
+    in property <bool> centred;
+    color: Theme.ink-muted;
+    font-size: 14px;
+    wrap: word-wrap;
+    horizontal-alignment: root.centred ? center : left;
+}
+
+/// `.close-prompt-actions`: stacked, 8px apart, 4px below the text.
+component CardActions inherits VerticalLayout {
+    spacing: 8px;
+    padding-top: 4px;
+}
+
+/// `.centred-icon`: a sun tile with an ink border, holding a 256-unit glyph.
+component CentredIcon inherits Rectangle {
+    in property <string> glyph;
+    in property <length> glyph-size: 24px;
+    width: 52px;
+    height: 52px;
+    border-radius: 16px;
+    border-width: 3px;
+    border-color: Theme.ink;
+    background: Theme.sun;
+    accessible-role: none;
+    Glyph {
+        commands: root.glyph;
+        box: 256;
+        size: root.glyph-size;
+    }
+}
+
+/// `.centred-title`.
+component CentredTitle inherits Text {
+    color: Theme.ink;
+    font-family: Theme.display;
+    font-size: 24px;
+    font-weight: 800;
+    letter-spacing: -0.72px;
+    horizontal-alignment: center;
+    wrap: word-wrap;
+}
+
+/// `.centred-message`.
+component CentredMessage inherits Text {
+    color: Theme.ink-muted;
+    font-size: 14px;
+    wrap: word-wrap;
+    horizontal-alignment: center;
+}
+
+/// `.stat-label`: small capitals on ink.
+component StatLabel inherits Text {
+    color: Theme.ink-soft;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.8px;
+    accessible-role: none;
+}
+
+/// The figure under a `.stat-label`.
+component StatValue inherits Text {
+    color: Theme.chalk;
+    font-family: Theme.data;
+    font-size: 15px;
+    font-weight: 500;
+    accessible-role: none;
+}
+
+/// A small drawn ▾/▴: the bundled fonts have no arrows.
 component Chevron inherits Path {
     in property <bool> up;
     in property <color> color: Theme.ink-muted;
@@ -146,159 +480,253 @@ component Chevron inherits Path {
     viewbox-width: 8;
     viewbox-height: 5;
     stroke: root.color;
-    stroke-width: 1.4px;
-    commands: root.up ? "M 0.7 4.3 L 4 1 L 7.3 4.3" : "M 0.7 0.7 L 4 4 L 7.3 0.7";
+    stroke-width: 1.6px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    commands: root.up ? "M 0.8 4.2 L 4 1 L 7.2 4.2" : "M 0.8 0.8 L 4 4 L 7.2 0.8";
+    accessible-role: none;
 }
 
-/// The compact views' buttons. Their symbols are drawn, not typed: the
-/// bundled font has no ■ ▶ ⤢, and a system without a font that does would
-/// show boxes (or, under Wine, fail to find any fallback at all).
-component SmallButton inherits Rectangle {
-    // "play" | "stop" | "shrink" | "expand" | "grow"
-    in property <string> icon;
+/// The timer's play/stop: one control, two faces.
+component Toggle inherits Rectangle {
+    in property <bool> live;
+    in property <length> glyph-size: 24px;
     in property <string> label;
+    in property <bool> enabled: true;
     callback clicked();
     accessible-role: button;
     accessible-label: root.label;
-    accessible-action-default => { root.clicked(); }
-    min-width: 28px;
-    min-height: 28px;
-    border-radius: 8px;
-    background: touch.has-hover ? #2a2933 : transparent;
-    if root.icon == "play": Path {
-        width: 12px;
-        height: 12px;
-        viewbox-width: 12;
-        viewbox-height: 12;
-        fill: white;
-        commands: "M 2 0.5 L 11 6 L 2 11.5 Z";
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    border-width: 3px;
+    border-color: Theme.chalk;
+    background: root.live ? Theme.volt : Theme.sun;
+    opacity: root.enabled ? 1 : 0.5;
+    Glyph {
+        commands: root.live ? Icons.stop : Icons.play;
+        size: root.glyph-size;
     }
-    if root.icon == "stop": Rectangle {
-        width: 10px;
-        height: 10px;
-        border-radius: 1.5px;
-        background: white;
-    }
-    if root.icon == "shrink": Rectangle {
-        width: 8px;
-        height: 8px;
-        border-width: 1.5px;
-        border-color: white;
-        border-radius: 1px;
-    }
-    if root.icon == "grow": Path {
-        width: 8px;
-        height: 8px;
-        viewbox-width: 8;
-        viewbox-height: 8;
-        stroke: white;
-        stroke-width: 1.5px;
-        commands: "M 4 0.5 L 4 7.5 M 0.5 4 L 7.5 4";
-    }
-    if root.icon == "expand": Path {
-        width: 12px;
-        height: 12px;
-        viewbox-width: 12;
-        viewbox-height: 12;
-        stroke: white;
-        stroke-width: 1.5px;
-        commands: "M 7 1 L 11 1 L 11 5 M 11 1 L 7 5 M 5 11 L 1 11 L 1 7 M 1 11 L 5 7";
-    }
-    touch := TouchArea {
+    TouchArea {
+        enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
 }
 
+/// A row of the project list (renderer.ts renderProjects): a play tile —
+/// level bars while it runs — the name with its client, and today's time.
 component ProjectRow inherits Rectangle {
     in property <ProjectItem> project;
-    in property <bool> selected;
-    in property <bool> tracking;
+    /// The project the timer is on, running or just stopped on it.
+    in property <bool> current;
+    in property <bool> running;
+    in property <bool> enabled: true;
     callback clicked();
     accessible-role: list-item;
     accessible-label: root.project.name;
-    accessible-item-selected: root.selected;
-    accessible-action-default => { root.clicked(); }
-    height: 52px;
-    border-radius: 10px;
-    background: root.selected ? #eef1ff : touch.has-hover ? #f1efe9 : transparent;
-    HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 28px;
-        spacing: 12px;
-        VerticalLayout {
-            alignment: center;
-            Rectangle {
-                width: 10px;
-                height: 10px;
-                border-radius: 5px;
-                background: root.project.colour;
+    accessible-description: (root.running ? "Stop tracking " : "Track ") + root.project.name;
+    accessible-item-selected: root.current;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    height: 54px; // 48px, and the list's 6px gap
+    Rectangle {
+        y: 0;
+        height: 48px;
+        border-radius: 14px;
+        border-width: 3px;
+        border-color: root.current ? Theme.ink : touch.has-hover && root.enabled ? Theme.hover-border : transparent;
+        background: root.current ? Theme.sun-tint : Theme.white;
+        opacity: root.enabled ? 1 : 0.5;
+        HorizontalLayout {
+            padding-left: 11px;
+            padding-right: 15px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    border-radius: 8px;
+                    border-width: 2px;
+                    border-color: Theme.ink;
+                    background: root.running ? Theme.mint : root.current ? Theme.sun : Theme.chalk;
+                    if !root.running: Glyph {
+                        commands: Icons.row-play;
+                        size: 12px;
+                    }
+                    if root.running: HorizontalLayout {
+                        alignment: center;
+                        spacing: 3px;
+                        for h in [10px, 14px, 8px]: VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 3px;
+                                height: h;
+                                border-radius: 2px;
+                                background: Theme.ink;
+                            }
+                        }
+                    }
+                }
             }
-        }
-        VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 1;
             Text {
-                text: root.project.name;
+                horizontal-stretch: 1;
+                text: root.project.client != "" ? root.project.name + " (" + root.project.client + ")" : root.project.name;
                 color: Theme.ink;
                 font-size: 14px;
-                font-weight: root.selected ? 600 : 400;
+                font-weight: root.current ? 800 : 600;
                 overflow: elide;
+                vertical-alignment: center;
+                accessible-role: none;
             }
-            if root.project.client != "": Text {
-                text: root.project.client;
+            Text {
+                text: root.project.today;
+                color: root.current ? Theme.ink : Theme.ink-muted;
+                font-family: Theme.data;
+                font-size: 13px;
+                font-weight: root.current ? 700 : 500;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+        touch := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
+/// A row of the task panel.
+component TaskRow inherits Rectangle {
+    in property <TaskItem> task;
+    callback clicked();
+    accessible-role: list-item;
+    accessible-label: root.task.name;
+    accessible-item-selected: root.task.selected;
+    accessible-action-default => { root.clicked(); }
+    height: inner.preferred-height + 6px;
+    Rectangle {
+        y: 0;
+        height: parent.height - 6px;
+        border-radius: 14px;
+        border-width: 3px;
+        border-color: root.task.selected ? Theme.ink : touch.has-hover ? Theme.hover-border : transparent;
+        background: root.task.selected ? Theme.sun-tint : Theme.white;
+        inner := VerticalLayout {
+            padding-left: 15px;
+            padding-right: 15px;
+            padding-top: 13px;
+            padding-bottom: 13px;
+            spacing: 2px;
+            Text {
+                text: root.task.name;
+                color: Theme.ink;
+                font-size: 13.33px;
+                font-weight: 700;
+                overflow: elide;
+                accessible-role: none;
+            }
+            if root.task.detail != "": Text {
+                text: root.task.detail;
                 color: Theme.ink-muted;
                 font-size: 12px;
                 overflow: elide;
+                accessible-role: none;
+            }
+        }
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
+/// `.close-prompt-remember`: a checkbox drawn as Chromium draws one with
+/// `accent-color: ink`.
+component Remember inherits Rectangle {
+    in property <string> text;
+    in-out property <bool> checked;
+    accessible-role: checkbox;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.checked = !root.checked; }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                border-radius: 3px;
+                border-width: root.checked ? 0 : 1px;
+                border-color: #767676;
+                background: root.checked ? Theme.ink : Theme.white;
+                if root.checked: Icon {
+                    commands: Icons.check;
+                    size: 12px;
+                    weight: 3.5;
+                    stroke: Theme.white;
+                }
             }
         }
         Text {
-            text: root.project.today;
-            color: root.tracking ? Theme.ink : Theme.ink-muted;
+            text: root.text;
+            color: Theme.ink;
             font-size: 13px;
-            font-weight: root.tracking ? 600 : 400;
+            font-weight: 600;
             vertical-alignment: center;
             accessible-role: none;
         }
     }
-    if root.tracking: Rectangle {
-        x: parent.width - 20px;
-        y: (parent.height - self.height) / 2;
-        width: 8px;
-        height: 8px;
-        border-radius: 4px;
-        background: Theme.mint;
-    }
-    touch := TouchArea {
+    TouchArea {
         mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        clicked => { root.checked = !root.checked; }
     }
+}
+
+/// A stacked banner, 14px in from the sides as Electron's margin puts it.
+component Inset inherits VerticalLayout {
+    padding-left: 14px;
+    padding-right: 14px;
+    padding-top: 10px;
 }
 
 export component AboutWindow inherits Window {
     default-font-family: "Figtree";
     title: "About Hi Day";
     in property <string> version;
+    in property <image> window-icon;
+    icon: root.window-icon;
     width: 360px;
-    height: 330px;
+    height: 340px;
     background: Theme.chalk;
     // The brand theme is light-only: without this, a dark desktop gives the
-    // std widgets (AboutSlint's text, Spinner) light-on-cream colours.
+    // std widgets (AboutSlint's text) light-on-cream colours.
     init => { Palette.color-scheme = ColorScheme.light; }
     VerticalLayout {
         padding: 24px;
         spacing: 8px;
         alignment: start;
-        Text {
-            text: "hiday";
-            font-size: 26px;
-            font-weight: 800;
-            color: Theme.ink;
-            horizontal-alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            spacing: 10px;
+            Mark { ink: true; size: 32px; }
+            Text {
+                text: "hi day";
+                font-family: Theme.display;
+                font-size: 26px;
+                font-weight: 800;
+                letter-spacing: -1px;
+                color: Theme.ink;
+                vertical-alignment: center;
+            }
         }
         Text {
             text: "Version " + root.version;
             color: Theme.ink-muted;
+            font-size: 13px;
             horizontal-alignment: center;
         }
         // Required by Slint's royalty-free licence: shown in the About screen.
@@ -308,21 +736,34 @@ export component AboutWindow inherits Window {
 
 export component AppWindow inherits Window {
     default-font-family: "Figtree";
+    default-font-size: 14px;
     title: "Hi Day";
-    // "full" | "compact" (a 360×72 bar) | "mini" (a 68×68 square).
+    in property <image> window-icon;
+    icon: root.window-icon;
+    // "full" (360×600) | "compact" (a 360×72 bar) | "mini" (a 68×68 square).
     in property <string> mode: "full";
     /// The small views float above other windows (a tray preference).
     in property <bool> pin-small: true;
-    preferred-width: root.mode == "full" ? 380px : root.mode == "compact" ? 360px : 68px;
-    preferred-height: root.mode == "full" ? 560px : root.mode == "compact" ? 72px : 68px;
-    min-width: root.mode == "full" ? 320px : root.mode == "compact" ? 360px : 68px;
-    min-height: root.mode == "full" ? 420px : root.mode == "compact" ? 72px : 68px;
-    no-frame: root.mode != "full";
+    property <length> mode-width: root.mode == "mini" ? 68px : 360px;
+    property <length> mode-height: root.mode == "full" ? 600px : root.mode == "compact" ? 72px : 68px;
+    // A fixed size: Electron's window isn't resizable either.
+    preferred-width: root.mode-width;
+    preferred-height: root.mode-height;
+    min-width: root.mode-width;
+    max-width: root.mode-width;
+    min-height: root.mode-height;
+    max-height: root.mode-height;
+    // It draws its own title bar, as Electron's does.
+    no-frame: true;
     always-on-top: root.mode != "full" && root.pin-small;
-    background: Theme.chalk;
+    background: root.mode == "mini" ? transparent : Theme.chalk;
     callback set-mode(string);
-    /// Pressed on a small view's body: the window follows the pointer.
+    /// Pressed on the title bar or a small view's body: the window follows
+    /// the pointer.
     callback drag-window();
+    callback minimise();
+    /// The title bar's ×: what closing the window does.
+    callback close-window();
     init => { Palette.color-scheme = ColorScheme.light; }
 
     // "loading" | "setup" | "login" | "pairing" | "main"
@@ -332,15 +773,31 @@ export component AppWindow inherits Window {
 
     in property <string> user-name;
     in property <string> organisation-name;
+    /// The projects heading: the organisation, in capitals.
+    in property <string> organisation-heading;
+    /// "Hi, Rinon." — the first name — or "Hi there.".
+    in property <string> greeting: "Hi there.";
+    /// The account button's letter: the email's first.
+    in property <string> user-initial;
+    in property <string> user-email;
+    in-out property <bool> account-menu;
 
     in property <bool> projects-enabled: true;
     in property <[ProjectItem]> projects;
+    /// Every project, before the search narrows `projects`; -1 until known.
+    in property <int> project-count: -1;
+    in-out property <string> project-query;
+    callback project-search(string);
     in property <string> selected-project-id;
     in property <string> tracking-project-id;
+    /// An entry is open: `paused` if it's paused, otherwise it's counting.
     in property <bool> running;
+    in property <bool> paused;
     in property <string> elapsed: "00:00:00";
     /// What the clock is counting: the project, or "Tracking time".
     in property <string> clock-label;
+    /// Whether there's a clock to show: not until anything's been tracked.
+    in property <bool> clock-visible;
     /// Every project's time today; empty while it isn't known.
     in property <string> today-total;
     /// The task the clock is on, or play would start on: "No task".
@@ -354,6 +811,9 @@ export component AppWindow inherits Window {
     callback choose-task(string);
     callback task-search(string);
 
+    // The status bar: "Synced just now", or that the server can't be reached.
+    in property <string> sync-label: "Connecting…";
+    in property <bool> sync-failing;
     // Offline: actions are queued and replayed once the server is back.
     in property <bool> offline;
     in property <int> queued;
@@ -437,9 +897,10 @@ export component AppWindow inherits Window {
     callback recovery-keep();
     callback recovery-end();
     /// Something the person must hear about (a limit stop, Projects
-    /// switched on or off): a title and why.
+    /// switched on or off): a title, why, and the button that closes it.
     in property <string> stopped-title: "Your timer has stopped";
     in property <string> stopped-message;
+    in property <string> stopped-action: "Dismiss";
     /// No word from the server for longer than capture may run on trust.
     in property <bool> capture-paused;
     callback stopped-ok();
@@ -448,799 +909,1201 @@ export component AppWindow inherits Window {
     callback auto-start-ok();
     callback auto-start-stop();
 
-    if root.mode == "full": VerticalLayout {
-        padding: 20px;
-        spacing: 16px;
+    /// Counting: running and not paused.
+    property <bool> live: root.running && !root.paused;
+    property <string> toggle-label: root.live ? "Stop timer" : root.paused ? "Resume timer" : "Start timer";
+    property <bool> signed-in: root.view == "main";
+    property <string> today-text: root.today-total != "" ? root.today-total : "00:00:00";
 
-        // On every view: an update ready or available.
-        if root.update-message != "": Rectangle {
-            background: #eef1ff;
-            border-radius: 12px;
-            HorizontalLayout {
-                padding: 10px;
-                spacing: 10px;
-                Text {
-                    text: root.update-message;
-                    color: Theme.ink;
-                    font-size: 13px;
-                    wrap: word-wrap;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                }
-                if root.update-action != "": SecondaryButton {
-                    text: root.update-action;
-                    width: 96px;
-                    clicked => { root.update-clicked(); }
-                }
-            }
-        }
+    // --- The full window ------------------------------------------------
+    if root.mode == "full": Rectangle {
+        VerticalLayout {
+            padding: 3px; // inside the window's ink border
 
-        // Header, on every view: the About screen must stay reachable.
-        HorizontalLayout {
-            Text {
-                text: "hiday";
-                font-size: 22px;
-                font-weight: 800;
-                color: Theme.ink;
-                horizontal-stretch: 1;
-            }
-            HorizontalLayout {
-                spacing: 14px;
-                if root.view == "main" && root.offline: Text {
-                    text: root.queued > 0 ? "Offline · " + root.queued + " waiting" : "Offline";
-                    color: Theme.punch;
-                    font-size: 12px;
-                    font-weight: 600;
-                    vertical-alignment: center;
+            // The title bar: what the person drags.
+            Rectangle {
+                height: 40px;
+                background: Theme.sun;
+                TouchArea {
+                    pointer-event(e) => {
+                        if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                            root.drag-window();
+                        }
+                    }
                 }
-                if root.view == "main": LinkText {
-                    text: "Compact";
-                    vertical-alignment: center;
-                    accessible-role: button;
-                    accessible-label: "Switch to compact view";
-                    accessible-action-default => { root.set-mode("compact"); }
-                    clicked => { root.set-mode("compact"); }
-                }
-                LinkText {
-                    text: "About";
-                    vertical-alignment: center;
-                    clicked => { root.show-about(); }
-                }
-                if root.view == "main": LinkText {
-                    text: "Sign out";
-                    vertical-alignment: center;
-                    clicked => { root.sign-out(); }
-                }
-            }
-        }
-
-        if root.error != "": Rectangle {
-            background: #fdecea;
-            border-radius: 8px;
-            HorizontalLayout {
-                padding: 10px;
-                Text {
-                    text: root.error;
-                    color: Theme.error;
-                    wrap: word-wrap;
-                    font-size: 13px;
-                }
-            }
-        }
-
-        if root.notice != "": Rectangle {
-            background: #eef1ff;
-            border-radius: 8px;
-            HorizontalLayout {
-                padding: 10px;
-                Text {
-                    text: root.notice;
-                    color: Theme.ink;
-                    wrap: word-wrap;
-                    font-size: 13px;
-                }
-            }
-        }
-
-        if root.view == "loading": VerticalLayout {
-            alignment: center;
-            vertical-stretch: 1;
-            HorizontalLayout {
-                alignment: center;
-                Spinner { indeterminate: true; width: 32px; height: 32px; }
-            }
-        }
-
-        if root.view == "setup": VerticalLayout {
-            alignment: center;
-            vertical-stretch: 1;
-            spacing: 14px;
-            Text {
-                text: "One quick step";
-                font-size: 24px;
-                font-weight: 700;
-                color: Theme.ink;
-                horizontal-alignment: center;
-            }
-            Text {
-                text: root.setup-message;
-                color: Theme.ink;
-                wrap: word-wrap;
-                horizontal-alignment: center;
-            }
-            if root.setup-manual != "": Text {
-                text: root.setup-manual;
-                color: Theme.ink-muted;
-                wrap: word-wrap;
-                horizontal-alignment: center;
-            }
-            if root.setup-warning != "": Text {
-                text: root.setup-warning;
-                color: Theme.error;
-                wrap: word-wrap;
-                font-size: 13px;
-                horizontal-alignment: center;
-            }
-            PrimaryButton {
-                text: "Continue";
-                clicked => { root.setup-continue(); }
-            }
-        }
-
-        if root.view == "login": VerticalLayout {
-            alignment: center;
-            vertical-stretch: 1;
-            spacing: 16px;
-            Text {
-                text: "Track your time";
-                font-size: 26px;
-                font-weight: 700;
-                color: Theme.ink;
-                horizontal-alignment: center;
-            }
-            Text {
-                text: "Sign in from your browser to link this device.";
-                color: Theme.ink-muted;
-                wrap: word-wrap;
-                horizontal-alignment: center;
-            }
-            PrimaryButton {
-                text: root.busy ? "Opening your browser…" : "Sign in";
-                enabled: !root.busy;
-                clicked => { root.sign-in(); }
-            }
-            // Hi Day is self-hostable. Collapsed: the address is right for
-            // nearly everybody, and named for the only people it's for.
-            HorizontalLayout {
-                alignment: center;
-                spacing: 6px;
-                LinkText {
-                    text: root.server-summary;
-                    horizontal-alignment: center;
-                    accessible-role: button;
-                    accessible-label: root.server-summary;
-                    accessible-action-default => { root.server-open = !root.server-open; }
-                    clicked => { root.server-open = !root.server-open; }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    Chevron { up: root.server-open; }
-                }
-            }
-            if root.server-open: VerticalLayout {
-                spacing: 8px;
-                Text {
-                    text: "Only if your company runs its own Hi Day. Otherwise leave this alone and just log in.";
-                    color: Theme.ink-muted;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
-                server-input := LineEdit {
-                    text: root.server-url;
-                    placeholder-text: "https://hiday.example.com";
-                    enabled: root.server-can-edit && !root.server-busy;
-                    accessible-label: "Server address";
-                }
-                if root.server-error != "": Text {
-                    text: root.server-error;
-                    color: Theme.error;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
-                if root.server-note != "": Text {
-                    text: root.server-note;
-                    color: Theme.ink-muted;
-                    font-size: 12px;
-                    wrap: word-wrap;
+                Rectangle {
+                    y: parent.height - 3px;
+                    height: 3px;
+                    background: Theme.ink;
                 }
                 HorizontalLayout {
-                    spacing: 10px;
-                    alignment: start;
-                    SecondaryButton {
-                        text: "Save";
-                        enabled: root.server-can-edit && !root.server-busy;
-                        clicked => { root.server-save(server-input.text); }
-                    }
-                    if !root.server-is-default && root.server-can-edit: SecondaryButton {
-                        text: "Use the default";
-                        clicked => { root.server-reset(); }
-                    }
-                }
-            }
-        }
-
-        if root.view == "pairing": VerticalLayout {
-            alignment: center;
-            vertical-stretch: 1;
-            spacing: 16px;
-            HorizontalLayout {
-                alignment: center;
-                Spinner { indeterminate: true; width: 32px; height: 32px; }
-            }
-            Text {
-                text: "Finish signing in in your browser.";
-                color: Theme.ink;
-                font-size: 16px;
-                wrap: word-wrap;
-                horizontal-alignment: center;
-            }
-            Text {
-                text: "This window updates on its own once you approve this device.";
-                color: Theme.ink-muted;
-                wrap: word-wrap;
-                horizontal-alignment: center;
-            }
-            HorizontalLayout {
-                alignment: center;
-                LinkText {
-                    text: "Cancel";
-                    clicked => { root.cancel-pairing(); }
-                }
-            }
-        }
-
-        if root.view == "main": VerticalLayout {
-            vertical-stretch: 1;
-            spacing: 16px;
-
-            VerticalLayout {
-                spacing: 2px;
-                Text {
-                    text: root.user-name;
-                    color: Theme.ink;
-                    font-size: 14px;
-                    font-weight: 600;
-                }
-                Text {
-                    text: root.organisation-name;
-                    color: Theme.ink-muted;
-                    font-size: 12px;
-                }
-            }
-
-            if root.permission-title != "": Rectangle {
-                background: #eef1ff;
-                border-radius: 14px;
-                VerticalLayout {
-                    padding: 16px;
-                    spacing: 10px;
-                    Text {
-                        text: root.permission-title;
-                        color: Theme.ink;
-                        font-size: 16px;
-                        font-weight: 700;
-                        wrap: word-wrap;
+                    padding-left: 12px;
+                    padding-right: 4px;
+                    padding-bottom: 3px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        Mark { ink: true; size: 20px; }
                     }
                     Text {
-                        text: root.permission-body;
+                        text: "hi day";
                         color: Theme.ink;
-                        wrap: word-wrap;
-                        font-size: 13px;
+                        font-family: Theme.display;
+                        font-size: 17px;
+                        font-weight: 800;
+                        letter-spacing: -0.68px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        accessible-role: none;
                     }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        if root.permission-grant-label != "": PrimaryButton {
+                    if root.signed-in: HorizontalLayout {
+                        padding-right: 4px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 28px;
+                                height: 28px;
+                                border-radius: 14px;
+                                border-width: 2px;
+                                border-color: Theme.ink;
+                                background: Theme.white;
+                                accessible-role: button;
+                                accessible-label: "Account menu";
+                                accessible-expandable: true;
+                                accessible-expanded: root.account-menu;
+                                accessible-action-default => { root.account-menu = !root.account-menu; }
+                                Text {
+                                    text: root.user-initial;
+                                    color: Theme.ink;
+                                    font-size: 12px;
+                                    font-weight: 800;
+                                    accessible-role: none;
+                                }
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.account-menu = !root.account-menu; }
+                                }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        BarButton {
+                            icon: Icons.minimise;
+                            label: "Minimise";
+                            clicked => { root.minimise(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        BarButton {
+                            icon: Icons.close;
+                            label: "Close";
+                            clicked => { root.close-window(); }
+                        }
+                    }
+                }
+            }
+
+            // On every view: an update; a macOS permission missing.
+            if root.update-message != "": Inset {
+                Banner {
+                    text: root.update-message;
+                    if root.update-action != "": BannerActions {
+                        Button {
+                            text: root.update-action;
+                            kind: "primary";
+                            small: true;
+                            clicked => { root.update-clicked(); }
+                        }
+                    }
+                }
+            }
+            if root.signed-in && root.permission-title != "": Inset {
+                Banner {
+                    title: root.permission-title;
+                    text: root.permission-body;
+                    BannerActions {
+                        if root.permission-grant-label != "": Button {
                             text: root.permission-grant-label;
+                            kind: "primary";
+                            small: true;
                             clicked => { root.permission-grant(); }
                         }
-                        SecondaryButton {
+                        Button {
                             text: "Open System Settings";
+                            kind: root.permission-grant-label != "" ? "secondary" : "primary";
+                            small: true;
                             clicked => { root.permission-open-settings(); }
                         }
                     }
                 }
             }
+            if !root.signed-in && root.notice != "": Inset {
+                Banner { text: root.notice; }
+            }
 
-            if root.screenshots-need-grant: Rectangle {
-                background: #eef1ff;
-                border-radius: 14px;
+            if root.view == "loading": VerticalLayout {
+                vertical-stretch: 1;
+                padding-left: 14px;
+                padding-right: 14px;
+                padding-top: 24px;
+                alignment: start;
+                Text {
+                    text: "Loading…";
+                    color: Theme.ink-muted;
+                    font-size: 14px;
+                }
+            }
+
+            if root.view == "setup": VerticalLayout {
+                vertical-stretch: 1;
+                alignment: center;
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-top: 24px;
+                padding-bottom: 24px;
+                spacing: 10px;
+                HorizontalLayout {
+                    alignment: center;
+                    CentredIcon { glyph: Icons.info; glyph-size: 28px; }
+                }
+                CentredTitle { text: "One quick step"; }
+                CentredMessage { text: root.setup-message; }
+                if root.setup-manual != "": CentredMessage { text: root.setup-manual; }
+                if root.setup-warning != "": Rectangle {
+                    border-width: 2px;
+                    border-color: Theme.ink;
+                    border-radius: 12px;
+                    background: Theme.sun-tint;
+                    VerticalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        padding-top: 12px;
+                        padding-bottom: 12px;
+                        Text {
+                            text: root.setup-warning;
+                            color: Theme.ink;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                if root.error != "": ErrorText { text: root.error; horizontal-alignment: center; }
                 VerticalLayout {
-                    padding: 16px;
-                    spacing: 10px;
-                    Text {
-                        text: root.screenshots-noisy ? "Screenshots play a shutter sound" : "Screenshots need your permission";
-                        color: Theme.ink;
-                        font-size: 16px;
-                        font-weight: 700;
-                    }
-                    Text {
-                        text: root.screenshots-noisy
-                            ? "Screenshots play a shutter sound — grant screen access again to silence them."
-                            : "Your organisation takes screenshots while your timer runs. Your desktop asks once whether Hi Day may take them; until you allow it, none are taken.";
-                        color: Theme.ink;
-                        wrap: word-wrap;
-                        font-size: 13px;
-                    }
-                    PrimaryButton {
-                        text: root.screenshots-noisy ? "Grant screen access" : "Allow screenshots";
+                    padding-top: 12px;
+                    Button {
+                        text: "Continue";
                         enabled: !root.busy;
-                        clicked => { root.allow-screenshots(); }
+                        clicked => { root.setup-continue(); }
                     }
                 }
             }
 
-            if root.sign-out-warning != "": Rectangle {
-                background: #fdecea;
-                border-radius: 14px;
-                border-width: 1px;
-                border-color: Theme.punch;
+            // Login, and while the browser approves the device.
+            if root.view == "login" || root.view == "pairing": VerticalLayout {
+                vertical-stretch: 1;
+                alignment: center;
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-top: 24px;
+                padding-bottom: 24px;
+                spacing: 10px;
+                HorizontalLayout {
+                    alignment: center;
+                    Mark { size: 56px; }
+                }
+                CentredTitle { text: "Hi there."; }
+                CentredMessage {
+                    text: root.view == "pairing"
+                        ? "Waiting for you to approve in your browser…"
+                        : root.busy ? "Opening your browser…" : "Sign in from your browser to link this device.";
+                }
+                if root.error != "": ErrorText { text: root.error; horizontal-alignment: center; }
                 VerticalLayout {
-                    padding: 16px;
-                    spacing: 10px;
-                    Text {
-                        text: "Not everything has been sent yet";
-                        color: Theme.ink;
-                        font-size: 16px;
-                        font-weight: 700;
-                    }
-                    Text {
-                        text: root.sign-out-warning;
-                        color: Theme.ink;
-                        wrap: word-wrap;
-                        font-size: 13px;
-                    }
-                    HorizontalLayout {
-                        spacing: 10px;
-                        PrimaryButton {
-                            text: "Stay signed in";
-                            clicked => { root.cancel-sign-out(); }
-                        }
-                        SecondaryButton {
-                            text: "Sign out anyway";
-                            clicked => { root.confirm-sign-out(); }
-                        }
+                    padding-top: 12px;
+                    Button {
+                        text: "Log in";
+                        enabled: root.view == "login" && !root.busy;
+                        clicked => { root.sign-in(); }
                     }
                 }
-            }
-
-            if root.capture-paused: Rectangle {
-                background: #f1efe9;
-                border-radius: 14px;
-                min-height: 48px;
-                Text {
-                    x: 14px;
-                    width: parent.width - 28px;
-                    text: "Screenshots and app tracking are paused until Hi Day can be reached again. Your timer still works.";
-                    color: Theme.ink;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
-            }
-
-            if root.backlog != "": Rectangle {
-                background: #fff4e5;
-                border-radius: 14px;
-                border-width: 1px;
-                border-color: Theme.sun;
-                Text {
-                    x: 14px;
-                    width: parent.width - 28px;
-                    text: root.backlog;
-                    color: Theme.ink;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
-                min-height: 64px;
-            }
-
-            if root.recovery-message != "": Rectangle {
-                background: #fff8e1;
-                border-radius: 14px;
-                border-width: 1px;
-                border-color: Theme.sun;
-                VerticalLayout {
-                    padding: 16px;
-                    spacing: 10px;
-                    Text {
-                        text: "Hi Day stopped unexpectedly";
-                        color: Theme.ink;
-                        font-size: 16px;
-                        font-weight: 700;
+                if root.view == "pairing": HorizontalLayout {
+                    alignment: center;
+                    LinkButton {
+                        text: "Cancel";
+                        clicked => { root.cancel-pairing(); }
                     }
-                    Text {
-                        text: root.recovery-message;
-                        color: Theme.ink;
-                        font-size: 13px;
-                        wrap: word-wrap;
-                    }
-                    HorizontalLayout {
-                        spacing: 10px;
-                        PrimaryButton {
-                            text: "Yes, keep tracking";
-                            clicked => { root.recovery-keep(); }
+                }
+                // Hi Day is self-hostable. Collapsed: the address is right for
+                // nearly everybody, and named for the only people it's for.
+                HorizontalLayout {
+                    padding-top: 18px;
+                    alignment: center;
+                    Rectangle {
+                        accessible-role: button;
+                        accessible-label: root.server-summary;
+                        accessible-expandable: true;
+                        accessible-expanded: root.server-open;
+                        accessible-action-default => { root.server-open = !root.server-open; }
+                        HorizontalLayout {
+                            spacing: 5px;
+                            Text {
+                                text: root.server-summary;
+                                color: Theme.ink-muted;
+                                font-size: 13px;
+                                font-weight: 700;
+                                accessible-role: none;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Chevron { up: root.server-open; }
+                            }
                         }
-                        SecondaryButton {
-                            text: "No, stop it there";
-                            clicked => { root.recovery-end(); }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.server-open = !root.server-open; }
                         }
                     }
                 }
-            }
-
-            if root.stopped-message != "": Rectangle {
-                background: #fdecea;
-                border-radius: 14px;
-                VerticalLayout {
-                    padding: 16px;
-                    spacing: 8px;
+                if root.server-open: VerticalLayout {
+                    spacing: 6px;
                     Text {
-                        text: root.stopped-title;
-                        color: Theme.ink;
-                        font-size: 16px;
-                        font-weight: 700;
+                        text: "Only if your company runs its own Hi Day. Otherwise leave this alone and just log in.";
+                        color: Theme.ink-muted;
+                        font-size: 12px;
+                        font-weight: 600;
                         wrap: word-wrap;
                     }
-                    Text {
-                        text: root.stopped-message;
-                        color: Theme.ink;
-                        font-size: 13px;
-                        wrap: word-wrap;
+                    Rectangle {
+                        height: 37px;
+                        border-width: 2px;
+                        border-color: Theme.ink;
+                        border-radius: 8px;
+                        background: root.server-can-edit ? Theme.chalk : Theme.ink-soft;
+                        Rectangle {
+                            x: -5px;
+                            y: -5px;
+                            width: parent.width + 10px;
+                            height: parent.height + 10px;
+                            border-radius: 13px;
+                            border-width: 3px;
+                            border-color: server-input.has-focus ? Theme.volt : transparent;
+                        }
+                        if server-input.text == "": Text {
+                            x: 12px;
+                            width: parent.width - 24px;
+                            text: "https://hiday.example.com";
+                            color: Theme.ink-muted;
+                            font-family: Theme.data;
+                            font-size: 13px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                        server-input := TextInput {
+                            x: 12px;
+                            width: parent.width - 24px;
+                            text: root.server-url;
+                            enabled: root.server-can-edit && !root.server-busy;
+                            color: Theme.ink;
+                            font-family: Theme.data;
+                            font-size: 13px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                            single-line: true;
+                            accessible-label: "Server address";
+                        }
                     }
-                    PrimaryButton {
-                        text: "OK";
-                        clicked => { root.stopped-ok(); }
-                    }
-                }
-            }
-
-            if root.auto-started != "": Rectangle {
-                background: #eef1ff;
-                border-radius: 14px;
-                border-width: 1px;
-                border-color: Theme.volt;
-                VerticalLayout {
-                    padding: 16px;
-                    spacing: 8px;
-                    Text {
-                        text: "Your timer has automatically started";
-                        color: Theme.ink;
-                        font-size: 16px;
-                        font-weight: 700;
-                        wrap: word-wrap;
-                    }
-                    Text {
-                        text: root.auto-started;
-                        color: Theme.ink;
-                        font-size: 13px;
-                        wrap: word-wrap;
-                    }
-                    Text {
-                        text: "Change this under Preferences in the Hi Day tray menu.";
+                    if root.server-error != "": ErrorText { text: root.server-error; }
+                    if root.server-note != "": Text {
+                        text: root.server-note;
                         color: Theme.ink-muted;
                         font-size: 12px;
                         wrap: word-wrap;
                     }
                     HorizontalLayout {
-                        spacing: 10px;
-                        SecondaryButton {
-                            text: "Stop timer";
-                            clicked => { root.auto-start-stop(); }
+                        padding-top: 4px;
+                        spacing: 8px;
+                        alignment: start;
+                        Button {
+                            text: "Save";
+                            kind: "secondary";
+                            small: true;
+                            enabled: root.server-can-edit && !root.server-busy;
+                            clicked => { root.server-save(server-input.text); }
                         }
-                        PrimaryButton {
-                            text: "OK";
-                            clicked => { root.auto-start-ok(); }
+                        if !root.server-is-default && root.server-can-edit: Button {
+                            text: "Use the default";
+                            kind: "ghost";
+                            small: true;
+                            clicked => { root.server-reset(); }
                         }
                     }
                 }
-            }
-
-            if root.idle-prompt: Rectangle {
-                background: #fff8e1;
-                border-radius: 14px;
-                border-width: 1px;
-                border-color: Theme.sun;
-                VerticalLayout {
-                    padding: 16px;
-                    spacing: 10px;
+                // Slint's licence: the About screen stays reachable without a
+                // tray (signed in, it's in the account menu).
+                HorizontalLayout {
+                    padding-top: 8px;
+                    alignment: center;
                     Text {
-                        text: "You were away";
-                        color: Theme.ink;
-                        font-size: 16px;
-                        font-weight: 700;
-                    }
-                    Text {
-                        text: "Idle for " + root.idle-away + " since " + root.idle-since
-                            + (root.idle-project != "" ? " on " + root.idle-project : "")
-                            + ". Tracking is paused — choose what to do with the idle time.";
-                        color: Theme.ink;
-                        wrap: word-wrap;
-                        font-size: 13px;
-                    }
-                    PrimaryButton {
-                        text: "Discard idle time & resume";
-                        enabled: !root.busy;
-                        clicked => { root.idle-discard(); }
-                    }
-                    SecondaryButton {
-                        text: "Keep it — I was working";
-                        enabled: !root.busy;
-                        clicked => { root.idle-keep(); }
-                    }
-                    if root.projects-enabled: LinkText {
-                        text: "Assign to another project…";
+                        text: "About Hi Day";
+                        color: Theme.ink-muted;
+                        font-size: 12px;
                         accessible-role: button;
                         accessible-label: self.text;
-                        accessible-action-default => { root.idle-assign-toggle(); }
-                        clicked => { root.idle-assign-toggle(); }
-                    }
-                    if root.idle-assign-open: VerticalLayout {
-                        spacing: 4px;
-                        for project in root.idle-assign-projects: ProjectRow {
-                            project: project;
-                            selected: false;
-                            tracking: false;
-                            clicked => { root.idle-assign(project.id); }
+                        accessible-action-default => { root.show-about(); }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.show-about(); }
                         }
                     }
                 }
             }
 
-            Rectangle {
-                background: Theme.ink;
-                border-radius: 14px;
+            if root.view == "main": VerticalLayout {
+                vertical-stretch: 1;
+
+                // The tracking view's banners, in Electron's order.
+                if root.backlog != "": Inset {
+                    Banner { text: root.backlog; }
+                }
+                if root.capture-paused: Inset {
+                    Banner { text: "Screenshots and app tracking are paused until Hi Day can be reached again. Your timer still works."; }
+                }
+                if root.screenshots-need-grant: Inset {
+                    Banner {
+                        text: root.screenshots-noisy
+                            ? "Screenshots play a shutter sound — grant screen access again to silence them."
+                            : "Your organisation takes screenshots while your timer runs. Your desktop asks once whether Hi Day may take them; until you allow it, none are taken.";
+                        BannerActions {
+                            Button {
+                                text: root.screenshots-noisy ? "Grant screen access" : "Allow screenshots";
+                                kind: "primary";
+                                small: true;
+                                enabled: !root.busy;
+                                clicked => { root.allow-screenshots(); }
+                            }
+                        }
+                    }
+                }
+                if root.notice != "": Inset {
+                    Banner { text: root.notice; }
+                }
+                if root.error != "": Inset {
+                    ErrorText { text: root.error; }
+                }
+
+                // The timer card, with its hard sun shadow.
                 VerticalLayout {
-                    padding: 16px;
-                    spacing: 10px;
-                    if root.clock-label != "": Text {
-                        text: root.clock-label;
-                        color: #c9c6d6;
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    padding-top: 14px;
+                    padding-bottom: 10px;
+                    Rectangle {
+                        height: card.preferred-height;
+                        Rectangle {
+                            x: 5px;
+                            y: 5px;
+                            border-radius: 20px;
+                            background: Theme.sun;
+                        }
+                        Rectangle {
+                            border-radius: 20px;
+                            background: Theme.ink;
+                        }
+                        card := VerticalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            padding-top: 14px;
+                            padding-bottom: 16px;
+                            spacing: 10px;
+                            HorizontalLayout {
+                                spacing: 12px;
+                                Text {
+                                    text: root.greeting;
+                                    color: Theme.chalk;
+                                    font-family: Theme.display;
+                                    font-size: 20px;
+                                    font-weight: 800;
+                                    letter-spacing: -0.6px;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+                                if !root.live: VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 0;
+                                    Rectangle {
+                                        border-radius: 12px;
+                                        border-width: 2px;
+                                        border-color: Theme.chalk;
+                                        accessible-role: text;
+                                        accessible-label: root.paused ? "Paused" : "Stopped";
+                                        HorizontalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 12px;
+                                            padding-top: 5px;
+                                            padding-bottom: 5px;
+                                            spacing: 6px;
+                                            VerticalLayout {
+                                                alignment: center;
+                                                Rectangle {
+                                                    width: 7px;
+                                                    height: 7px;
+                                                    border-radius: 2px;
+                                                    background: Theme.chalk;
+                                                }
+                                            }
+                                            Text {
+                                                text: root.paused ? "PAUSED" : "STOPPED";
+                                                color: Theme.chalk;
+                                                font-size: 11px;
+                                                font-weight: 800;
+                                                letter-spacing: 0.88px;
+                                                vertical-alignment: center;
+                                                accessible-role: none;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 12px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 2px;
+                                    horizontal-stretch: 1;
+                                    if root.clock-visible: Text {
+                                        text: root.clock-label;
+                                        color: Theme.ink-soft;
+                                        font-size: 13px;
+                                        overflow: elide;
+                                    }
+                                    if root.clock-visible: Text {
+                                        // line-height: 1, as Electron sets it.
+                                        height: 40px;
+                                        text: root.elapsed;
+                                        color: root.live ? Theme.sun : Theme.ink-soft;
+                                        font-family: Theme.data;
+                                        font-size: 40px;
+                                        font-weight: 700;
+                                        letter-spacing: -1.6px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                Toggle {
+                                    width: 60px;
+                                    height: 60px;
+                                    border-radius: 16px;
+                                    live: root.live;
+                                    label: root.toggle-label;
+                                    enabled: !root.busy;
+                                    clicked => { root.toggle-timer(); }
+                                }
+                            }
+                            // With Projects off the clock already is the day's total.
+                            if root.projects-enabled: HorizontalLayout {
+                                spacing: 8px;
+                                Rectangle {
+                                    border-radius: 12px;
+                                    background: Theme.ink-raised;
+                                    horizontal-stretch: 1;
+                                    accessible-role: text;
+                                    accessible-label: "Today " + root.today-text;
+                                    VerticalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        padding-top: 8px;
+                                        padding-bottom: 8px;
+                                        spacing: 2px;
+                                        StatLabel { text: "TODAY"; }
+                                        StatValue { text: root.today-text; }
+                                    }
+                                }
+                                Rectangle {
+                                    border-radius: 12px;
+                                    background: task-touch.has-hover ? #2a2733 : Theme.ink-raised;
+                                    horizontal-stretch: 1;
+                                    accessible-role: button;
+                                    accessible-label: "Task: " + root.task-label;
+                                    accessible-description: "Choose task";
+                                    accessible-action-default => { root.open-task-panel(); }
+                                    VerticalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        padding-top: 8px;
+                                        padding-bottom: 8px;
+                                        spacing: 2px;
+                                        StatLabel { text: "TASK"; }
+                                        Text {
+                                            text: root.task-label;
+                                            color: Theme.chalk;
+                                            font-size: 14px;
+                                            font-weight: 700;
+                                            overflow: elide;
+                                            accessible-role: none;
+                                        }
+                                    }
+                                    task-touch := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.open-task-panel(); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if root.projects-enabled: VerticalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    padding-top: 4px;
+                    padding-bottom: 10px;
+                    SearchField {
+                        placeholder: "Search projects";
+                        text <=> root.project-query;
+                        edited(text) => { root.project-search(text); }
+                    }
+                }
+
+                if root.projects-enabled: VerticalLayout {
+                    vertical-stretch: 1;
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    Text {
+                        text: root.organisation-heading + " · " + (root.project-count < 0 ? "…" : "" + root.project-count);
+                        color: Theme.ink;
+                        font-size: 12px;
+                        font-weight: 800;
+                        letter-spacing: 0.96px;
+                        overflow: elide;
+                        // padding: 2px 2px 6px
+                        height: self.preferred-height + 8px;
+                        vertical-alignment: center;
+                    }
+                    if root.project-count != 0 && root.projects.length == 0: Text {
+                        text: root.project-count < 0 ? "Loading projects…" : "No projects match.";
+                        color: Theme.ink-muted;
                         font-size: 13px;
                         horizontal-alignment: center;
-                        overflow: elide;
+                        height: self.preferred-height + 32px;
+                        vertical-alignment: center;
                     }
-                    Text {
-                        text: root.elapsed;
-                        color: root.running ? Theme.sun : white;
-                        font-size: 38px;
-                        font-weight: 700;
+                    if root.project-count == 0: Text {
+                        text: "No projects yet. Ask your admin to add you to one.";
+                        color: Theme.ink-muted;
+                        font-size: 13px;
+                        wrap: word-wrap;
                         horizontal-alignment: center;
+                        height: self.preferred-height + 32px;
+                        vertical-alignment: center;
                     }
-                    if root.projects-enabled && root.clock-label != "": HorizontalLayout {
-                        alignment: center;
+                    ListView {
+                        vertical-stretch: 1;
+                        for project in root.projects: ProjectRow {
+                            project: project;
+                            current: project.id == root.selected-project-id;
+                            running: root.live && project.id == root.tracking-project-id;
+                            enabled: !root.busy;
+                            clicked => { root.select-project(project.id); }
+                        }
+                    }
+                }
+                if !root.projects-enabled: Rectangle { vertical-stretch: 1; }
+
+                // The status bar: the last word from the server, and the two
+                // smaller views.
+                Rectangle {
+                    height: 36px;
+                    background: Theme.white;
+                    Rectangle {
+                        y: 0;
+                        height: 3px;
+                        background: Theme.ink;
+                    }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 4px;
+                        padding-top: 3px;
                         spacing: 6px;
+                        if !root.sync-failing: VerticalLayout {
+                            alignment: center;
+                            Icon {
+                                commands: Icons.check;
+                                size: 13px;
+                                weight: 3;
+                                stroke: Theme.mint;
+                            }
+                        }
                         Text {
-                            text: root.task-label;
-                            color: #e8e6f0;
-                            font-size: 13px;
-                            horizontal-alignment: center;
-                            accessible-role: button;
-                            accessible-label: "Task: " + root.task-label;
-                            accessible-description: "Choose a task";
-                            accessible-action-default => { root.open-task-panel(); }
-                            TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.open-task-panel(); }
+                            text: root.sync-label;
+                            color: root.sync-failing ? Theme.error : Theme.ink-muted;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            BarButton {
+                                icon: Icons.to-compact;
+                                icon-size: 16px;
+                                weight: 2.5;
+                                label: "Switch to compact view";
+                                clicked => { root.set-mode("compact"); }
                             }
                         }
                         VerticalLayout {
                             alignment: center;
-                            Chevron { color: #e8e6f0; }
-                            TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.open-task-panel(); }
+                            BarButton {
+                                icon: Icons.to-mini;
+                                icon-size: 16px;
+                                weight: 2.5;
+                                label: "Switch to the smallest view";
+                                clicked => { root.set-mode("mini"); }
                             }
                         }
                     }
-                    // With Projects off the clock already is the day's total.
-                    if root.projects-enabled && root.today-total != "": Text {
-                        text: "Today " + root.today-total;
-                        color: #c9c6d6;
-                        font-size: 12px;
-                        horizontal-alignment: center;
-                    }
-                    PrimaryButton {
-                        text: root.running ? "Stop" : "Start";
-                        danger: root.running;
-                        enabled: !root.busy;
-                        clicked => { root.toggle-timer(); }
-                    }
-                }
-            }
-
-            if root.projects-enabled: Text {
-                text: root.projects.length == 0 ? "No projects yet. Ask your admin to add you to one." : "Projects";
-                color: Theme.ink-muted;
-                font-size: 12px;
-                font-weight: 600;
-                wrap: word-wrap;
-            }
-            if root.projects-enabled: ListView {
-                vertical-stretch: 1;
-                for project in root.projects: ProjectRow {
-                    project: project;
-                    selected: project.id == root.selected-project-id;
-                    tracking: root.running && project.id == root.tracking-project-id;
-                    clicked => { root.select-project(project.id); }
                 }
             }
         }
-    }
-
-    if root.close-prompt: Rectangle {
-        background: #12111766;
-        TouchArea { }
+        // The window's 3px ink border, over everything in it.
         Rectangle {
-            x: 16px;
-            y: (parent.height - self.height) / 2;
-            width: parent.width - 32px;
-            height: close-card.preferred-height;
-            background: white;
-            border-radius: 14px;
-            close-card := VerticalLayout {
-                padding: 18px;
-                spacing: 10px;
-                Text {
-                    text: "Quit Hi Day?";
-                    color: Theme.ink;
-                    font-size: 17px;
-                    font-weight: 700;
+            border-width: 3px;
+            border-color: Theme.ink;
+        }
+    }
+
+    // The task panel: over the signed-in view, below the title bar.
+    if root.mode == "full" && root.signed-in && root.task-panel: Rectangle {
+        x: 3px;
+        y: 43px;
+        width: parent.width - 6px;
+        height: parent.height - 46px;
+        background: Theme.chalk;
+        TouchArea { }
+        VerticalLayout {
+            padding: 14px;
+            spacing: 12px;
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text {
+                        text: "Tasks";
+                        color: Theme.ink;
+                        font-family: Theme.display;
+                        font-size: 20px;
+                        font-weight: 800;
+                        letter-spacing: -0.6px;
+                    }
+                    Text {
+                        text: root.task-panel-project;
+                        color: Theme.ink-muted;
+                        font-size: 13px;
+                        overflow: elide;
+                    }
                 }
-                Text {
-                    text: "Quitting stops your timer. Minimise to keep tracking from the tray.";
-                    color: Theme.ink;
-                    font-size: 13px;
-                    wrap: word-wrap;
+                VerticalLayout {
+                    alignment: start;
+                    Rectangle {
+                        width: 32px;
+                        height: 32px;
+                        border-radius: 10px;
+                        border-width: 2px;
+                        border-color: Theme.ink;
+                        background: close-touch.has-hover ? Theme.chalk : Theme.white;
+                        accessible-role: button;
+                        accessible-label: "Close";
+                        accessible-action-default => { root.close-task-panel(); }
+                        Icon { commands: Icons.close; size: 14px; weight: 3; }
+                        close-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.close-task-panel(); }
+                        }
+                    }
                 }
-                remember := CheckBox {
-                    text: "Remember my choice";
-                }
-                PrimaryButton {
-                    text: "Minimise to tray";
-                    clicked => { root.close-answer("minimize", remember.checked); }
-                }
-                SecondaryButton {
-                    text: "Quit";
-                    clicked => { root.close-answer("quit", remember.checked); }
-                }
-                LinkText {
-                    text: "Cancel";
-                    horizontal-alignment: center;
-                    accessible-role: button;
-                    accessible-label: self.text;
-                    accessible-action-default => { root.close-answer("cancel", false); }
-                    clicked => { root.close-answer("cancel", false); }
+            }
+            SearchField {
+                placeholder: "Search tasks…";
+                edited(text) => { root.task-search(text); }
+            }
+            ListView {
+                vertical-stretch: 1;
+                for task in root.task-items: TaskRow {
+                    task: task;
+                    clicked => { root.choose-task(task.id); }
                 }
             }
         }
     }
 
-    // The compact bar: what's tracked, the clock, play/pause, and the way
-    // to the square or back to the full window. Dragged by its body.
+    // The account menu: who's signed in, About, and Sign out.
+    if root.mode == "full" && root.signed-in && root.account-menu: Rectangle {
+        TouchArea { clicked => { root.account-menu = false; } }
+        Rectangle {
+            x: parent.width - 283px + 4px;
+            y: 43px + 4px;
+            width: 200px;
+            height: menu.preferred-height;
+            border-radius: 14px;
+            background: Theme.ink;
+        }
+        Rectangle {
+            x: parent.width - 283px;
+            y: 43px;
+            width: 200px;
+            height: menu.preferred-height;
+            border-radius: 14px;
+            border-width: 3px;
+            border-color: Theme.ink;
+            background: Theme.white;
+            TouchArea { }
+            menu := VerticalLayout {
+                padding: 11px;
+                VerticalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    padding-top: 4px;
+                    padding-bottom: 8px;
+                    spacing: 2px;
+                    Text {
+                        text: "Signed in as " + (root.user-name != "" ? root.user-name : root.user-email);
+                        color: Theme.ink;
+                        font-size: 13px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.user-email;
+                        color: Theme.ink-muted;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                }
+                for item[i] in ["About Hi Day", "Sign out"]: Rectangle {
+                    height: 34px;
+                    background: item-touch.has-hover ? Theme.chalk : transparent;
+                    accessible-role: button;
+                    accessible-label: item;
+                    accessible-action-default => {
+                        root.account-menu = false;
+                        if i == 0 { root.show-about(); } else { root.sign-out(); }
+                    }
+                    Rectangle {
+                        y: 0;
+                        height: 2px;
+                        background: Theme.chalk;
+                    }
+                    Text {
+                        x: 6px;
+                        text: item;
+                        color: Theme.ink;
+                        font-size: 13px;
+                        font-weight: 700;
+                        accessible-role: none;
+                    }
+                    item-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.account-menu = false;
+                            if i == 0 { root.show-about(); } else { root.sign-out(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- The compact bar ---------------------------------------------------
+    // What's tracked, the clock, play/stop, and the way to the square or
+    // back to the full window. Dragged by its body.
     if root.mode == "compact": Rectangle {
         background: Theme.ink;
         TouchArea {
             pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.drag-window(); } }
         }
         HorizontalLayout {
-            padding-left: 14px;
-            padding-right: 10px;
+            padding-left: 15px;
+            padding-right: 11px;
             spacing: 10px;
             VerticalLayout {
                 alignment: center;
+                Mark { size: 32px; }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
                 horizontal-stretch: 1;
-                Text {
-                    text: root.clock-label != "" ? root.clock-label : (root.running ? "Tracking time" : "Not tracking");
-                    color: #c9c6d6;
-                    font-size: 12px;
-                    overflow: elide;
+                HorizontalLayout {
+                    spacing: 6px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 7px;
+                            height: 7px;
+                            border-radius: 3.5px;
+                            border-width: root.live ? 0 : 2px;
+                            border-color: Theme.ink-soft;
+                            background: root.live ? Theme.mint : transparent;
+                        }
+                    }
+                    Text {
+                        text: root.clock-label == "" || !root.clock-visible
+                            ? "Stopped"
+                            : root.live ? root.clock-label : root.clock-label + (root.paused ? " · Paused" : " · Stopped");
+                        color: Theme.ink-soft;
+                        font-size: 12px;
+                        font-weight: 600;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
                 }
                 Text {
-                    text: root.elapsed;
-                    color: root.running ? Theme.sun : white;
-                    font-size: 22px;
+                    height: 24px;
+                    text: root.clock-visible ? root.elapsed : "00:00:00";
+                    color: root.live ? Theme.sun : Theme.ink-soft;
+                    font-family: Theme.data;
+                    font-size: 24px;
                     font-weight: 700;
+                    letter-spacing: -0.72px;
+                    vertical-alignment: center;
                 }
             }
-            SmallButton {
-                icon: root.running ? "stop" : "play";
-                label: root.running ? "Stop timer" : "Start timer";
-                clicked => { root.toggle-timer(); }
+            VerticalLayout {
+                alignment: center;
+                Toggle {
+                    width: 44px;
+                    height: 44px;
+                    border-radius: 12px;
+                    glyph-size: 18px;
+                    live: root.live;
+                    label: root.toggle-label;
+                    clicked => { root.toggle-timer(); }
+                }
             }
-            SmallButton {
-                icon: "shrink";
-                label: "Shrink to the smallest bar";
-                clicked => { root.set-mode("mini"); }
+            HorizontalLayout {
+                spacing: 4px;
+                VerticalLayout {
+                    alignment: center;
+                    BarButton {
+                        width: 30px;
+                        height: 30px;
+                        icon: Icons.shrink;
+                        icon-size: 16px;
+                        weight: 2.5;
+                        label: "Shrink to the smallest bar";
+                        stroke: Theme.chalk;
+                        hover: Theme.ink-raised;
+                        clicked => { root.set-mode("mini"); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    BarButton {
+                        width: 30px;
+                        height: 30px;
+                        icon: Icons.expand;
+                        icon-size: 16px;
+                        weight: 2.5;
+                        label: "Open full window";
+                        stroke: Theme.chalk;
+                        hover: Theme.ink-raised;
+                        clicked => { root.set-mode("full"); }
+                    }
+                }
             }
-            SmallButton {
-                icon: "expand";
-                label: "Open full window";
-                clicked => { root.set-mode("full"); }
-            }
+        }
+        Rectangle {
+            border-width: 3px;
+            border-color: Theme.ink;
         }
     }
 
-    // The smallest: play/pause and the clock, and back to the bar.
+    // --- The smallest: a 68px square --------------------------------------
+    // Play/stop and the clock, and back to the bar.
     if root.mode == "mini": Rectangle {
-        background: Theme.ink;
-        border-radius: 12px;
+        border-radius: 16px;
+        border-width: 3px;
+        border-color: Theme.chalk;
+        background: root.live ? Theme.volt : Theme.sun;
         TouchArea {
             pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.drag-window(); } }
         }
         VerticalLayout {
-            padding: 4px;
             alignment: center;
-            SmallButton {
-                icon: root.running ? "stop" : "play";
-                label: root.running ? "Stop timer" : "Start timer";
-                clicked => { root.toggle-timer(); }
+            spacing: 2px;
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 22px;
+                    height: 22px;
+                    accessible-role: button;
+                    accessible-label: root.toggle-label;
+                    accessible-action-default => { root.toggle-timer(); }
+                    Glyph {
+                        commands: root.live ? Icons.stop : Icons.play;
+                        size: 22px;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.toggle-timer(); }
+                    }
+                }
             }
             Text {
-                text: root.elapsed;
-                color: root.running ? Theme.sun : white;
-                font-size: 10px;
+                height: 14px;
+                text: root.clock-visible ? root.elapsed : "00:00:00";
+                color: root.live ? Theme.chalk : Theme.ink;
+                font-family: Theme.data;
+                font-size: 14px;
+                font-weight: 700;
                 horizontal-alignment: center;
+                vertical-alignment: center;
             }
         }
-        SmallButton {
-            x: parent.width - self.width;
-            y: 0;
-            width: 18px;
-            height: 18px;
-            icon: "grow";
-            label: "Back to the compact bar";
-            clicked => { root.set-mode("compact"); }
+        Rectangle {
+            x: parent.width - 20px;
+            y: 5px;
+            width: 15px;
+            height: 15px;
+            border-radius: 5px;
+            accessible-role: button;
+            accessible-label: "Back to the compact bar";
+            accessible-action-default => { root.set-mode("compact"); }
+            Icon {
+                commands: Icons.grow;
+                size: 10px;
+                weight: 3;
+                stroke: root.live ? Theme.chalk : Theme.ink;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.set-mode("compact"); }
+            }
         }
     }
 
-    // Over everything while quitting.
-    if root.draining: Rectangle {
-        background: #12111766;
-        TouchArea { }
+    // --- Dialogs, over everything, in Electron's stacking order ------------
+
+    if root.idle-prompt: Scrim {
+        // `.idle-screen`: white, a sun shadow, the moon. A flex item there,
+        // so as wide as its buttons need (244px), centred.
+        property <length> card-width: min(root.width - 60px, 244px);
+        property <length> card-y: (self.height - idle-body.preferred-height) / 2;
         Rectangle {
-            x: 16px;
-            y: (parent.height - self.height) / 2;
-            width: parent.width - 32px;
-            height: drain-card.preferred-height;
-            background: white;
-            border-radius: 14px;
-            drain-card := VerticalLayout {
-                padding: 18px;
+            x: (parent.width - parent.card-width) / 2 + 5px;
+            y: parent.card-y + 5px;
+            width: parent.card-width;
+            height: idle-body.preferred-height;
+            border-radius: 20px;
+            background: Theme.sun;
+        }
+        Rectangle {
+            x: (parent.width - parent.card-width) / 2;
+            y: parent.card-y;
+            width: parent.card-width;
+            height: idle-body.preferred-height;
+            border-radius: 20px;
+            border-width: 3px;
+            border-color: Theme.ink;
+            background: Theme.white;
+            accessible-role: groupbox;
+            accessible-label: "You were away";
+            idle-body := VerticalLayout {
+                padding-left: 19px;
+                padding-right: 19px;
+                padding-top: 23px;
+                padding-bottom: 23px;
                 spacing: 10px;
-                Text {
-                    text: root.drain-remaining > 0 ? "Uploading data" : "Closing Hi Day";
-                    color: Theme.ink;
-                    font-size: 17px;
-                    font-weight: 700;
+                HorizontalLayout {
+                    alignment: center;
+                    CentredIcon { glyph: Icons.moon; }
                 }
                 Text {
-                    text: root.drain-remaining > 0
-                        ? "There is data that has not been sent to the server. Please wait until completed."
-                        : "Saving your tracked time. This will only take a moment.";
+                    text: "You were away";
                     color: Theme.ink;
-                    font-size: 13px;
-                    wrap: word-wrap;
+                    font-family: Theme.display;
+                    font-size: 24px;
+                    font-weight: 800;
+                    letter-spacing: -0.72px;
+                    horizontal-alignment: center;
                 }
-                if root.drain-remaining > 0: Text {
-                    text: "Remaining records: " + root.drain-remaining;
-                    color: Theme.ink;
-                    font-size: 13px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    padding-top: 4px;
+                    padding-bottom: 4px;
+                    for stat in [{ label: "IDLE FOR", value: root.idle-away }, { label: "SINCE", value: root.idle-since != "" ? root.idle-since : "--:--" }]: Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 12px;
+                        background: Theme.ink;
+                        accessible-role: text;
+                        accessible-label: stat.label + " " + stat.value;
+                        VerticalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            padding-top: 8px;
+                            padding-bottom: 8px;
+                            spacing: 2px;
+                            StatLabel { text: stat.label; }
+                            StatValue { text: stat.value; }
+                        }
+                    }
                 }
-                if root.drain-remaining > 0: Text {
-                    text: "Closing in " + root.drain-seconds-left + "…";
-                    color: Theme.ink-muted;
-                    font-size: 13px;
+                if root.error != "": ErrorText { text: root.error; horizontal-alignment: center; }
+                Button {
+                    text: "Discard idle time & resume";
+                    kind: "primary";
+                    enabled: !root.busy;
+                    clicked => { root.idle-discard(); }
                 }
-                SecondaryButton {
+                Button {
+                    text: "Keep it — I was working";
+                    kind: "secondary";
+                    enabled: !root.busy;
+                    clicked => { root.idle-keep(); }
+                }
+                if root.projects-enabled: HorizontalLayout {
+                    alignment: center;
+                    padding-top: 12px;
+                    LinkButton {
+                        text: "Assign to another project…";
+                        clicked => { root.idle-assign-toggle(); }
+                    }
+                }
+                if root.idle-assign-open: Flickable {
+                    height: min(assign-list.preferred-height, 160px);
+                    content-height: assign-list.preferred-height;
+                    assign-list := VerticalLayout {
+                        for project[i] in root.idle-assign-projects: Rectangle {
+                            height: 37px;
+                            background: assign-touch.has-hover ? Theme.sun-tint : transparent;
+                            accessible-role: list-item;
+                            accessible-label: project.name;
+                            accessible-action-default => { root.idle-assign(project.id); }
+                            if i > 0: Rectangle {
+                                y: 0;
+                                height: 2px;
+                                background: Theme.chalk;
+                            }
+                            Text {
+                                x: 8px;
+                                width: parent.width - 16px;
+                                text: project.client != "" ? project.name + " (" + project.client + ")" : project.name;
+                                color: Theme.ink;
+                                font-size: 14px;
+                                font-weight: 600;
+                                overflow: elide;
+                                accessible-role: none;
+                            }
+                            assign-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.idle-assign(project.id); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.reminder != "": Scrim {
+        Card {
+            centred: true;
+            title: "You’re not tracking time";
+            CardText { text: root.reminder; centred: true; }
+            CardActions {
+                if root.reminder-can-start: Button {
+                    text: "Start timer";
+                    clicked => { root.reminder-start(); }
+                }
+                Button {
+                    text: "Not now";
+                    kind: "ghost";
+                    clicked => { root.reminder-dismiss(); }
+                }
+            }
+        }
+    }
+
+    if root.auto-started != "": Scrim {
+        Card {
+            centred: true;
+            title: "Your timer has automatically started";
+            CardText { text: root.auto-started; centred: true; }
+            CardText { text: "Change this under Preferences in the Hi Day tray menu."; centred: true; }
+            // Two answers of equal standing, side by side.
+            HorizontalLayout {
+                padding-top: 4px;
+                spacing: 8px;
+                Button {
+                    text: "Stop timer";
+                    kind: "secondary";
+                    clicked => { root.auto-start-stop(); }
+                }
+                Button {
+                    text: "OK";
+                    clicked => { root.auto-start-ok(); }
+                }
+            }
+        }
+    }
+
+    if root.stopped-message != "": Scrim {
+        Card {
+            centred: true;
+            title: root.stopped-title;
+            CardText { text: root.stopped-message; centred: true; }
+            CardActions {
+                Button {
+                    text: root.stopped-action;
+                    clicked => { root.stopped-ok(); }
+                }
+            }
+        }
+    }
+
+    if root.sign-out-warning != "": Scrim {
+        Card {
+            title: "Not everything has been sent yet";
+            CardText { text: root.sign-out-warning; }
+            CardActions {
+                Button {
+                    text: "Stay signed in";
+                    clicked => { root.cancel-sign-out(); }
+                }
+                Button {
+                    text: "Sign out anyway";
+                    kind: "secondary";
+                    clicked => { root.confirm-sign-out(); }
+                }
+            }
+        }
+    }
+
+    if root.draining: Scrim {
+        Card {
+            centred: true;
+            title: root.drain-remaining > 0 ? "Uploading data" : "Closing Hi Day";
+            CardText {
+                centred: true;
+                text: root.drain-remaining > 0
+                    ? "There is data that has not been sent to the server. Please wait until completed."
+                    : "Saving your tracked time. This will only take a moment.";
+            }
+            if root.drain-remaining > 0: CardText {
+                centred: true;
+                text: "Remaining records: " + root.drain-remaining;
+            }
+            if root.drain-remaining > 0: CardText {
+                centred: true;
+                text: "Closing in " + root.drain-seconds-left + "…";
+            }
+            CardActions {
+                Button {
                     text: "Close";
                     clicked => { root.drain-close(); }
                 }
@@ -1248,87 +2111,43 @@ export component AppWindow inherits Window {
         }
     }
 
-    // Over every view, signed out too: "You're not tracking time".
-    if root.reminder != "": Rectangle {
-        background: #12111766;
-        TouchArea { }
-        Rectangle {
-            x: 16px;
-            y: (parent.height - self.height) / 2;
-            width: parent.width - 32px;
-            height: card.preferred-height;
-            background: white;
-            border-radius: 14px;
-            card := VerticalLayout {
-                padding: 18px;
-                spacing: 12px;
-                Text {
-                    text: "You're not tracking time";
-                    color: Theme.ink;
-                    font-size: 17px;
-                    font-weight: 700;
-                    wrap: word-wrap;
+    if root.recovery-message != "": Scrim {
+        Card {
+            title: "Hi Day stopped unexpectedly";
+            CardText { text: root.recovery-message; }
+            CardActions {
+                Button {
+                    text: "Yes, keep tracking";
+                    clicked => { root.recovery-keep(); }
                 }
-                Text {
-                    text: root.reminder;
-                    color: Theme.ink;
-                    font-size: 13px;
-                    wrap: word-wrap;
-                }
-                HorizontalLayout {
-                    spacing: 10px;
-                    if root.reminder-can-start: PrimaryButton {
-                        text: "Start timer";
-                        clicked => { root.reminder-start(); }
-                    }
-                    SecondaryButton {
-                        text: "Not now";
-                        clicked => { root.reminder-dismiss(); }
-                    }
+                Button {
+                    text: "No, stop it there";
+                    kind: "quiet";
+                    clicked => { root.recovery-end(); }
                 }
             }
         }
     }
 
-    // Over everything, as the Electron agent's task panel is.
-    if root.view == "main" && root.task-panel: Rectangle {
-        background: #12111766;
-        TouchArea { clicked => { root.close-task-panel(); } }
-        Rectangle {
-            x: 16px;
-            y: 60px;
-            width: parent.width - 32px;
-            height: parent.height - 90px;
-            background: white;
-            border-radius: 14px;
-            TouchArea { }
-            VerticalLayout {
-                padding: 14px;
-                spacing: 10px;
-                HorizontalLayout {
-                    Text {
-                        text: root.task-panel-project;
-                        color: Theme.ink;
-                        font-size: 15px;
-                        font-weight: 700;
-                        overflow: elide;
-                        horizontal-stretch: 1;
-                    }
-                    LinkText {
-                        text: "Close";
-                        clicked => { root.close-task-panel(); }
-                    }
+    if root.close-prompt: Scrim {
+        Card {
+            title: "Quit Hi Day?";
+            CardText { text: "Quitting stops your timer. Minimise to keep tracking from the tray."; }
+            remember := Remember { text: "Remember my choice"; }
+            CardActions {
+                Button {
+                    text: "Minimise to tray";
+                    clicked => { root.close-answer("minimize", remember.checked); }
                 }
-                LineEdit {
-                    placeholder-text: "Search tasks";
-                    edited(text) => { root.task-search(text); }
+                Button {
+                    text: "Quit";
+                    kind: "secondary";
+                    clicked => { root.close-answer("quit", remember.checked); }
                 }
-                ListView {
-                    vertical-stretch: 1;
-                    for task in root.task-items: TaskRow {
-                        task: task;
-                        clicked => { root.choose-task(task.id); }
-                    }
+                Button {
+                    text: "Cancel";
+                    kind: "ghost";
+                    clicked => { root.close-answer("cancel", false); }
                 }
             }
         }

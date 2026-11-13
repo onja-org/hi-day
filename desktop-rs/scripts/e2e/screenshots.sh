@@ -35,7 +35,7 @@ env PATH="$D/bin:$PATH" DISPLAY="$XDISPLAY" WAYLAND_DISPLAY= XDG_SESSION_TYPE=x1
 pid=$!; wait_s 2.5
 
 step "Sign in, start the timer → a screenshot at once, then every 8s"
-ui click "Sign in" >/dev/null; wait_s 1.5
+ui click "Log in" >/dev/null; wait_s 1.5
 code=$(sed -E 's/.*code=//' "$HIDAY_E2E_OPENED" | tail -1)
 jwt=$(python3 "$D/jwt.py" "$BACKEND_ENV" "$USER_ID")
 curl -s -o /dev/null -w "   approve: HTTP %{http_code}\n" -X POST -H "Cookie: access_token=$jwt" -H "Content-Type: application/json" -d '{}' "localhost:3001/device-pairing/$code/approve"
@@ -60,15 +60,15 @@ echo "   40s after reconnect: DB $(shots), queued $(queued), image files on disk
 
 step "Sign out with screenshots unsent → the warning counts them"
 proxy_down; wait_s 10
-ui click "Sign out" >/dev/null; wait_s 4
+ui click "Account menu" >/dev/null; ui click "Sign out" >/dev/null; wait_s 4
 ui dump | grep -oE "[0-9]+ screenshots?( and [0-9]+ activity records?)? ha(s|ve)n't uploaded yet[^.]*\." | sed 's/^/   ui: /'
 ui click "Stay signed in" >/dev/null; proxy_up
 
 step "Stop → no more screenshots"
-ui click "Stop" >/dev/null; wait_s 2; a=$(grep -c "^screenshot at" "$OUT/screenshots.log"); wait_s 17
+ui click "Stop timer" >/dev/null; wait_s 2; a=$(grep -c "^screenshot at" "$OUT/screenshots.log"); wait_s 17
 echo "   captures taken in the 17s after stopping: $(( $(grep -c "^screenshot at" "$OUT/screenshots.log") - a ))"
 
 step "Sign out (online) → everything sent first"
-ui click "Sign out" >/dev/null; wait_s 6
-echo "   signed in: $(ui dump | grep -qE "push button: 'Sign out'" && echo yes || echo no); DB $(shots); image files left on disk $(blobs)"
+ui click "Account menu" >/dev/null; ui click "Sign out" >/dev/null; wait_s 6
+echo "   signed in: $(ui dump | grep -qE "push button: 'Account menu'" && echo yes || echo no); DB $(shots); image files left on disk $(blobs)"
 grep -E "screenshots:" "$OUT/screenshots.log" | sort | uniq -c | sed 's/^/   log: /' | head -5

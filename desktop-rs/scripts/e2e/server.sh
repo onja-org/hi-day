@@ -39,7 +39,7 @@ seed "http://127.0.0.1:3009"; relaunch; ui click "Save" >/dev/null; wait_s 2; sh
 step "C. One where a Hi Day server answers is saved, and sign-in pairs with it"
 seed "http://127.0.0.1:3001/"; relaunch; ui click "Save" >/dev/null; wait_s 2; shows
 echo "   saved: $(saved)"
-ui click "Sign in" >/dev/null; wait_s 1.5
+ui click "Log in" >/dev/null; wait_s 1.5
 echo "   pairing started: $(test -s "$HIDAY_E2E_OPENED" && echo yes || echo no)"
 ui click "Cancel" >/dev/null 2>&1; wait_s 1
 

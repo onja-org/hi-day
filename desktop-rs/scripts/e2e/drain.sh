@@ -38,11 +38,11 @@ quit_watching(){
   while [ ! -s "$OUT/exited" ]; do wait_s 0.05; done
   echo "   quit took $(( ($(cat "$OUT/exited") - t0) / 1000000 )) ms; left on this computer: $(queued)"
 }
-work_offline(){ ui click "$P1" >/dev/null 2>&1; wait_s 1; proxy_down; ui click "Stop" >/dev/null; wait_s 1; ui click "Start" >/dev/null; wait_s 28; }
+work_offline(){ ui click "$P1" >/dev/null 2>&1; wait_s 1; proxy_down; ui click "Stop timer" >/dev/null; wait_s 1; ui click "Start timer" >/dev/null; wait_s 28; }
 trap 'proxy_down; kill $pid 2>/dev/null' EXIT
 mkdir -p "$HOME/.config/hiday"; echo '{"autoStartTimer":false}' > "$HOME/.config/hiday/setup-state.json"
 : > "$OUT/drain.log"; proxy_up; launch
-ui click "Sign in" >/dev/null; wait_s 1.5
+ui click "Log in" >/dev/null; wait_s 1.5
 code=$(sed -E 's/.*code=//' "$HIDAY_E2E_OPENED" | tail -1)
 curl -s -o /dev/null -X POST -H "Cookie: access_token=$(python3 "$D/jwt.py" "$BACKEND_ENV" "$USER_ID")" -H "Content-Type: application/json" -d '{}' "localhost:3001/device-pairing/$code/approve"
 wait_s 5

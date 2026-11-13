@@ -200,6 +200,10 @@ struct State {
     /// A task chosen while stopped: the next play on its project starts on it.
     pending_task: Option<(String, Option<String>)>,
     task_query: String,
+    /// The project search box.
+    project_query: String,
+    /// When the server last answered a status refresh: the status bar's "Synced …".
+    last_synced: Option<Instant>,
     /// When the task panel last opened: its rows appear right over the task
     /// line, so a double-click on the line would otherwise pick a task.
     task_panel_opened_at: Option<Instant>,
@@ -313,9 +317,14 @@ fn show_login(error: &str) {
         s.screenshots_on = None;
         s.recovery = None;
         s.projects_on = None;
+        s.project_query.clear();
+        s.last_synced = None;
     });
     let w = window();
     w.set_busy(false);
+    w.set_account_menu(false);
+    w.set_project_query("".into());
+    w.set_project_count(-1);
     w.set_idle_prompt(false);
     w.set_task_panel(false);
     w.set_sign_out_warning("".into());
@@ -334,6 +343,17 @@ fn show_main(session: Session) {
     let w = window();
     w.set_user_name(session.name.clone().into());
     w.set_organisation_name(session.organisation_name.clone().into());
+    w.set_organisation_heading(session.organisation_name.to_uppercase().into());
+    w.set_user_email(session.email.clone().into());
+    w.set_user_initial(session.email.trim().chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default().into());
+    // First name only — "Hi, Rinon." — as Electron greets.
+    w.set_greeting(match session.name.split_whitespace().next() {
+        Some(first) => format!("Hi, {first}."),
+        None => "Hi there.".to_owned(),
+    }.into());
+    w.set_project_count(-1);
+    w.set_sync_label("Connecting…".into());
+    w.set_sync_failing(false);
     w.set_view("main".into());
     clear_error();
     let api_base_url = core().api_base_url();
@@ -532,9 +552,11 @@ fn apply_status(status: Status, now_ms: i64, last_project: Option<(String, Optio
     if projects_was.is_some_and(|was| was != status.projects_enabled) {
         let w = window();
         if status.projects_enabled {
+            w.set_stopped_action("Got it".into());
             w.set_stopped_title("Projects are now on".into());
             w.set_stopped_message("Your admin turned Projects on. Pick a Project to track your time against.".into());
         } else {
+            w.set_stopped_action("Got it".into());
             w.set_stopped_title("Projects are now off".into());
             w.set_stopped_message("Your admin turned Projects off. Time is now tracked without a Project.".into());
         }
@@ -544,6 +566,10 @@ fn apply_status(status: Status, now_ms: i64, last_project: Option<(String, Optio
     w.set_projects_enabled(status.projects_enabled);
     w.set_offline(status.offline);
     w.set_queued(status.queued as i32);
+    if !status.offline {
+        with_state(|s| s.last_synced = Some(Instant::now()));
+    }
+    render_sync();
     clear_error();
     if !status.refused.is_empty() {
         let first = &status.refused[0].message;
@@ -652,6 +678,7 @@ fn show_limit_stop(limit: Option<hiday_core::api::LimitReached>) {
     let Some(limit) = limit else { return };
     let message = limit.message();
     with_state(|s| s.stopped_by_agent = true);
+    window().set_stopped_action("Dismiss".into());
     window().set_stopped_title("Your timer has stopped".into());
     window().set_stopped_message(message.clone().into());
     notify_titled("Time tracking stopped", &message);
@@ -682,10 +709,41 @@ fn split_at_day_boundary() {
 
 /// The project list, each row with its time today.
 fn render_projects() {
-    let items: Vec<ProjectItem> = with_state(|s| {
-        s.projects.iter().map(|p| project_item(p, timer::project_today(s.totals.as_ref(), Some(&p.id), s.running.as_ref()))).collect()
+    let (items, count): (Vec<ProjectItem>, usize) = with_state(|s| {
+        let query = s.project_query.trim().to_lowercase();
+        let matches = |p: &&Project| {
+            query.is_empty() || p.name.to_lowercase().contains(&query) || p.client.as_deref().unwrap_or("").to_lowercase().contains(&query)
+        };
+        let items = s.projects.iter().filter(matches).map(|p| project_item(p, timer::project_today(s.totals.as_ref(), Some(&p.id), s.running.as_ref()))).collect();
+        (items, s.projects.len())
     });
-    window().set_projects(ModelRc::new(VecModel::from(items)));
+    let w = window();
+    w.set_projects(ModelRc::new(VecModel::from(items)));
+    w.set_project_count(count as i32);
+}
+
+/// The status bar's line: when the server last answered, or that it can't
+/// be reached (renderer.ts updateSyncStatus).
+fn render_sync() {
+    let w = window();
+    let failing = w.get_offline();
+    let label = if failing {
+        "Can't reach Hi Day — retrying".to_owned()
+    } else {
+        match with_state(|s| s.last_synced) {
+            None => "Connecting…".to_owned(),
+            Some(at) => match at.elapsed().as_secs() / 60 {
+                0 => "Synced just now".to_owned(),
+                m => format!("Synced {m} min ago"),
+            },
+        }
+    };
+    if w.get_sync_failing() != failing {
+        w.set_sync_failing(failing);
+    }
+    if w.get_sync_label() != label.as_str() {
+        w.set_sync_label(label.into());
+    }
 }
 
 fn project_item(p: &Project, today: Duration) -> ProjectItem {
@@ -721,7 +779,7 @@ fn running_from(entry: TimeEntry, now_ms: i64) -> Option<RunningTimer> {
 fn render_timer() {
     let w = window();
     let projects_enabled = w.get_projects_enabled();
-    let (running, elapsed, project_id, day, label, hold, notice_expired, shown) = with_state(|s| {
+    let (running, paused, visible, elapsed, project_id, day, label, hold, notice_expired, shown) = with_state(|s| {
         let notice_expired = s.notice_until.is_some_and(|t| Instant::now() >= t);
         if notice_expired {
             s.notice_until = None;
@@ -741,19 +799,26 @@ fn render_timer() {
         } else {
             day.unwrap_or_else(|| s.running.as_ref().map_or(Duration::ZERO, RunningTimer::elapsed))
         };
-        let label = match (&shown, projects_enabled, &s.running) {
-            (Some(id), true, _) => s.projects.iter().find(|p| &p.id == id).map(|p| p.name.clone()).unwrap_or_default(),
-            (_, false, Some(_)) => "Tracking time".to_owned(),
+        // Electron shows no clock until there's something to show: a
+        // project tracked today (or the day's time, with Projects off).
+        let visible = s.running.is_some() || if projects_enabled { shown.is_some() } else { elapsed > Duration::ZERO };
+        let label = match (&shown, projects_enabled) {
+            (Some(id), true) => s.projects.iter().find(|p| &p.id == id).map(|p| p.name.clone()).unwrap_or_default(),
+            (_, false) if visible => "Tracking time".to_owned(),
             _ => String::new(),
         };
         let project_id = s.running.as_ref().and_then(|r| r.entry.project_id.clone()).unwrap_or_default();
-        (s.running.is_some(), elapsed, project_id, day, label, s.hold.clone(), notice_expired, shown.unwrap_or_default())
+        let paused = s.running.as_ref().is_some_and(RunningTimer::is_paused);
+        (s.running.is_some(), paused, visible, elapsed, project_id, day, label, s.hold.clone(), notice_expired, shown.unwrap_or_default())
     });
     render_task_label(&shown);
     if notice_expired {
         w.set_notice("".into());
     }
     w.set_running(running);
+    w.set_paused(paused);
+    w.set_clock_visible(visible);
+    render_sync();
     w.set_tracking_project_id(project_id.clone().into());
     if w.get_selected_project_id() != shown.as_str() {
         w.set_selected_project_id(shown.into());
@@ -1689,6 +1754,32 @@ fn show_window() {
     w.window().set_minimized(false);
 }
 
+/// Closing the window: with no tray, quitting; otherwise the remembered
+/// choice, or the prompt asking for one.
+fn close_requested(has_tray: bool) -> slint::CloseRequestResponse {
+    use hiday_core::prefs::CloseAction;
+    use slint::CloseRequestResponse::{HideWindow, KeepWindowShown};
+    if !has_tray {
+        quit();
+        return KeepWindowShown; // the quitting dialog stays up
+    }
+    if with_state(|s| s.quitting) {
+        return KeepWindowShown;
+    }
+    match hiday_core::prefs::close_action(&core().data_dir) {
+        Some(CloseAction::Minimize) => HideWindow,
+        Some(CloseAction::Quit) => {
+            quit();
+            KeepWindowShown
+        }
+        None => {
+            set_mode("full");
+            window().set_close_prompt(true);
+            KeepWindowShown
+        }
+    }
+}
+
 /// Switches between the full window and the compact bar or square; the
 /// window's frame and pinning follow (see app.slint).
 fn set_mode(mode: &str) {
@@ -1700,12 +1791,21 @@ fn set_mode(mode: &str) {
     let size = match mode {
         "compact" => slint::LogicalSize::new(360.0, 72.0),
         "mini" => slint::LogicalSize::new(68.0, 68.0),
-        _ => slint::LogicalSize::new(380.0, 560.0),
+        _ => slint::LogicalSize::new(360.0, 600.0),
     };
     w.window().set_size(size);
     // Again once the old view's layout is gone: leaving the full window,
     // its minimum height otherwise holds the bar taller than it should be.
     slint::Timer::single_shot(Duration::from_millis(50), move || window().window().set_size(size));
+}
+
+/// Electron's window icon, for the taskbar and the window switcher.
+fn window_icon() -> slint::Image {
+    let decoded = image::load_from_memory_with_format(include_bytes!("../assets/icon.png"), image::ImageFormat::Png);
+    let Ok(decoded) = decoded else { return slint::Image::default() };
+    let rgba = decoded.resize_exact(256, 256, image::imageops::FilterType::Lanczos3).to_rgba8();
+    let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(rgba.as_raw(), rgba.width(), rgba.height());
+    slint::Image::from_rgba8(buffer)
 }
 
 fn show_about() {
@@ -1715,6 +1815,7 @@ fn show_about() {
         None => {
             let Ok(about) = AboutWindow::new() else { return };
             about.set_version(APP_VERSION.into());
+            about.set_window_icon(window_icon());
             with_state(|s| s.about = Some(about.clone_strong()));
             about
         }
@@ -1904,6 +2005,7 @@ fn main() -> Result<(), slint::PlatformError> {
     });
 
     let main_window = AppWindow::new()?;
+    main_window.set_window_icon(window_icon());
     with_state(|s| s.window = Some(main_window.as_weak()));
 
     main_window.on_sign_in(sign_in);
@@ -1948,6 +2050,11 @@ fn main() -> Result<(), slint::PlatformError> {
     main_window.on_open_task_panel(open_task_panel);
     main_window.on_close_task_panel(|| window().set_task_panel(false));
     main_window.on_choose_task(|id| choose_task(id.to_string()));
+    main_window.on_project_search(|query| {
+        with_state(|s| s.project_query = query.to_string());
+        render_projects();
+    });
+    main_window.on_minimise(|| window().window().set_minimized(true));
     main_window.on_task_search(|query| {
         with_state(|s| s.task_query = query.to_string());
         render_task_items();
@@ -2096,27 +2203,11 @@ fn main() -> Result<(), slint::PlatformError> {
     // AppIndicator extension) a hidden window would be unreachable, so quit.
     // With a tray, closing asks whether to minimise there (tracking carries
     // on) or quit (which stops the timer), until a choice is remembered.
-    main_window.window().on_close_requested(move || {
-        use hiday_core::prefs::CloseAction;
-        use slint::CloseRequestResponse::{HideWindow, KeepWindowShown};
-        if !has_tray {
-            quit();
-            return KeepWindowShown; // the quitting dialog stays up
-        }
-        if with_state(|s| s.quitting) {
-            return KeepWindowShown;
-        }
-        match hiday_core::prefs::close_action(&core().data_dir) {
-            Some(CloseAction::Minimize) => HideWindow,
-            Some(CloseAction::Quit) => {
-                quit();
-                KeepWindowShown
-            }
-            None => {
-                set_mode("full");
-                window().set_close_prompt(true);
-                KeepWindowShown
-            }
+    main_window.window().on_close_requested(move || close_requested(has_tray));
+    // The title bar's ×, the same as the window manager's.
+    main_window.on_close_window(move || {
+        if matches!(close_requested(has_tray), slint::CloseRequestResponse::HideWindow) {
+            let _ = window().hide();
         }
     });
     main_window.on_close_answer(|action, remember| {

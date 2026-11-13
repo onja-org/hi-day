@@ -32,7 +32,7 @@ crash(){ kill -KILL $pid; wait $pid 2>/dev/null; date +%T; }
 trap 'kill $pid 2>/dev/null' EXIT
 mkdir -p "$HOME/.config/hiday"; echo '{"autoStartTimer":false}' > "$HOME/.config/hiday/setup-state.json"
 : > "$OUT/recovery.log"; launch
-ui click "Sign in" >/dev/null; wait_s 1.5
+ui click "Log in" >/dev/null; wait_s 1.5
 code=$(sed -E 's/.*code=//' "$HIDAY_E2E_OPENED" | tail -1)
 curl -s -o /dev/null -X POST -H "Cookie: access_token=$(python3 "$D/jwt.py" "$BACKEND_ENV" "$USER_ID")" -H "Content-Type: application/json" -d '{}' "localhost:3001/device-pairing/$code/approve"
 wait_s 5
@@ -48,7 +48,7 @@ ui click "No, stop it there" >/dev/null; wait_s 3
 echo "   entry: $(latest) (ends at the last sign of life, not now: $(date +%T))"
 
 step "C. Asked again on another crash; 'Yes, keep tracking' carries the same entry on"
-ui click "Start" >/dev/null; wait_s 3; before=$(latest); crash >/dev/null; wait_s 10; launch
+ui click "Start timer" >/dev/null; wait_s 3; before=$(latest); crash >/dev/null; wait_s 10; launch
 echo "   asked: $(asked)"; ui click "Yes, keep tracking" >/dev/null; wait_s 3
 echo "   before: $before; after: $(latest)"
 
@@ -57,7 +57,7 @@ killed=$(crash); wait_s 45; launch
 echo "   killed at $killed; asked: $(asked); entry: $(latest)"
 
 step "E. An ordinary quit (SIGTERM pauses) leaves nothing to ask about"
-ui click "Start" >/dev/null; wait_s 3; kill -TERM $pid; while kill -0 $pid 2>/dev/null; do wait_s 0.05; done; wait_s 10; launch
+ui click "Start timer" >/dev/null; wait_s 3; kill -TERM $pid; while kill -0 $pid 2>/dev/null; do wait_s 0.05; done; wait_s 10; launch
 echo "   asked: $(asked); entry: $(latest)"
-ui click "Sign out" >/dev/null; wait_s 3
+ui click "Account menu" >/dev/null; ui click "Sign out" >/dev/null; wait_s 3
 grep "recovered timer" "$OUT/recovery.log" | sed 's/^[0-9.]* /   log: /'
