@@ -28,7 +28,7 @@ Set `HIDAY_DEBUG_FOCUS=1`, `HIDAY_DEBUG_URL=1` or `HIDAY_DEBUG_SCREENSHOTS=1` to
   - The installer runs without asking for admin. Hi Day opens afterwards, and "Hi Day (Rust preview)" is in the Start menu.
   - Uninstalling from Settings → Apps removes it.
   - Electron's Hi Day keeps working throughout.
-- [ ] **Window.** It looks right at 100% and 150% display scaling, and the compact bar and the square can be dragged.
+- [ ] **Window.** It looks like Electron's at 100% and 150% display scaling, with the same fonts. Like Electron's it's frameless: dragging the yellow title bar moves it, its – minimises to the taskbar and its × asks "Quit Hi Day?". The compact bar and the square can be dragged too, and the square's corners show the desktop behind them.
 - [ ] **Sign-in and timer.** Signing in pairs the device. On the web, check that the device shows as Windows with the right version.
 - [ ] **Tray.**
   - Left-clicking the icon opens the window.
@@ -51,6 +51,7 @@ Set `HIDAY_DEBUG_FOCUS=1`, `HIDAY_DEBUG_URL=1` or `HIDAY_DEBUG_SCREENSHOTS=1` to
 ## macOS checklist
 
 - [ ] **Opening.** Right-click → Open launches it. The Dock icon and the menu-bar (tray) icon both appear.
+- [ ] **Window.** It looks like Electron's, with no traffic lights (it's frameless, as Electron's is): the yellow title bar drags it, – minimises it to the Dock, and × asks "Quit Hi Day?". The square's corners show the desktop behind them.
 - [ ] **Menu bar.** ⌘Q goes through Hi Day's quit: the timer is paused, and "Closing…" appears while anything is still uploading. Copy and paste work in the server field.
 - [ ] **Sign-in and timer.** On the web, the device shows as macOS with the Darwin version (for example 23.x).
 - [ ] **Screen Recording banner.**

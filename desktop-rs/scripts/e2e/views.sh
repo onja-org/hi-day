@@ -15,7 +15,7 @@ wait_s(){ timeout "$1" tail -f /dev/null; }
 step(){ echo; echo "== $*"; }
 ui(){ python3 "$D/ui.py" "$pid" "$@"; }
 win(){ for w in $(xwininfo -root -tree | grep -oE '^\s+0x[0-9a-f]+' | tr -d ' '); do xprop -id "$w" _NET_WM_PID 2>/dev/null | grep -q "= $pid\$" && xprop -id "$w" WM_PROTOCOLS 2>/dev/null | grep -q DELETE && { echo "$w"; return; }; done; }
-geometry(){ local w; w=$(win); echo "$(xwininfo -id "$w" | awk '/Width:/{w=$2}/Height:/{h=$2}END{print w"x"h}'), frame: $(xprop -id "$w" _MOTIF_WM_HINTS 2>/dev/null | grep -q '0x2, 0x0, 0x0' && echo none || echo yes), above: $(xprop -id "$w" _NET_WM_STATE 2>/dev/null | grep -q ABOVE && echo yes || echo no)"; }
+geometry(){ local w; w=$(win); echo "$(xwininfo -id "$w" | awk '/Width:/{w=$2}/Height:/{h=$2}END{print w"x"h}'), frame: $(xprop -id "$w" _MOTIF_WM_HINTS 2>/dev/null | grep -qE '= 0x[0-9a-f]+, 0x[0-9a-f]+, 0x0,' && echo none || echo yes), above: $(xprop -id "$w" _NET_WM_STATE 2>/dev/null | grep -q ABOVE && echo yes || echo no)"; }
 running(){ ui dump | grep -cE "push button: 'Stop timer'"; }
 trap 'kill $pid 2>/dev/null' EXIT
 mkdir -p "$HOME/.config/hiday"; echo '{}' > "$HOME/.config/hiday/setup-state.json"
