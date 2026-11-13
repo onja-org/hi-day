@@ -63,11 +63,12 @@ Set `HIDAY_DEBUG_FOCUS=1`, `HIDAY_DEBUG_URL=1` or `HIDAY_DEBUG_SCREENSHOTS=1` to
   - Chrome: macOS asks once to let Hi Day control Chrome. Allow it and URLs arrive.
   - Safari works the same way.
   - Firefox: the Accessibility banner shows. Allow access in System Settings and Firefox URLs arrive.
-- [ ] **Notifications.** macOS asks once whether to allow them, and "Not tracking time" reminders then appear.
+- [ ] **Notifications.** macOS asks once whether to allow them, and "Not tracking time" reminders then appear. The very first one may not show while that question is still open.
 - [ ] **Idle.** The "You were away" prompt appears after the idle limit.
 - [ ] **Lock.** Ctrl+⌘+Q pauses website time.
 - [ ] **Sleep.** Closing the lid with the timer running ends the entry at sleep. Opening it resumes the timer, or asks.
 - [ ] **Shutdown with the timer running.** The entry ends at shutdown.
+- [ ] **Quitting from outside, with the timer running.** Dock → right-click → Quit, and Activity Monitor → Quit: the entry ends at that moment.
 - [ ] **Second launch.** Opening the app again while it runs shows the window.
 - [ ] **Launch at login.** Turn it on in Preferences, then log out and back in, and Hi Day starts.
 

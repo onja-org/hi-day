@@ -27,7 +27,10 @@ docker run --rm -e DOTNET_CLI_TELEMETRY_OPTOUT=1 -e DOTNET_NOLOGO=1 \
 
 rm -rf "$STAGE" && mkdir -p "$STAGE" "$DIST"
 cp target/cross/x86_64-pc-windows-gnu/release/hiday.exe "$STAGE/"
-cp target/win-resolver/win-resolver.exe target/win-resolver/browser-registry.json target/win-resolver/firefox-private-markers.json "$STAGE/"
+cp target/win-resolver/win-resolver.exe "$STAGE/"
+# The two files win-resolver.exe reads beside itself, from their source (an
+# incremental publish doesn't always copy them again).
+cp "$REPO/desktop/src/main/url-capture/browser-registry.json" "$REPO/desktop/src/main/resolvers/darwin/firefox-private-markers.json" "$STAGE/"
 cp app/assets/hiday.ico "$STAGE/"
 
 echo "== installer and zip"

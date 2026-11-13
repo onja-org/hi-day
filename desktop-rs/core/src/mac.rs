@@ -193,8 +193,15 @@ fn run_bounded<T: Copy + Send + 'static>(handler: &Arc<dyn Fn(T) + Send + Sync>,
 
 /// NSWorkspace's will-sleep, did-wake and will-power-off, delivered on the
 /// main run loop (Slint's event loop). The observers live for the process.
+/// Also the app's own will-terminate: a quit from the Dock, Activity Monitor
+/// or an Apple Event ends the process without returning from the event
+/// loop, so it's handled as a power-off (the timer paused first), as
+/// Electron's before-quit catches it. Hi Day's own Quit never gets here.
 pub fn watch_power(on_event: impl Fn(PowerEvent) + Send + Sync + 'static) -> bool {
-    use objc2_app_kit::{NSWorkspaceDidWakeNotification, NSWorkspaceWillPowerOffNotification, NSWorkspaceWillSleepNotification};
+    use objc2_app_kit::{
+        NSApplicationWillTerminateNotification, NSWorkspaceDidWakeNotification, NSWorkspaceWillPowerOffNotification,
+        NSWorkspaceWillSleepNotification,
+    };
     let handler: Arc<dyn Fn(PowerEvent) + Send + Sync> = Arc::new(on_event);
     let center = NSWorkspace::sharedWorkspace().notificationCenter();
     // SAFETY: the notification names are AppKit's constants.
@@ -212,6 +219,17 @@ pub fn watch_power(on_event: impl Fn(PowerEvent) + Send + Sync + 'static) -> boo
         let token = unsafe { center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block) };
         std::mem::forget(token);
     }
+    let block = RcBlock::new(move |_: NonNull<NSNotification>| run_bounded(&handler, PowerEvent::ShuttingDown));
+    // SAFETY: as above; the app's own notification centre.
+    let token = unsafe {
+        objc2_foundation::NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(NSApplicationWillTerminateNotification),
+            None,
+            None,
+            &block,
+        )
+    };
+    std::mem::forget(token);
     true
 }
 
