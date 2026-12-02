@@ -1067,7 +1067,7 @@ describe('TimeEntriesService', () => {
       ).rejects.toBeInstanceOf(ConflictException);
     });
 
-    it('rejects a stop dated in the future', async () => {
+    it('rejects a stop from the web dated in the future', async () => {
       const timeEntriesRepo = makeTimeEntriesRepo({
         findOne: jest.fn().mockResolvedValue({ ...runningEntry }),
       });
@@ -1076,6 +1076,82 @@ describe('TimeEntriesService', () => {
       await expect(
         service.stop('org-1', 'user-1', null, new Date(Date.now() + 60_000)),
       ).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    // A Device's clock running ahead of ours: refusing its stop left the
+    // entry open and capture running after the person had stopped.
+    it("ends a Device's stop dated in the future now instead of refusing it", async () => {
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({
+          ...runningEntry,
+          deviceId: 'device-1',
+          startedAt: new Date(Date.now() - 60 * 60 * 1000),
+        }),
+      });
+      const { auditLogService, record } = makeAuditLogService();
+      const service = makeService({ timeEntriesRepo, auditLogService });
+      const before = Date.now();
+
+      const result = await service.stop(
+        'org-1',
+        'user-1',
+        'device-1',
+        new Date(Date.now() + 5 * 60_000),
+      );
+
+      const endedAt = (result.endedAt as Date).getTime();
+      expect(endedAt).toBeGreaterThanOrEqual(before);
+      expect(endedAt).toBeLessThanOrEqual(Date.now());
+      const call = record.mock.calls[0] as [
+        unknown,
+        { metadata: Record<string, unknown> },
+      ];
+      expect(call[1].metadata.clockAheadSeconds).toBeGreaterThanOrEqual(299);
+      expect(call[1].metadata).not.toHaveProperty('backdatedSeconds');
+    });
+
+    // Replaying an offline start then its stop, both stamped ahead: the
+    // start is pulled back to now, and the stop can land the same instant.
+    it("never refuses a Device's future stop, even on an entry that began this instant", async () => {
+      const startedAt = new Date(Date.now() + 1_000);
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({
+          ...runningEntry,
+          deviceId: 'device-1',
+          startedAt,
+        }),
+      });
+      const service = makeService({ timeEntriesRepo });
+
+      const result = await service.stop(
+        'org-1',
+        'user-1',
+        'device-1',
+        new Date(Date.now() + 5 * 60_000),
+      );
+
+      expect((result.endedAt as Date).getTime()).toBe(startedAt.getTime() + 1);
+    });
+
+    it("keeps a Device's stop dated in the past where it was", async () => {
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({
+          ...runningEntry,
+          deviceId: 'device-1',
+          startedAt: new Date(Date.now() - 60 * 60 * 1000),
+        }),
+      });
+      const service = makeService({ timeEntriesRepo });
+      const backdated = new Date(Date.now() - 10 * 60_000);
+
+      const result = await service.stop(
+        'org-1',
+        'user-1',
+        'device-1',
+        backdated,
+      );
+
+      expect(result.endedAt).toEqual(backdated);
     });
   });
 

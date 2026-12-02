@@ -816,7 +816,15 @@ export class TimeEntriesService {
     if (replayed) return await this.toSummary(replayed);
 
     const membership = await this.getActiveMembership(organisationId, userId);
-    const resolvedEndedAt = endedAt ?? new Date();
+    const now = new Date();
+    // A Device stamps a stop with its own clock, and one running ahead of
+    // ours dates it in the future. Refusing that left the entry open — the
+    // agent drops a refused stop, and capture carried on after the person
+    // had stopped — so it ends now instead, as a future start already
+    // starts now (`resolveStartedAt`). The web's clock is never consulted.
+    const aheadOfServerMs =
+      deviceId !== null && endedAt ? endedAt.getTime() - now.getTime() : 0;
+    let resolvedEndedAt = aheadOfServerMs > 0 ? now : (endedAt ?? now);
     // Survives the server having rewritten its own guess in the meantime;
     // "whatever is running now" does not.
     const named = options.entryId
@@ -851,7 +859,15 @@ export class TimeEntriesService {
       running,
       resolvedEndedAt,
     );
-    this.assertValidRange(chain.target.startedAt, resolvedEndedAt);
+    if (aheadOfServerMs > 0) {
+      // Never refused, for the reason above. An entry whose start was
+      // itself pulled back to now can begin this very millisecond.
+      if (resolvedEndedAt.getTime() <= chain.target.startedAt.getTime()) {
+        resolvedEndedAt = new Date(chain.target.startedAt.getTime() + 1);
+      }
+    } else {
+      this.assertValidRange(chain.target.startedAt, resolvedEndedAt);
+    }
     await this.dropInvented(chain.invented, resolvedEndedAt);
     running = chain.target;
 
@@ -883,12 +899,16 @@ export class TimeEntriesService {
           // time is kept, and replays stops it queued offline — neither
           // discards anything. Whether idle time was kept shows on the
           // next start's own `backdatedSeconds` (ADR-0028).
-          ...(endedAt
+          ...(endedAt && aheadOfServerMs <= 0
             ? {
                 backdatedSeconds: Math.round(
                   (Date.now() - resolvedEndedAt.getTime()) / 1000,
                 ),
               }
+            : {}),
+          // How far ahead the Device's clock dated the stop it sent.
+          ...(aheadOfServerMs > 0
+            ? { clockAheadSeconds: Math.round(aheadOfServerMs / 1000) }
             : {}),
         },
       });
