@@ -770,7 +770,12 @@ export class ScreenshotsService {
    * with nothing pointing at it. Batches are read from a cursor, not from
    * the top, so a refused row isn't read again and again within one run.
    */
-  @Cron(CronExpression.EVERY_HOUR)
+  // waitForCompletion: never overlaps its last run, and lets a shutdown wait
+  // for it (see CronShutdownService).
+  @Cron(CronExpression.EVERY_HOUR, {
+    name: 'screenshot-retention',
+    waitForCompletion: true,
+  })
   async deleteExpired(
     timeBudgetMs = RETENTION_CLEANUP_TIME_BUDGET_MS,
   ): Promise<{ deleted: number; failed: number }> {

@@ -101,7 +101,12 @@ export class ScheduledReportsService {
     private readonly manualTimeEditsService: ManualTimeEditsService,
   ) {}
 
-  @Cron(CronExpression.EVERY_10_MINUTES)
+  // waitForCompletion: never overlaps its last run, and lets a shutdown wait
+  // for it (see CronShutdownService).
+  @Cron(CronExpression.EVERY_10_MINUTES, {
+    name: 'scheduled-reports',
+    waitForCompletion: true,
+  })
   async sendDueReports(now: Date = new Date()): Promise<void> {
     if (this.running) return;
     this.running = true;

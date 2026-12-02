@@ -186,7 +186,12 @@ export class TrialService {
    * independently, and the milestone is recorded only after the email is
    * handed off, so a crash mid-sweep retries rather than skipping someone.
    */
-  @Cron(CronExpression.EVERY_HOUR)
+  // waitForCompletion: never overlaps its last run, and lets a shutdown wait
+  // for it (see CronShutdownService).
+  @Cron(CronExpression.EVERY_HOUR, {
+    name: 'trial-reminders',
+    waitForCompletion: true,
+  })
   async sendDueTrialReminders(): Promise<void> {
     // Stopped here rather than relying on there being no rows: an install
     // that once billed still has them, and the emails must stop at once.

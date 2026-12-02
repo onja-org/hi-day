@@ -125,6 +125,11 @@ export class OrganisationPurgeService {
     await this.storage.deleteByPrefix(prefix);
 
     await this.dataSource.transaction(async (manager) => {
+      // Lifts the pool's statement_timeout for this transaction only. One
+      // DELETE here clears an organisation's whole activity history, which
+      // can outrun it; timing out would roll back and retry every hour,
+      // never finishing.
+      await manager.query(`SET LOCAL statement_timeout = 0`);
       await this.deleteOrganisationData(manager, organisationId);
       await this.purgeAuditLogs(manager, organisationId);
       await manager.query(`DELETE FROM "organisations" WHERE "id" = $1`, [
