@@ -106,7 +106,12 @@ export class SummaryEmailsService {
     this.secret = configService.getOrThrow<string>('JWT_SECRET');
   }
 
-  @Cron(CronExpression.EVERY_10_MINUTES)
+  // waitForCompletion: never overlaps its last run, and lets a shutdown wait
+  // for it (see CronShutdownService).
+  @Cron(CronExpression.EVERY_10_MINUTES, {
+    name: 'summary-emails',
+    waitForCompletion: true,
+  })
   async sendDueSummaries(now: Date = new Date()): Promise<void> {
     if (this.running) return;
     this.running = true;

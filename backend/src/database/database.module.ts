@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { databasePoolOptions } from './database-pool.config';
 import { Activity } from './entities/activity.entity';
 import { ActivitySample } from './entities/activity-sample.entity';
 import { AppEvent } from './entities/app-event.entity';
@@ -43,6 +44,7 @@ import { User } from './entities/user.entity';
       useFactory: (configService: ConfigService) => ({
         type: 'postgres',
         url: configService.getOrThrow<string>('DATABASE_URL'),
+        ...databasePoolOptions(configService),
         entities: [
           Organisation,
           ActivitySample,

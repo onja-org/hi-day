@@ -2,6 +2,7 @@ import {
   Column,
   CreateDateColumn,
   Entity,
+  Index,
   JoinColumn,
   ManyToOne,
   PrimaryGeneratedColumn,
@@ -10,6 +11,12 @@ import { Organisation } from './organisation.entity';
 import { User } from './user.entity';
 
 @Entity({ name: 'audit_logs' })
+// See the AddAuditLogsOrganisationActionCreatedAtIndex migration.
+@Index('IDX_audit_logs_organisationId_action_createdAt', [
+  'organisationId',
+  'action',
+  'createdAt',
+])
 export class AuditLog {
   @PrimaryGeneratedColumn('uuid')
   id: string;

@@ -298,6 +298,9 @@ type OverlapScope = 'tracked' | 'manual';
  */
 const LIMIT_NOTICE_WINDOW_MS = 2 * 60 * 1000;
 
+/** Organisation rows already read during one call; see `organisationRow`. */
+type OrganisationMemo = Map<string, Organisation | null>;
+
 export interface WorkTimeLimitReached {
   kind: 'daily' | 'weekly';
   limitHours: number;
@@ -1089,14 +1092,14 @@ export class TimeEntriesService {
     ]);
 
     // The agent polls this as the web polls `currentForAccount`, so a
-    // limit has to bite here too. One zone lookup between the two, on an
-    // endpoint every Device hits every fifteen seconds.
-    const zones = new Map<string, string>();
+    // limit has to bite here too. One Organisation read between the two, on
+    // an endpoint every Device hits every fifteen seconds.
+    const organisations: OrganisationMemo = new Map();
     const limitReached = await this.stopIfOverWorkTimeLimit(
       membership,
       organisationId,
       allRunning,
-      zones,
+      organisations,
     );
     const live = limitReached
       ? await this.timeEntries.find({
@@ -1121,7 +1124,7 @@ export class TimeEntriesService {
         live,
         this.startOfDayInZone(
           new Date(),
-          await this.organisationTimezone(organisationId, zones),
+          await this.organisationTimezone(organisationId, organisations),
         ),
       ),
       ...(limitReached ? { limitReached } : {}),
@@ -1469,7 +1472,12 @@ export class TimeEntriesService {
    * days cut at 3am — every overnight timer produced an entry starting
    * 3:00 AM that nobody worked.
    */
-  @Cron(CronExpression.EVERY_HOUR)
+  // waitForCompletion: never overlaps its last run, and lets a shutdown wait
+  // for it (see CronShutdownService).
+  @Cron(CronExpression.EVERY_HOUR, {
+    name: 'day-boundary-split',
+    waitForCompletion: true,
+  })
   async splitRunningEntriesAcrossDayBoundary(): Promise<void> {
     // Before the split, never after: an entry whose Device has gone should
     // be closed where the Device was last heard from, and splitting it
@@ -1692,8 +1700,13 @@ export class TimeEntriesService {
     organisationId: string,
     now: Date,
   ): Promise<void> {
-    const limits = await this.workTimeLimitsFor(organisationId, membership);
-    const zone = await this.organisationTimezone(organisationId, new Map());
+    const organisations: OrganisationMemo = new Map();
+    const limits = await this.workTimeLimitsFor(
+      organisationId,
+      membership,
+      organisations,
+    );
+    const zone = await this.organisationTimezone(organisationId, organisations);
 
     // Read in the Organisation's zone, not the server's: near midnight the
     // two disagree, and a disabled day has to mean the member's day.
@@ -1726,7 +1739,7 @@ export class TimeEntriesService {
       const workedThisWeek = await this.workedSecondsSince(
         organisationId,
         membership.id,
-        await this.startOfWeekInZone(organisationId, now, zone),
+        await this.startOfWeekInZone(organisationId, now, zone, organisations),
       );
       if (workedThisWeek >= limits.weeklyLimitHours * 3600) {
         throw new ForbiddenException(
@@ -1746,16 +1759,20 @@ export class TimeEntriesService {
     membership: Membership,
     organisationId: string,
     running: TimeEntry[],
-    /** Shared with a caller that needs the zone too — see `organisationTimezone`. */
-    seen: Map<string, string> = new Map(),
+    /** Shared with a caller that reads the Organisation too — see `organisationRow`. */
+    organisations: OrganisationMemo = new Map(),
   ): Promise<WorkTimeLimitReached | undefined> {
-    const limits = await this.workTimeLimitsFor(organisationId, membership);
+    const limits = await this.workTimeLimitsFor(
+      organisationId,
+      membership,
+      organisations,
+    );
     if (limits.dailyLimitHours === null && limits.weeklyLimitHours === null) {
       return undefined;
     }
 
     const now = new Date();
-    const zone = await this.organisationTimezone(organisationId, seen);
+    const zone = await this.organisationTimezone(organisationId, organisations);
 
     const over = async (
       limitHours: number | null,
@@ -1771,7 +1788,7 @@ export class TimeEntriesService {
     } else if (
       await over(
         limits.weeklyLimitHours,
-        await this.startOfWeekInZone(organisationId, now, zone),
+        await this.startOfWeekInZone(organisationId, now, zone, organisations),
       )
     ) {
       reached = { kind: 'weekly', limitHours: limits.weeklyLimitHours! };
@@ -1815,10 +1832,12 @@ export class TimeEntriesService {
   private async workTimeLimitsFor(
     organisationId: string,
     membership: Membership,
+    organisations: OrganisationMemo,
   ): Promise<WorkTimeLimits> {
-    const organisation = await this.organisations.findOne({
-      where: { id: organisationId },
-    });
+    const organisation = await this.organisationRow(
+      organisationId,
+      organisations,
+    );
     const settings = (organisation?.settings ?? {}) as Partial<WorkTimeLimits>;
     // pg hands `numeric` back as a string. `undefined` has to collapse to
     // null too: `Number(undefined)` is NaN, and a NaN limit compares false
@@ -1866,10 +1885,12 @@ export class TimeEntriesService {
     organisationId: string,
     now: Date,
     zone: string,
+    organisations: OrganisationMemo,
   ): Promise<Date> {
-    const organisation = await this.organisations.findOne({
-      where: { id: organisationId },
-    });
+    const organisation = await this.organisationRow(
+      organisationId,
+      organisations,
+    );
     const weekStartsOn: WeekStart =
       (organisation?.settings as { weekStartsOn?: string } | undefined)
         ?.weekStartsOn === 'sunday'
@@ -1885,27 +1906,40 @@ export class TimeEntriesService {
     return startOfDateKeyInZone(weekStartOfKey(today, weekStartsOn), zone);
   }
 
-  /**
-   * `seen` memoises within one batch. Passed in rather than held on the
-   * service, which is a singleton: a Map here would outlive every request
-   * and keep serving a zone an admin had already changed.
-   */
   private async organisationTimezone(
     organisationId: string,
-    seen: Map<string, string>,
+    organisations: OrganisationMemo,
   ): Promise<string> {
-    const cached = seen.get(organisationId);
-    if (cached) return cached;
-    const organisation = await this.organisations.findOne({
-      where: { id: organisationId },
-    });
+    const organisation = await this.organisationRow(
+      organisationId,
+      organisations,
+    );
     const settings = organisation?.settings as
       { timezone?: string } | undefined;
     // UTC is the value every Organisation was created with, and the right
     // answer when the row has gone.
-    const zone = settings?.timezone ?? 'UTC';
-    seen.set(organisationId, zone);
-    return zone;
+    return settings?.timezone ?? 'UTC';
+  }
+
+  /**
+   * The Organisation row, read once per memo: a poll needs its limits, zone
+   * and week start, and used to read the same row for each. The memo is
+   * passed in rather than held on the service, which is a singleton: a Map
+   * here would outlive every request and keep serving settings an admin had
+   * already changed.
+   */
+  private async organisationRow(
+    organisationId: string,
+    organisations: OrganisationMemo,
+  ): Promise<Organisation | null> {
+    if (organisations.has(organisationId)) {
+      return organisations.get(organisationId)!;
+    }
+    const organisation = await this.organisations.findOne({
+      where: { id: organisationId },
+    });
+    organisations.set(organisationId, organisation);
+    return organisation;
   }
 
   /**

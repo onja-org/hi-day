@@ -44,11 +44,19 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     restart: unless-stopped
+    # Docker's default is 10s. A deploy waits up to 25s for a running
+    # scheduled job (an organisation purge, say) before shutting down.
+    stop_grace_period: 30s
     depends_on:
       postgres:
         condition: service_healthy
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-hiday}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-hiday}
+      # Optional pool limits; blank uses the defaults in backend/.env.example.
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-}
+      DB_CONNECTION_TIMEOUT_MS: ${DB_CONNECTION_TIMEOUT_MS:-}
+      DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-}
+      DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: ${DB_IDLE_IN_TRANSACTION_TIMEOUT_MS:-}
       PORT: 3001
 
       # Where the browser reaches the frontend. Goes into the links in

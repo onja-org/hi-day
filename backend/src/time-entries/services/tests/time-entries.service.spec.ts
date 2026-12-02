@@ -2176,6 +2176,26 @@ describe('TimeEntriesService', () => {
       expect(update).toHaveBeenCalledTimes(2);
     });
 
+    // The web and the agent each poll every fifteen seconds; the limits,
+    // zone and week start all live on the one Organisation row.
+    it('reads the Organisation once per poll', async () => {
+      const { dataSource } = makeDataSource();
+      const organisationsRepo = makeOrgRepo({
+        dailyLimitHours: 8,
+        weeklyLimitHours: 40,
+      });
+      const findOne = jest.spyOn(organisationsRepo, 'findOne');
+      const service = makeService({
+        organisationsRepo,
+        timeEntriesRepo: makePollRepo(twoHoursToday),
+        dataSource,
+      });
+
+      await service.currentForAccount('org-1', 'user-1');
+
+      expect(findOne).toHaveBeenCalledTimes(1);
+    });
+
     it('reports nothing while the limit is not reached', async () => {
       const { dataSource, update } = makeDataSource();
       const service = makeService({
