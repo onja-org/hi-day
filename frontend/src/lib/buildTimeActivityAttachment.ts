@@ -30,6 +30,6 @@ export async function buildTimeActivityAttachment(
   { entries, grouping, teamNames, idleMembers, zone, title, weekStart, projectsEnabled = true }: AttachmentSource,
 ): Promise<string> {
   if (fileType === "csv") return encodeCsvAttachment(entriesToCsv(entries, zone, projectsEnabled));
-  const { columns, rows } = timeActivityTable(entries, grouping, teamNames, idleMembers, weekStart, projectsEnabled);
-  return buildReportTableAttachment(fileType, columns, rows, title);
+  const { columns, rows, mergeFirstColumn } = timeActivityTable(entries, grouping, teamNames, idleMembers, weekStart, projectsEnabled);
+  return buildReportTableAttachment(fileType, columns, rows, title, mergeFirstColumn);
 }
