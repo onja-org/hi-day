@@ -1,6 +1,7 @@
 import { bytesToBase64 } from "@/lib/bytesToBase64";
 import { flattenReportRows } from "@/lib/flattenReportRows";
 import { mergeRepeatedFirstCells } from "@/lib/mergeRepeatedFirstCells";
+import { pdfColumnWidths } from "@/lib/pdfColumnWidths";
 import { reportTableToCsv } from "@/lib/reportTableToCsv";
 import { toPdfBlob } from "@/lib/toPdfBlob";
 import type { ReportTableColumn, ReportTableRow } from "@/types/reportTable";
@@ -22,6 +23,6 @@ export async function buildReportTableAttachment(
 ): Promise<string> {
   if (fileType === "csv") return encodeCsvAttachment(reportTableToCsv(columns, rows));
   const { header, body } = flattenReportRows(columns, rows);
-  const blob = toPdfBlob(title, header, mergeFirstColumn ? mergeRepeatedFirstCells(body) : body);
+  const blob = toPdfBlob(title, header, mergeFirstColumn ? mergeRepeatedFirstCells(body) : body, pdfColumnWidths(columns));
   return bytesToBase64(new Uint8Array(await blob.arrayBuffer()));
 }

@@ -1,5 +1,6 @@
 import { flattenReportRows } from "@/lib/flattenReportRows";
 import { mergeRepeatedFirstCells } from "@/lib/mergeRepeatedFirstCells";
+import { pdfColumnWidths } from "@/lib/pdfColumnWidths";
 import { toPdfBlob } from "@/lib/toPdfBlob";
 import type { ReportTableColumn, ReportTableRow } from "@/types/reportTable";
 
@@ -15,5 +16,5 @@ export function reportTableToPdf(
   mergeFirstColumn = false,
 ): Blob {
   const { header, body } = flattenReportRows(columns, rows);
-  return toPdfBlob(title, header, mergeFirstColumn ? mergeRepeatedFirstCells(body) : body, {}, subtitle, boldLastRow);
+  return toPdfBlob(title, header, mergeFirstColumn ? mergeRepeatedFirstCells(body) : body, pdfColumnWidths(columns), subtitle, boldLastRow);
 }

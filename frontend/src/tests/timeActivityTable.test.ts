@@ -55,26 +55,27 @@ function table(grouping: TimeActivityGrouping, entries = ENTRIES) {
 }
 
 describe("timeActivityTable", () => {
-  it("Date per day: one row per person, each with its date, name, project and hours — no day total", () => {
+  it("Date per day: the day's total first, as on screen, then one row per person with their own project and hours", () => {
     const { header, body } = table("day");
 
     expect(header).toEqual(["Date", "Member", "Project / Work order", "Team", "Regular hours", "Total hours", "Idle (%)", "Idle (hr)"]);
-    expect(body.map((row) => [row[0], row[1], row[2], row[5]])).toEqual(
-      expect.arrayContaining([
-        ["Mon, Sep 28, 2026", "Annah", "Alpha", "01:00:00"],
-        ["Mon, Sep 28, 2026", "Rinon", "Beta", "00:30:00"],
-        ["Tue, Sep 29, 2026", "Annah", "Alpha", "01:00:00"],
-      ]),
-    );
-    expect(body).toHaveLength(3);
+    const mon = body.filter((row) => row[0] === "Mon, Sep 28, 2026").map((row) => [row[1], row[2], row[5]]);
+    expect(mon[0]).toEqual(["-", "Alpha, Beta", "01:30:00"]);
+    expect(mon.slice(1)).toEqual(expect.arrayContaining([["Annah", "Alpha", "01:00:00"], ["Rinon", "Beta", "00:30:00"]]));
+    expect(mon).toHaveLength(3);
+    expect(body.filter((row) => row[0] === "Tue, Sep 29, 2026").map((row) => [row[1], row[5]])).toEqual([
+      ["-", "01:00:00"],
+      ["Annah", "01:00:00"],
+    ]);
   });
 
-  it("Date per week: names the week on each person's row", () => {
+  it("Date per week: names the week on each row, the week's total first", () => {
     const { header, body } = table("week");
 
     expect(header.slice(0, 2)).toEqual(["Date", "Member"]);
     expect(new Set(body.map((row) => row[0])).size).toBe(1);
-    expect(body.map((row) => row[1]).sort()).toEqual(["Annah", "Annah", "Rinon"]);
+    expect(body[0][1]).toBe("-");
+    expect(body.slice(1).map((row) => row[1]).sort()).toEqual(["Annah", "Annah", "Rinon"]);
   });
 
   it.each<[TimeActivityGrouping, boolean]>([
@@ -99,7 +100,7 @@ describe("timeActivityTable", () => {
   it("falls back to the email when a member has no name", () => {
     const { body } = table("day", [entry({ memberName: null, memberEmail: "noname@example.test" })]);
 
-    expect(body[0][1]).toBe("noname@example.test");
+    expect(body[1][1]).toBe("noname@example.test");
   });
 
   it.each<TimeActivityGrouping>(["none", "member"])("%s: leaves the table as it is, its first column already being Member", (grouping) => {

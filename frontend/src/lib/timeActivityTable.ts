@@ -18,7 +18,8 @@ const MEMBER_NESTED_UNDER: TimeActivityGrouping[] = ["day", "week", "project", "
 /** Groupings that are a date with one level of rows beneath it. */
 const DATE_GROUPINGS: TimeActivityGrouping[] = ["day", "week"];
 
-const MEMBER_COLUMN: ReportTableColumn = { key: "member", header: "Member" };
+/** Fixed wide in the PDF, so names have room and keep clear of the Project column. */
+const MEMBER_COLUMN: ReportTableColumn = { key: "member", header: "Member", pdfWidth: 45 };
 
 /** Moves each innermost row's name into its own Member cell, on that same row. */
 function withMemberCells(rows: ReportTableRow[]): ReportTableRow[] {
@@ -30,18 +31,20 @@ function withMemberCells(rows: ReportTableRow[]): ReportTableRow[] {
 }
 
 /**
- * One row per member under each date, each carrying that date itself — the
- * date's own total row is left out, so the file reads as a plain list the
- * PDF can merge by date. A row's figures stay its own: only its date (from
- * the group it sat in) and its name (from its own first cell) move.
+ * Each date's own row first — everyone's time on it added up, as on screen,
+ * with no member — then one row per member under it, each carrying that date
+ * itself: a plain list the PDF can merge by date. A row's figures stay its
+ * own: only its date (from the group it sat in) and its name (from its own
+ * first cell) move.
  */
 function memberRowsByDate(rows: ReportTableRow[]): ReportTableRow[] {
-  return rows.flatMap((group) =>
-    (group.subRows ?? []).map((row) => ({
+  return rows.flatMap(({ subRows = [], ...group }) => [
+    group,
+    ...subRows.map((row) => ({
       ...row,
       cells: { ...row.cells, date: group.cells.date, member: row.cells.date },
     })),
-  );
+  ]);
 }
 
 /** The Time and activity table as grouped on screen, for the PDF export and attachment.
