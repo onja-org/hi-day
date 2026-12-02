@@ -177,6 +177,12 @@ export class PendingTimerOps {
 
   private readonly now: () => number;
   private readonly random: () => number;
+  /**
+   * The instant every action is stamped with: the server's clock, not this
+   * machine's — see `ServerClock`. Kept apart from `now`, which only times
+   * retries and wants the raw clock.
+   */
+  private readonly stampNow: () => string;
 
   constructor(
     private readonly userDataDir: string,
@@ -185,10 +191,13 @@ export class PendingTimerOps {
     options: {
       now?: () => number;
       random?: () => number;
+      /** Defaults to this machine's clock; main passes `ServerClock.nowIso`. */
+      serverNow?: () => string;
     } = {},
   ) {
     this.now = options.now ?? Date.now;
     this.random = options.random ?? Math.random;
+    this.stampNow = options.serverNow ?? (() => new Date().toISOString());
   }
 
   private get filePath(): string {
@@ -595,7 +604,7 @@ export class PendingTimerOps {
   }
 
   async pause(deviceToken: string, client: PendingTimerClient): Promise<TrackingResult<TimeEntry>> {
-    const at = new Date().toISOString();
+    const at = this.stampNow();
     // Anything waiting happened before this click, and must reach the server first.
     const opId = randomUUID();
     const answer = await this.settleFirst(deviceToken, client, () => this.queueStop(at, opId));
@@ -617,7 +626,7 @@ export class PendingTimerOps {
     client: PendingTimerClient,
     endedAt?: string,
   ): Promise<TrackingResult<TimeEntry>> {
-    const at = endedAt ?? new Date().toISOString();
+    const at = endedAt ?? this.stampNow();
     const opId = randomUUID();
     const answer = await this.settleFirst(deviceToken, client, () => this.queueStop(at, opId));
     if (answer) return answer;
@@ -659,7 +668,7 @@ export class PendingTimerOps {
     // unconditionally before, and is still the only way to catch that.
     if (!current) return await this.pause(deviceToken, client);
 
-    const at = endedAt ?? new Date().toISOString();
+    const at = endedAt ?? this.stampNow();
     const opId = randomUUID();
     const waiting = this.load();
     this.save([
@@ -713,7 +722,7 @@ export class PendingTimerOps {
     startedAt?: string,
     idleSeconds?: number,
   ): Promise<TrackingResult<TimeEntry>> {
-    const at = startedAt ?? new Date().toISOString();
+    const at = startedAt ?? this.stampNow();
     const opId = randomUUID();
     const answer = await this.settleFirst(deviceToken, client, () =>
       this.queueStart(projectId, taskId, at, opId, idleSeconds),
@@ -788,7 +797,7 @@ export class PendingTimerOps {
     taskId: string | null,
     client: PendingTimerClient,
   ): Promise<TrackingResult<TimeEntry>> {
-    const at = new Date().toISOString();
+    const at = this.stampNow();
     // One id per row the switch writes, minted here so the queued stop and
     // start reuse them. Without that, a switch the server applied but could
     // not answer replayed as two anonymous operations: the stop met the

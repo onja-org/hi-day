@@ -63,6 +63,50 @@ describe('PendingTimerOps', () => {
     ]);
   });
 
+  // A machine whose clock runs ahead of the server's: a stop stamped with
+  // that clock reached the server dated in the future and was refused, and
+  // the timer kept running after the person stopped it.
+  describe('with a clock running ahead of the server', () => {
+    const SERVER_NOW = '2026-10-09T10:00:00.000Z';
+    const serverNow = () => SERVER_NOW;
+
+    it("stamps an offline pause with the server's time and replays it", async () => {
+      const ops = new PendingTimerOps(dir, undefined, { serverNow });
+      ops.remember(entry);
+
+      await ops.pause('t', client());
+      expect(ops.load()).toMatchObject([{ type: 'stop', at: SERVER_NOW }]);
+
+      const stopTimer = vi.fn(() => Promise.resolve(ok));
+      await ops.flush('t', client({ stopTimer }));
+      expect(stopTimer).toHaveBeenCalledWith('t', SERVER_NOW, expect.any(String), 'e1');
+    });
+
+    it("stamps an offline start, switch and durable pause with the server's time", async () => {
+      const ops = new PendingTimerOps(dir, undefined, { serverNow });
+
+      await ops.start('t', 'p1', null, client());
+      await ops.switchTo('t', 'p2', null, client());
+      await ops.pauseDurably('t', client());
+
+      expect(ops.load().map((op) => op.at)).toEqual([
+        SERVER_NOW,
+        SERVER_NOW,
+        SERVER_NOW,
+        SERVER_NOW,
+      ]);
+    });
+
+    it('leaves a time the caller chose as it was', async () => {
+      const ops = new PendingTimerOps(dir, undefined, { serverNow });
+      ops.remember(entry);
+
+      await ops.stopAt('t', client(), '2026-10-09T09:30:00.000Z');
+
+      expect(ops.load()).toMatchObject([{ at: '2026-10-09T09:30:00.000Z' }]);
+    });
+  });
+
   it('does not treat a server rejection as offline', async () => {
     const ops = new PendingTimerOps(dir);
     ops.remember(entry);

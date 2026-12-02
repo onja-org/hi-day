@@ -34,6 +34,7 @@ import { ActivitySampleUploader } from "./activity-sample-uploader";
 import { AppEventUploader } from "./app-event-uploader";
 import { AuthStore, recentProjectIds } from "./auth-store";
 import { PendingTimerOps } from "./pending-timer-ops";
+import { ServerClock } from "./server-clock";
 import { readTimerStatus } from "./timer-status";
 import { sessionOwner } from "./session-owner";
 import { OfflineCache } from "./offline-cache";
@@ -1094,20 +1095,43 @@ async function registerIpcHandlers(): Promise<void> {
    * nobody can answer (docs/adr/0025-...). Everything read through
    * `cachedDeviceRead` below writes through to it on the way past.
    */
-  const offlineCache = new OfflineCache(app.getPath("userData"));
+  // `runningSeenAt` on the server's clock: crash recovery can send it as a
+  // stop's end time. `serverClock` is only read once something is running.
+  const offlineCache: OfflineCache = new OfflineCache(
+    app.getPath("userData"),
+    undefined,
+    (): Date => new Date(serverClock.nowMs()),
+  );
+  /**
+   * The server's clock, for every instant main stamps and later sends. A
+   * stop stamped with a clock running ahead used to be refused, and the
+   * timer kept running after the person stopped it. Kept in the offline
+   * cache, so a launch that starts offline still knows the offset.
+   */
+  const serverClock: ServerClock = new ServerClock({
+    read: (): number | null => offlineCache.read().serverClockOffsetMs,
+    write: (offsetMs) => offlineCache.remember({ serverClockOffsetMs: offsetMs }),
+  });
   /** An idle stretch the timer is stopped for, until it is kept or discarded. */
   const idleHoldStore = new IdleHoldStore(app.getPath("userData"));
   // Backed by the cache rather than memory, so a timer started offline can
   // still be stopped after a restart — before this, it could not.
-  const pendingOps = new PendingTimerOps(app.getPath("userData"), {
-    read: () => offlineCache.read().runningEntry,
-    write: (entry) => offlineCache.rememberRunning(entry),
-  });
+  const pendingOps = new PendingTimerOps(
+    app.getPath("userData"),
+    {
+      read: () => offlineCache.read().runningEntry,
+      write: (entry) => offlineCache.rememberRunning(entry),
+    },
+    { serverNow: () => serverClock.nowIso() },
+  );
   serverUrlSetting = new ServerUrlSetting(
     app.getPath("userData"),
     app.isPackaged,
   );
   const apiClient = new ApiClient(apiBaseUrl, offlineSimulated);
+  apiClient.onServerTime((serverNow, sentAtMs, receivedAtMs) =>
+    serverClock.observe(serverNow, sentAtMs, receivedAtMs),
+  );
 
   // The offline queue (docs/TECH_DESIGN.md §4): every app-event and
   // screenshot is persisted to SQLite before it's sent, and drained in
@@ -1868,9 +1892,10 @@ async function registerIpcHandlers(): Promise<void> {
       taskId: state.runningEntry.taskId,
       // Measured here rather than in the renderer, so both the auto-answer
       // below and the prompt agree on one reading of the clock.
+      // `runningSeenAt` is on the server's clock, so now has to be too.
       silentForMs: Math.max(
         0,
-        Date.now() - new Date(state.runningSeenAt).getTime(),
+        serverClock.nowMs() - new Date(state.runningSeenAt).getTime(),
       ),
     };
   })();
@@ -2292,12 +2317,14 @@ async function registerIpcHandlers(): Promise<void> {
       );
       return;
     }
-    // Synchronous, so it is on disk before the machine is.
+    // Synchronous, so it is on disk before the machine is. On the server's
+    // clock, as the renderer stamps its own holds: it can become a stop's
+    // end time.
     idleHoldStore.save({
       projectId: running.projectId,
       taskId: running.taskId,
       idleStartedAt: new Date(
-        whenInputStopped(lastIdleReading, Date.now()),
+        serverClock.toServerMs(whenInputStopped(lastIdleReading, Date.now())),
       ).toISOString(),
       returnedAt: null,
       reason: "sleep",
@@ -2321,7 +2348,11 @@ async function registerIpcHandlers(): Promise<void> {
       const stored = idleHoldStore.load();
       if (!stored?.timerRunning) return;
       const hold = idleHoldStore.markReturned(returnedAt) ?? stored;
-      const action = sleepHoldOnWake(hold, offlineCache.read().idlePolicy, Date.now());
+      const action = sleepHoldOnWake(
+        hold,
+        offlineCache.read().idlePolicy,
+        serverClock.nowMs(),
+      );
       timerLog.write("wake", {
         action,
         idleStartedAt: hold.idleStartedAt,
@@ -2364,7 +2395,7 @@ async function registerIpcHandlers(): Promise<void> {
       return;
     }
     lastWakeMs = nowMs;
-    const wokeAt = new Date(nowMs).toISOString();
+    const wokeAt = new Date(serverClock.toServerMs(nowMs)).toISOString();
     void settleSleptTimer(wokeAt).then(() => {
       const hold = idleHoldStore.markReturned(wokeAt);
       if (hold) mainWindow?.webContents.send("idle:wake");
@@ -2707,7 +2738,10 @@ async function registerIpcHandlers(): Promise<void> {
       const entry = offlineCache.read().runningEntry;
       return {
         entry,
-        now: new Date().toISOString(),
+        // The server's clock as last known, not this machine's: the
+        // renderer takes its offset from this, and offline it used to
+        // drop to zero and stamp idle times with the raw clock again.
+        now: serverClock.nowIso(),
         workedSeconds: offlineCache.projectedWorkedSeconds(entry),
       };
     };
@@ -2974,7 +3008,7 @@ async function registerIpcHandlers(): Promise<void> {
   // Settled first: a hold still marking a running timer is main's to
   // decide, and after a relaunch this read is the first sign of a wake.
   ipcMain.handle("idle:hold", async (): Promise<IdleHold | null> => {
-    await settleSleptTimer(new Date().toISOString());
+    await settleSleptTimer(serverClock.nowIso());
     return idleHoldStore.load();
   });
   ipcMain.handle("idle:setHold", (_event, hold: IdleHold): void => idleHoldStore.save(hold));

@@ -182,6 +182,37 @@ describe('ApiClient device requests — unauthorized detection', () => {
 
     expect(result.ok).toBe(true);
   });
+
+  // What main learns the machine's clock offset from — see ServerClock.
+  it("reports the server's now, with when the request left and returned", async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({ entry: null, now: '2024-01-01T00:00:00.000Z' }), { status: 200 })),
+    );
+    const client = new ApiClient(BASE_URL);
+    const heard = vi.fn();
+    client.onServerTime(heard);
+    const before = Date.now();
+
+    await client.getCurrentTimer('device-token-123');
+
+    expect(heard).toHaveBeenCalledTimes(1);
+    const [now, sentAtMs, receivedAtMs] = heard.mock.calls[0] as [string, number, number];
+    expect(now).toBe('2024-01-01T00:00:00.000Z');
+    expect(sentAtMs).toBeGreaterThanOrEqual(before);
+    expect(receivedAtMs).toBeGreaterThanOrEqual(sentAtMs);
+  });
+
+  it('reports nothing when the server did not answer', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('fetch failed')));
+    const client = new ApiClient(BASE_URL);
+    const heard = vi.fn();
+    client.onServerTime(heard);
+
+    await client.getCurrentTimer('device-token-123');
+
+    expect(heard).not.toHaveBeenCalled();
+  });
 });
 
 describe('ApiClient timers without a project', () => {
