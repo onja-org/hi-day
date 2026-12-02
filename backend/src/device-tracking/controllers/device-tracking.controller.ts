@@ -19,7 +19,7 @@ import { DeviceProjectMemberGuard } from '../../devices/guards/device-project-me
 import { SubmitConsentDto } from '../../disclosure/dto/submit-consent.dto';
 import type { ConsentStatus } from '../../disclosure/services/disclosure.service';
 import { DisclosureService } from '../../disclosure/services/disclosure.service';
-import { TimeEntrySource } from '../../database/entities/time-entry-source.enum';
+import { timerSourceFor } from '../../devices/timer-source';
 import type { ProjectListItem } from '../../projects/services/projects.service';
 import { ProjectsService } from '../../projects/services/projects.service';
 import { ProjectsEnabledGuard } from '../../projects/guards/projects-enabled.guard';
@@ -331,7 +331,7 @@ export class DeviceTrackingController {
           request.userId,
           projectId,
           dto.taskId,
-          TimeEntrySource.AGENT,
+          timerSourceFor(request.devicePlatform),
           request.deviceId,
           dto.startedAt ? new Date(dto.startedAt) : undefined,
           { operationId: dto.opId, idleSeconds: dto.idleSeconds },
@@ -354,7 +354,7 @@ export class DeviceTrackingController {
           request.userId,
           null,
           dto.taskId,
-          TimeEntrySource.AGENT,
+          timerSourceFor(request.devicePlatform),
           request.deviceId,
           dto.startedAt ? new Date(dto.startedAt) : undefined,
           { operationId: dto.opId, idleSeconds: dto.idleSeconds },
@@ -402,7 +402,7 @@ export class DeviceTrackingController {
           request.userId,
           dto.projectId ?? null,
           dto.taskId,
-          TimeEntrySource.AGENT,
+          timerSourceFor(request.devicePlatform),
           request.deviceId,
           { stopOperationId: dto.stopOpId, startOperationId: dto.startOpId },
         ),

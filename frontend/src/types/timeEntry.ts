@@ -2,7 +2,7 @@ import type { InputCounts } from "./inputCounts";
 import type { ApiResult } from "./api";
 import type { ProjectColour } from "./project";
 
-export type TimeEntrySource = "web" | "agent" | "manual";
+export type TimeEntrySource = "web" | "agent" | "mobile" | "manual";
 
 /** What kind of time an entry holds, as opposed to where it was tracked.
  * `idle` is a stretch kept as its own entry instead of being deleted. */

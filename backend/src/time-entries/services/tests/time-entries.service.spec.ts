@@ -5468,7 +5468,7 @@ describe('TimeEntriesService', () => {
             .fn()
             .mockResolvedValue({ entities: [], raw: [] }),
         })),
-      });
+      } as unknown as Partial<Repository<TimeEntry>>);
       const service = makeService({ timeEntriesRepo: repo });
 
       await service.closeEntriesFromDevicesThatWentAway(

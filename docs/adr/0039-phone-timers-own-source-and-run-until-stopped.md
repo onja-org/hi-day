@@ -2,7 +2,7 @@
 status: accepted
 ---
 
-# Phone timers run until they are stopped
+# Phone timers: their own source, and they run until stopped
 
 hiday is getting native iOS and Android apps. They pair the same way the desktop app does (ADR-0009) and track time through the same `/device/*` routes, so a phone is a Device with platform `ios` or `android`.
 
@@ -12,6 +12,7 @@ Every hour the server closes any Device's running timer if that Device hasn't se
 
 - **The abandoned-timer sweep skips `ios` and `android` Devices.** Their timers run until somebody stops them, from the phone, the web or the desktop. Desktop Devices and browsers are swept exactly as before.
 - **The phone app reminds its person instead.** While a timer runs, the app schedules local "still working?" notifications on the phone itself, so it needs no server push and works offline.
+- **A phone's time is recorded with source `mobile`, not `agent`.** The `/device/*` routes are shared, so they used to stamp every timer `agent` (the desktop app). That made Allowed apps wrong both ways: `desktop_only` let phones track, and `mobile_only` refused them. `DeviceSessionGuard` now reads the Device's platform, and `timerSourceFor` turns `ios`/`android` into `mobile`. `desktop_only` allows only `agent`, `mobile_only` only `mobile`, and the timesheet's source filter gains "Mobile app".
 - **Nothing else changes.** The hourly day-boundary split still cuts a long phone timer at the organisation's midnight, and daily limits, the web timesheet and managers' edits apply the same as for any other entry.
 
 ## Consequences
