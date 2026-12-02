@@ -102,24 +102,39 @@ final class TimerModel {
             }
             settingsLoadedAt = .now
         } catch {
-            handle(error, quietlyIfUnreachable: true)
+            handle(error, alert: false)
         }
     }
 
+    /// Re-reads the timer. A background read never raises an alert: it
+    /// repeats every 15 seconds, and a failing one would raise it on every
+    /// poll. The running entry is applied even if the totals can't be read.
     private func refreshTimer() async {
+        let current: CurrentTimer
         do {
-            let current = try await client.current()
-            let receivedAt = Date.now
-            // Today in the organisation's zone, on the server's clock.
-            let dayStart = DayBoundary.startOfDay(containing: current.now, in: organisationZone)
-            async let totals = client.totals(from: dayStart, to: current.now)
-            async let entries = client.entries(from: dayStart, to: current.now)
-            let (completed, today) = try await (totals, entries)
-
-            apply(current, receivedAt: receivedAt, completed: completed)
-            todayEntries = today.sorted { $0.startedAt > $1.startedAt }
+            current = try await client.current()
         } catch {
-            handle(error, quietlyIfUnreachable: true)
+            handle(error, alert: false)
+            return
+        }
+        let receivedAt = Date.now
+        // Today in the organisation's zone, on the server's clock.
+        let dayStart = DayBoundary.startOfDay(containing: current.now, in: organisationZone)
+        async let totals = client.totals(from: dayStart, to: current.now)
+        async let entries = client.entries(from: dayStart, to: current.now)
+
+        var completed: CompletedTotals?
+        do {
+            completed = try await totals
+        } catch {
+            handle(error, alert: false)
+        }
+        apply(current, receivedAt: receivedAt, completed: completed)
+
+        do {
+            todayEntries = try await entries.sorted { $0.startedAt > $1.startedAt }
+        } catch {
+            handle(error, alert: false)
         }
     }
 
@@ -183,7 +198,7 @@ final class TimerModel {
             try await client.heartbeat()
             lastHeartbeat = .now
         } catch {
-            handle(error, quietlyIfUnreachable: true)
+            handle(error, alert: false)
         }
     }
 
@@ -203,7 +218,6 @@ final class TimerModel {
     /// ends the running entry and starts the next in one step.
     func start(project: Project?, task: ProjectTask?) async {
         await perform {
-            await TimerReminders.requestPermission()
             let projectId = project?.id
             if self.runningEntry != nil {
                 _ = try await self.client.switchTo(
@@ -213,6 +227,9 @@ final class TimerModel {
                 _ = try await self.client.start(
                     projectId: projectId, taskId: task?.id, opId: Self.newOperationId())
             }
+            // Asked only once the start has landed, so the system prompt
+            // never delays the instant the server records as the start.
+            await TimerReminders.requestPermission()
         }
     }
 
@@ -255,16 +272,16 @@ final class TimerModel {
 
     // MARK: Errors
 
-    private func handle(_ error: Error, quietlyIfUnreachable: Bool = false) {
+    /// A signed-out answer always signs out. Anything else becomes an alert
+    /// only for something the person just did (`alert`).
+    private func handle(_ error: Error, alert: Bool = true) {
         let apiError = error as? APIError ?? .unreadableResponse
-        switch apiError {
-        case .signedOut(let message):
+        if case .signedOut(let message) = apiError {
             TimerReminders.cancelAll()
             onSignedOut?(message)
-        case .unreachable where quietlyIfUnreachable:
-            // A background refresh on a bad connection; the next one retries.
-            break
-        default:
+            return
+        }
+        if alert {
             errorMessage = apiError.errorDescription
         }
     }
