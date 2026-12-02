@@ -32,6 +32,18 @@ describe("toPdfBlob", () => {
     expect(text).toContain("Rinon");
   });
 
+  it("draws a line down a merged column's right edge, and only then", async () => {
+    // Each drawn line is a move-to / line-to pair in the page stream.
+    const lines = async (rows: Parameters<typeof toPdfBlob>[2]) =>
+      ((await toPdfBlob("Report", ["Date", "Member"], rows).text()).match(/ l\n/g) ?? []).length;
+    const plain = await lines([["11/8/2026", "Annah"], ["11/8/2026", "Rinon"]]);
+    const merged = await lines([[{ content: "11/8/2026", rowSpan: 2 }, "Annah"], ["Rinon"]]);
+
+    // Merging drops one bottom line (two date cells become one) and adds a
+    // side line beside the header and the merged cell.
+    expect(merged).toBe(plain - 1 + 2);
+  });
+
   it("still returns a valid blob when wideColumnWidths pins a column", () => {
     const blob = toPdfBlob("Report", ["A", "B"], [["1", "2"]], { 1: 55 });
 
