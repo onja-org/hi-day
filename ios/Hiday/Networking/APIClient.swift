@@ -10,6 +10,8 @@ enum APIError: LocalizedError, Equatable {
     case signedOut(String)
     /// The server answered and refused.
     case refused(status: Int, message: String)
+    /// The server accepted the request (2xx) but its reply couldn't be read.
+    case unreadableSuccess
     case unreadableResponse
 
     var errorDescription: String? {
@@ -20,7 +22,7 @@ enum APIError: LocalizedError, Equatable {
             return message
         case .refused(_, let message):
             return message
-        case .unreadableResponse:
+        case .unreadableSuccess, .unreadableResponse:
             return "Something went wrong. Please try again."
         }
     }
@@ -58,6 +60,9 @@ struct APIClient {
     /// Long enough for a slow mobile network, short enough that a dead one
     /// is reported while the person is still looking at the screen.
     static let timeout: TimeInterval = 15
+    /// Shorter for timer actions: the offline queue already holds them, so
+    /// waiting longer only delays telling the person it's saved offline.
+    static let timerTimeout: TimeInterval = 8
 
     static let decoder: JSONDecoder = {
         let decoder = JSONDecoder()
@@ -136,23 +141,23 @@ struct APIClient {
     }
 
     /// `opId` makes a retried start land on the entry it already wrote
-    /// instead of starting a second one.
-    func start(projectId: String?, taskId: String?, opId: String) async throws -> TimeEntry {
+    /// instead of starting a second one. `startedAt` is only for a start
+    /// replayed later from the offline queue; omitted, the server's clock
+    /// decides.
+    func start(projectId: String?, taskId: String?, startedAt: Date?, opId: String) async throws -> TimeEntry {
         var body = ["opId": opId]
         if let taskId { body["taskId"] = taskId }
+        if let startedAt { body["startedAt"] = ISO8601.string(startedAt) }
         let path = projectId.map { "/device/projects/\($0)/time-entries/start" } ?? "/device/time-entries/start"
-        return try await send("POST", path, body: body)
+        return try await send("POST", path, body: body, timeout: Self.timerTimeout)
     }
 
-    func switchTo(projectId: String?, taskId: String?, stopOpId: String, startOpId: String) async throws -> TimeEntry {
-        var body = ["stopOpId": stopOpId, "startOpId": startOpId]
-        if let projectId { body["projectId"] = projectId }
-        if let taskId { body["taskId"] = taskId }
-        return try await send("POST", "/device/time-entries/switch", body: body)
-    }
-
-    func stop(entryId: String, opId: String) async throws -> TimeEntry {
-        try await send("POST", "/device/time-entries/stop", body: ["entryId": entryId, "opId": opId])
+    /// Without `entryId` the server stops whatever this device has running.
+    func stop(entryId: String?, endedAt: Date?, opId: String) async throws -> TimeEntry {
+        var body = ["opId": opId]
+        if let entryId { body["entryId"] = entryId }
+        if let endedAt { body["endedAt"] = ISO8601.string(endedAt) }
+        return try await send("POST", "/device/time-entries/stop", body: body, timeout: Self.timerTimeout)
     }
 
     func totals(from: Date, to: Date) async throws -> CompletedTotals {
@@ -174,7 +179,8 @@ struct APIClient {
         _ method: String,
         _ path: String,
         query: [URLQueryItem] = [],
-        body: [String: String]? = nil
+        body: [String: String]? = nil,
+        timeout: TimeInterval = APIClient.timeout
     ) async throws -> T {
         var base = baseURL.absoluteString
         while base.hasSuffix("/") { base.removeLast() }
@@ -182,7 +188,7 @@ struct APIClient {
         if !query.isEmpty { components.queryItems = query }
         guard let url = components.url else { throw APIError.unreadableResponse }
 
-        var request = URLRequest(url: url, timeoutInterval: Self.timeout)
+        var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let deviceToken {
@@ -207,7 +213,7 @@ struct APIClient {
             do {
                 return try Self.decoder.decode(T.self, from: data)
             } catch {
-                throw APIError.unreadableResponse
+                throw APIError.unreadableSuccess
             }
         }
 

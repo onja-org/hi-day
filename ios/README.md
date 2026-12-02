@@ -72,8 +72,9 @@ applies to it.
       Project, like the desktop — a device "pause" is a stop), today's
       totals and entries, disclosure notice, Allowed apps notice, "still
       running" reminders, heartbeat.
-- [ ] Offline queue: start/stop work with no signal and sync later (the
-      routes already take `startedAt`/`endedAt` and `opId` for this).
+- [x] Offline: start/stop work with no signal, are written down before
+      they're sent, and sync with their real times later; the screen opens
+      from its last saved state (ADR-0041).
 - [ ] Live Activity / Lock Screen timer and a home-screen widget.
 - [ ] Adding and editing time by hand (needs new `/device/*` routes).
 - [ ] GPS location and geofenced clock-in (needs backend and web work).
