@@ -1,8 +1,8 @@
 # hiday for iOS
 
 The native iPhone app (Swift, SwiftUI, iOS 17+). It is a timer client: it signs
-in by device pairing, lists your Projects and Tasks, and starts, switches,
-pauses and stops the timer through the same `/device/*` routes as the desktop
+in by device pairing, lists your Projects and Tasks, and starts, switches and
+stops the timer through the same `/device/*` routes as the desktop
 app (`desktop/src/main/api-client.ts` is the contract). The server owns the
 timer (ADR-0006), so the app never counts in the background — it redraws from
 the server's last answer whenever it's opened. See ADR-0040 for the design.
@@ -68,7 +68,8 @@ applies to it.
 
 ## Roadmap
 
-- [x] Pairing sign-in, Projects/Tasks, start/switch/pause/resume/stop, today's
+- [x] Pairing sign-in, Projects/Tasks, start/switch/stop (Play resumes the last
+      Project, like the desktop — a device "pause" is a stop), today's
       totals and entries, disclosure notice, Allowed apps notice, "still
       running" reminders, heartbeat.
 - [ ] Offline queue: start/stop work with no signal and sync later (the

@@ -51,7 +51,6 @@ final class TimerModel {
     // MARK: Derived state
 
     var runningEntry: TimeEntry? { current?.entry }
-    var isPaused: Bool { runningEntry?.pausedAt != nil }
     /// A timer on the web or another device, when this phone has none.
     var elsewhereEntry: TimeEntry? { runningEntry == nil ? current?.elsewhere : nil }
     /// The organisation only allows the desktop app; the server refuses starts.
@@ -60,6 +59,23 @@ final class TimerModel {
     func project(id: String?) -> Project? {
         guard let id else { return nil }
         return projects.first { $0.id == id }
+    }
+
+    /// What Play starts when nothing is running: the Project and Task this
+    /// phone last tracked, if that Project is still on the list. Pausing
+    /// ends the entry on the device routes (the server's `pause` is a
+    /// stop), so "resume" is simply starting that again — as the desktop's
+    /// play button does.
+    var resumeProject: Project? {
+        project(id: UserDefaults.standard.string(forKey: lastProjectKey))
+    }
+
+    private var lastProjectKey: String { "last-project-\(session.deviceId)" }
+    private var lastTaskKey: String { "last-task-\(session.deviceId)" }
+
+    private func rememberLastTracked(projectId: String?, taskId: String?) {
+        UserDefaults.standard.set(projectId, forKey: lastProjectKey)
+        UserDefaults.standard.set(taskId, forKey: lastTaskKey)
     }
 
     // MARK: Loading
@@ -150,7 +166,7 @@ final class TimerModel {
         let open = current.entry ?? current.elsewhere
         clock.openSeconds = current.workedSeconds ?? 0
         clock.readAt = receivedAt
-        clock.isTicking = open != nil && open?.pausedAt == nil
+        clock.isTicking = open != nil
         clock.hasRunningEntry = current.entry != nil
         clock.runningProjectId = current.entry?.projectId
         self.clock = clock
@@ -173,7 +189,7 @@ final class TimerModel {
     }
 
     private func updateReminders() {
-        guard let entry = runningEntry, entry.pausedAt == nil else {
+        guard let entry = runningEntry else {
             if remindedEntryId != nil {
                 TimerReminders.cancelAll()
                 remindedEntryId = nil
@@ -217,16 +233,31 @@ final class TimerModel {
     /// none). If this phone is already tracking, switches instead, which
     /// ends the running entry and starts the next in one step.
     func start(project: Project?, task: ProjectTask?) async {
+        await start(projectId: project?.id, taskId: task?.id)
+    }
+
+    /// Play with nothing running: the last Project and Task again, or a
+    /// plain start when the organisation doesn't use Projects.
+    func resume() async {
+        if projectsEnabled {
+            guard let project = resumeProject else { return }
+            await start(projectId: project.id, taskId: UserDefaults.standard.string(forKey: lastTaskKey))
+        } else {
+            await start(projectId: nil, taskId: nil)
+        }
+    }
+
+    private func start(projectId: String?, taskId: String?) async {
         await perform {
-            let projectId = project?.id
             if self.runningEntry != nil {
                 _ = try await self.client.switchTo(
-                    projectId: projectId, taskId: task?.id,
+                    projectId: projectId, taskId: taskId,
                     stopOpId: Self.newOperationId(), startOpId: Self.newOperationId())
             } else {
                 _ = try await self.client.start(
-                    projectId: projectId, taskId: task?.id, opId: Self.newOperationId())
+                    projectId: projectId, taskId: taskId, opId: Self.newOperationId())
             }
+            self.rememberLastTracked(projectId: projectId, taskId: taskId)
             // Asked only once the start has landed, so the system prompt
             // never delays the instant the server records as the start.
             await TimerReminders.requestPermission()
@@ -237,18 +268,6 @@ final class TimerModel {
         guard let entry = runningEntry else { return }
         await perform {
             _ = try await self.client.stop(entryId: entry.id, opId: Self.newOperationId())
-        }
-    }
-
-    func pause() async {
-        await perform {
-            _ = try await self.client.pause(opId: Self.newOperationId())
-        }
-    }
-
-    func resume() async {
-        await perform {
-            _ = try await self.client.resume()
         }
     }
 

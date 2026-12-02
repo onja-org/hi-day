@@ -98,7 +98,7 @@ struct TimerScreen: View {
     }
 
     private func tapped(_ project: Project) {
-        if model.runningEntry?.projectId == project.id && !model.isPaused {
+        if model.runningEntry?.projectId == project.id {
             Task { await model.stop() }
         } else if (project.taskCount ?? 0) > 0 {
             pickingTaskFor = project
@@ -175,44 +175,25 @@ private struct TimerHeader: View {
                     .frame(width: 10, height: 10)
                 Text(model.projectsEnabled ? model.label(for: entry) : "Tracking")
                     .font(.headline)
-                if model.isPaused {
-                    Text("Paused")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(Color.orange.opacity(0.2), in: Capsule())
-                }
             }
         } else if model.elsewhereEntry != nil {
             Label("A timer is running on another device.", systemImage: "laptopcomputer")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-        } else if model.projectsEnabled && model.isLoaded {
+        } else if model.projectsEnabled && model.isLoaded && model.resumeProject == nil {
             Text("Tap a project to start tracking.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
     }
 
+    /// One toggle, as on the desktop: Stop while running, otherwise Play,
+    /// which picks the last Project back up. There is no separate pause —
+    /// on the device routes a pause ends the entry, exactly like a stop.
     @ViewBuilder
     private var controls: some View {
-        HStack(spacing: 12) {
+        Group {
             if model.runningEntry != nil {
-                if model.isPaused {
-                    Button {
-                        Task { await model.resume() }
-                    } label: {
-                        Label("Resume", systemImage: "play.fill").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                } else {
-                    Button {
-                        Task { await model.pause() }
-                    } label: {
-                        Label("Pause", systemImage: "pause.fill").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                }
                 Button(role: .destructive) {
                     Task { await model.stop() }
                 } label: {
@@ -220,11 +201,11 @@ private struct TimerHeader: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
-            } else if !model.projectsEnabled && model.isLoaded {
+            } else if model.isLoaded && (!model.projectsEnabled || model.resumeProject != nil) {
                 Button {
-                    Task { await model.start(project: nil, task: nil) }
+                    Task { await model.resume() }
                 } label: {
-                    Label("Start", systemImage: "play.fill").frame(maxWidth: .infinity)
+                    Label(playTitle, systemImage: "play.fill").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(model.isBlockedByAllowedApps)
@@ -232,6 +213,11 @@ private struct TimerHeader: View {
         }
         .controlSize(.large)
         .disabled(model.isBusy)
+    }
+
+    private var playTitle: String {
+        guard model.projectsEnabled, let project = model.resumeProject else { return "Start" }
+        return "Resume \(project.name)"
     }
 }
 
@@ -260,9 +246,9 @@ private struct ProjectRow: View {
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
-                Image(systemName: isRunningHere && !model.isPaused ? "stop.circle.fill" : "play.circle")
+                Image(systemName: isRunningHere ? "stop.circle.fill" : "play.circle")
                     .font(.title2)
-                    .foregroundStyle(isRunningHere && !model.isPaused ? Color.red : Color.accentColor)
+                    .foregroundStyle(isRunningHere ? Color.red : Color.accentColor)
             }
             .contentShape(Rectangle())
         }

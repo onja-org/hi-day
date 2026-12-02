@@ -155,14 +155,6 @@ struct APIClient {
         try await send("POST", "/device/time-entries/stop", body: ["entryId": entryId, "opId": opId])
     }
 
-    func pause(opId: String) async throws -> TimeEntry {
-        try await send("POST", "/device/time-entries/pause", body: ["opId": opId])
-    }
-
-    func resume() async throws -> TimeEntry {
-        try await send("POST", "/device/time-entries/resume", body: [:])
-    }
-
     func totals(from: Date, to: Date) async throws -> CompletedTotals {
         try await send("GET", "/device/time-entries/totals", query: window(from, to))
     }
