@@ -13,8 +13,9 @@ import {
   normalizeAppName,
 } from '../../url-capture/browser-registry';
 import { AtspiClient, EventRegistrationError, type AtspiWindow } from './atspi';
+import { diagnoseAccessibilityFailure, readAccessibilityFacts } from './a11y-diagnosis';
+import { findLauncher, shouldStartLauncher, startLauncher } from './a11y-recovery';
 import {
-  accessibilityBusUnavailableReason,
   eventRegistrationFailedReason,
   evaluateSupport,
   readSessionEnvironment,
@@ -108,23 +109,50 @@ async function main(): Promise<void> {
     () => registry,
   );
 
+  const log = (line: string): void => void process.stderr.write(`${line}\n`);
+  let reportedDetail: string | null = null;
+  let launcherTried = false;
+
+  /** Says website tracking is off, and why — again only when the reason changes. */
+  const reportFailure = (error: unknown): void => {
+    const registration = error instanceof EventRegistrationError;
+    const facts = registration ? null : readAccessibilityFacts();
+    const detail = facts
+      ? diagnoseAccessibilityFailure(error, facts)
+      : eventRegistrationFailedReason();
+    if (detail !== reportedDetail) {
+      log(
+        `[linux-resolver] ${registration ? 'focus events unavailable' : 'accessibility bus unavailable'}: ${String(error)}`,
+      );
+      if (reportedDetail === null) {
+        const ready: ReadyEvent = { ev: 'ready', platform: 'linux', caps: ['focus'] };
+        writeLine(ready);
+      }
+      reportedDetail = detail;
+      log(`[linux-resolver] ${detail}`);
+      writeLine({
+        ev: 'error',
+        code: registration ? 'event-registration-failed' : 'a11y-bus-unavailable',
+        detail,
+      });
+    }
+    if (facts && !launcherTried) {
+      const launcherPath = findLauncher();
+      if (shouldStartLauncher(error, facts, launcherPath)) {
+        launcherTried = true;
+        startLauncher(launcherPath, log);
+      }
+    }
+  };
+
   try {
     await startWithRetry(client);
   } catch (error) {
-    const registration = error instanceof EventRegistrationError;
-    process.stderr.write(
-      `[linux-resolver] ${registration ? 'focus events unavailable' : 'accessibility bus unavailable'}: ${String(error)}\n`,
-    );
-    const ready: ReadyEvent = { ev: 'ready', platform: 'linux', caps: ['focus'] };
-    writeLine(ready);
-    writeLine({
-      ev: 'error',
-      code: registration ? 'event-registration-failed' : 'a11y-bus-unavailable',
-      detail: registration
-        ? eventRegistrationFailedReason()
-        : accessibilityBusUnavailableReason(error),
-    });
-    return;
+    reportFailure(error);
+    if (error instanceof EventRegistrationError) return;
+    const ok = await keepConnecting(client, reportFailure, launcherTried ? 2_000 : undefined);
+    if (!ok) return;
+    log('[linux-resolver] accessibility bus reached; website tracking is on');
   }
 
   connected = client;
@@ -157,6 +185,42 @@ const START_RETRY_DELAYS_MS = [1_000, 3_000, 6_000];
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * How often to try again once the start-up attempts have failed.
+ *
+ * Giving up after those left website tracking off until Hi Day was
+ * restarted, however soon the cause went away: a login slower than ten
+ * seconds, at-spi2-core installed by a `.deb` update moments later, the
+ * launcher this side-car just started. Nobody restarts an app that looks
+ * fine, so it stayed off. One GetAddress call every 30s costs nothing.
+ */
+export const BACKGROUND_RETRY_MS = 30_000;
+
+/**
+ * Keeps trying until the bus answers. Every failure goes to `onFailure`,
+ * which reports it (only when the reason changes) and may start the
+ * launcher. False when the registry refused the subscription, which retrying
+ * can't change (see `eventRegistrationFailedReason`).
+ */
+export async function keepConnecting(
+  client: Pick<AtspiClient, 'start'>,
+  onFailure: (error: unknown) => void,
+  firstDelayMs: number = BACKGROUND_RETRY_MS,
+  delayMs: number = BACKGROUND_RETRY_MS,
+  wait: (ms: number) => Promise<void> = sleep,
+): Promise<boolean> {
+  for (let next = firstDelayMs; ; next = delayMs) {
+    await wait(next);
+    try {
+      await client.start();
+      return true;
+    } catch (error) {
+      onFailure(error);
+      if (error instanceof EventRegistrationError) return false;
+    }
+  }
 }
 
 /**
@@ -298,5 +362,12 @@ function startProtocolLoop(
 // Only auto-run as a real entry point — importing this for its pure
 // helpers (see the tests) must not hijack stdin or open a D-Bus connection.
 if (require.main === module) {
+  // dbus-next rethrows a failed connection handshake from inside its own
+  // promise chain, where no caller can catch it. Dying on it would have the
+  // manager respawn this side-car until it gives up on website tracking for
+  // the whole session; the failure is already reported through start().
+  process.on('unhandledRejection', (reason) => {
+    process.stderr.write(`[linux-resolver] ignored unhandled rejection: ${String(reason)}\n`);
+  });
   void main();
 }

@@ -3,7 +3,6 @@ import { ADDRESS_BAR_ROLES, MAX_SEARCH_DEPTH, hasReadableAddressBarText } from '
 import { hwndFromPath, normalizeAppName, pidFromBusName, startWithRetry } from '../index';
 import { EventRegistrationError } from '../atspi';
 import {
-  accessibilityBusUnavailableReason,
   evaluateSupport,
   readSessionEnvironment,
 } from '../support-gate';
@@ -223,47 +222,6 @@ describe('MAX_SEARCH_DEPTH', () => {
     // At the previous bound of 8, Opera produced no URLs at all and nothing
     // reported an error, so this guards the bound rather than the symptom.
     expect(MAX_SEARCH_DEPTH).toBeGreaterThanOrEqual(15);
-  });
-});
-
-/**
- * Every failure to reach the bus was reported as "at-spi2-core is not
- * running", including the ones where it plainly was. A fleet told to run an
- * install command that changes nothing reports the fix did not work.
- */
-describe('why the accessibility bus could not be reached', () => {
-  /** What dbus-next raises when nothing can activate the name. */
-  const serviceUnknown = Object.assign(new Error('The name org.a11y.Bus was not provided'), {
-    type: 'org.freedesktop.DBus.Error.ServiceUnknown',
-  });
-
-  it('asks for at-spi2-core only when the name cannot be activated', () => {
-    expect(accessibilityBusUnavailableReason(serviceUnknown)).toContain('apt install at-spi2-core');
-  });
-
-  it('treats a name with no owner the same way', () => {
-    const noOwner = Object.assign(new Error('no owner'), {
-      type: 'org.freedesktop.DBus.Error.NameHasNoOwner',
-    });
-    expect(accessibilityBusUnavailableReason(noOwner)).toContain('apt install at-spi2-core');
-  });
-
-  it('names the real problem when there is no session bus to ask', () => {
-    const detail = accessibilityBusUnavailableReason(
-      new Error('DBUS_SESSION_BUS_ADDRESS is not set'),
-    );
-    expect(detail).toContain('desktop session bus');
-    expect(detail).not.toContain('apt install');
-  });
-
-  it('does not send somebody to the package manager for an unrecognised failure', () => {
-    const detail = accessibilityBusUnavailableReason(new Error('Connection timed out'));
-    expect(detail).not.toContain('apt install');
-    expect(detail).toContain('Connection timed out');
-  });
-
-  it('keeps the original wording when the caller has no error to offer', () => {
-    expect(accessibilityBusUnavailableReason()).toContain('apt install at-spi2-core');
   });
 });
 
