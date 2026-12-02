@@ -19,6 +19,19 @@ describe("toPdfBlob", () => {
     expect(blob.size).toBeGreaterThan(0);
   });
 
+  it("writes a cell that spans several rows once", async () => {
+    const text = await toPdfBlob(
+      "Report",
+      ["Date", "Member"],
+      [[{ content: "11/8/2026", rowSpan: 2 }, "Annah"], ["Rinon"]],
+    ).text();
+
+    // jsPDF writes page text uncompressed by default.
+    expect(text.match(/11\/8\/2026/g)).toHaveLength(1);
+    expect(text).toContain("Annah");
+    expect(text).toContain("Rinon");
+  });
+
   it("still returns a valid blob when wideColumnWidths pins a column", () => {
     const blob = toPdfBlob("Report", ["A", "B"], [["1", "2"]], { 1: 55 });
 

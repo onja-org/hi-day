@@ -43,6 +43,22 @@ describe("entriesToPdf", () => {
     expect(entriesToPdf("Timesheet", [], NAIROBI).size).toBeGreaterThan(0);
   });
 
+  it("writes a date once for that day's entries, and still names each entry's member", async () => {
+    const text = await entriesToPdf(
+      "Timesheet",
+      [
+        makeEntry({ id: "a", memberName: "Annah", startedAt: "2026-01-05T09:00:00.000Z" }),
+        makeEntry({ id: "b", memberName: "Rinon", startedAt: "2026-01-05T11:00:00.000Z" }),
+      ],
+      NAIROBI,
+    ).text();
+
+    // The date cell holds the date alone; Start and End repeat it with a time.
+    expect(text.match(/\(1\/5\/2026\)/g)).toHaveLength(1);
+    expect(text).toContain("Annah");
+    expect(text).toContain("Rinon");
+  });
+
   it("names the zone in the title, so a page can't be read on the wrong clock", async () => {
     const text = await entriesToPdf("Timesheet", [makeEntry()], NAIROBI).text();
 

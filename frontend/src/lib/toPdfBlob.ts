@@ -1,5 +1,6 @@
 import jsPDF from "jspdf";
 import { autoTable } from "jspdf-autotable";
+import type { PdfBodyCell } from "@/types/pdfTable";
 
 /** Translates the simple `{ columnIndex: widthInMm }` shape this module's
  * callers use into autoTable's own `columnStyles` shape. */
@@ -24,7 +25,9 @@ export function buildColumnStyles(
 export function toPdfBlob(
   title: string,
   header: string[],
-  rows: string[][],
+  /** A cell given as `{ content, rowSpan }` is written once across that many rows, centred
+   * vertically; the rows it covers leave that column out. */
+  rows: PdfBodyCell[][],
   wideColumnWidths: Record<number, number> = {},
   /** Small underlined line above the title, e.g. a report's date range. */
   subtitle?: string,
@@ -45,7 +48,11 @@ export function toPdfBlob(
   doc.text(title, subtitle ? pageWidth / 2 : 14, subtitle ? 28 : 15, { align: subtitle ? "center" : "left" });
   autoTable(doc, {
     head: [header],
-    body: rows,
+    body: rows.map((row) =>
+      row.map((cell) =>
+        typeof cell === "string" ? cell : { content: cell.content, rowSpan: cell.rowSpan, styles: { valign: "middle" as const } },
+      ),
+    ),
     startY: subtitle ? 38 : 20,
     theme: "plain",
     styles: { fontSize: 8, cellPadding: 2.5, lineColor: [228, 228, 228], lineWidth: 0 },

@@ -35,7 +35,8 @@ describe("entriesToCsv", () => {
     const lines = csv.split("\n");
 
     expect(lines).toHaveLength(2);
-    expect(lines[0]).toBe("Date,Project,Task,Start,End,Duration,Paused (min),Source,Time zone");
+    expect(lines[0]).toBe("Date,Member,Project,Task,Start,End,Duration,Paused (min),Source,Time zone");
+    expect(lines[1]).toContain("Sam Rivers");
     expect(lines[1]).toContain("Website");
     expect(lines[1]).toContain("01:00:00");
   });
