@@ -1,5 +1,6 @@
 import { bytesToBase64 } from "@/lib/bytesToBase64";
 import { flattenReportRows } from "@/lib/flattenReportRows";
+import { mergeRepeatedFirstCells } from "@/lib/mergeRepeatedFirstCells";
 import { reportTableToCsv } from "@/lib/reportTableToCsv";
 import { toPdfBlob } from "@/lib/toPdfBlob";
 import type { ReportTableColumn, ReportTableRow } from "@/types/reportTable";
@@ -16,9 +17,11 @@ export async function buildReportTableAttachment(
   columns: ReportTableColumn[],
   rows: ReportTableRow[],
   title: string,
+  /** As `reportTableToPdf`'s: the PDF writes a first cell once beside each run of rows sharing it. */
+  mergeFirstColumn = false,
 ): Promise<string> {
   if (fileType === "csv") return encodeCsvAttachment(reportTableToCsv(columns, rows));
   const { header, body } = flattenReportRows(columns, rows);
-  const blob = toPdfBlob(title, header, body);
+  const blob = toPdfBlob(title, header, mergeFirstColumn ? mergeRepeatedFirstCells(body) : body);
   return bytesToBase64(new Uint8Array(await blob.arrayBuffer()));
 }

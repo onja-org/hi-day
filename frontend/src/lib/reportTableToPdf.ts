@@ -1,4 +1,5 @@
 import { flattenReportRows } from "@/lib/flattenReportRows";
+import { mergeRepeatedFirstCells } from "@/lib/mergeRepeatedFirstCells";
 import { toPdfBlob } from "@/lib/toPdfBlob";
 import type { ReportTableColumn, ReportTableRow } from "@/types/reportTable";
 
@@ -10,7 +11,9 @@ export function reportTableToPdf(
   subtitle?: string,
   /** Sets the last row in bold, for a table that ends in a total. */
   boldLastRow = false,
+  /** Writes a first cell once beside each run of rows sharing it, e.g. a date. */
+  mergeFirstColumn = false,
 ): Blob {
   const { header, body } = flattenReportRows(columns, rows);
-  return toPdfBlob(title, header, body, {}, subtitle, boldLastRow);
+  return toPdfBlob(title, header, mergeFirstColumn ? mergeRepeatedFirstCells(body) : body, {}, subtitle, boldLastRow);
 }
