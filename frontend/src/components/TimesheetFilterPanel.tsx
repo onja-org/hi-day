@@ -6,6 +6,7 @@ import { XIcon } from "@phosphor-icons/react";
 import clsx from "clsx";
 import { useDismissOnOutside } from "@/hooks/useDismissOnOutside";
 import { useProjectsEnabled } from "@/hooks/useProjectsEnabled";
+import { RECORDED_OFFLINE_LABEL } from "@/lib/recordedOffline";
 import {
   ACTIVITY_LEVEL_THRESHOLDS,
   EMPTY_TIMESHEET_FILTERS,
@@ -197,7 +198,7 @@ export function TimesheetFilterPanel({
         label="Reporting"
         placeholder="All entries"
         single
-        options={[{ id: "late", name: "Reported late" }]}
+        options={[{ id: "late", name: RECORDED_OFFLINE_LABEL }]}
         selected={filters.reportedLateOnly ? ["late"] : []}
         onChange={(chosen) =>
           onChange({ ...filters, reportedLateOnly: chosen.length > 0 })

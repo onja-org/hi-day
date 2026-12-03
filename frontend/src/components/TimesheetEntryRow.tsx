@@ -5,7 +5,7 @@ import { formatTimeInZone } from "@/lib/timezone";
 import { formatElapsed } from "@/lib/formatElapsed";
 import { activityCoverageLabel } from "@/lib/activityCoverageLabel";
 import { idleShareLabel } from "@/lib/idleShareLabel";
-import { reportedLateLabel } from "@/lib/reportedLateLabel";
+import { recordedOffline } from "@/lib/recordedOffline";
 import type { TimeEntryListItem } from "@/types/timeEntry";
 import { entryProjectColour, entryTitle } from "@/lib/entryProjectDisplay";
 import { EntryLocationLine } from "./EntryLocationLine";
@@ -37,7 +37,7 @@ export function TimesheetEntryRow({
   const title = entryTitle(entry);
   const coverageLabel = activityCoverageLabel(entry);
   const idleLabel = idleShareLabel(entry);
-  const lateLabel = reportedLateLabel(entry);
+  const offline = recordedOffline(entry);
 
   return (
     <tr className="border-b border-input-border last:border-b-0">
@@ -135,12 +135,12 @@ export function TimesheetEntryRow({
             start={entry.startLocation}
             stop={entry.stopLocation}
           />
-          {lateLabel && (
+          {offline && (
             <span
-              title="This time reached the server after it happened: the desktop app was offline, or an idle prompt was answered late. Worth checking against screenshots and activity."
+              title={`This time reached the server ${offline.lateBy} after it happened: the desktop app was offline, or an idle prompt was answered late. Worth checking against screenshots and activity.`}
               className="rounded-full bg-cream px-2 py-0.5 text-xs text-primary-dark"
             >
-              {lateLabel}
+              {offline.label}
             </span>
           )}
         </span>

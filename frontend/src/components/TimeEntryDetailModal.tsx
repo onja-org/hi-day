@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useCurrentOrganisation } from "@/hooks/useCurrentOrganisation";
 import { formatClockTime } from "@/lib/formatClockTime";
 import { formatElapsed } from "@/lib/formatElapsed";
-import { reportedLateLabel } from "@/lib/reportedLateLabel";
+import { recordedOffline } from "@/lib/recordedOffline";
 import {
   entryEditBlockedReason,
   entrySplitBlockedReason,
@@ -39,7 +39,7 @@ export function TimeEntryDetailModal({
   const organisationQuery = useCurrentOrganisation();
   const editBlocked = entryEditBlockedReason(entry);
   const splitBlocked = entrySplitBlockedReason(entry);
-  const lateLabel = reportedLateLabel(entry);
+  const offline = recordedOffline(entry);
 
   if (action === "edit") {
     return (
@@ -116,17 +116,17 @@ export function TimeEntryDetailModal({
           <span className="rounded-full bg-cream px-2 py-0.5 text-xs text-primary-dark">
             {entry.source === "manual" ? "100% manual" : "0% manual"}
           </span>
-          {lateLabel && (
+          {offline && (
             <span className="rounded-full bg-cream px-2 py-0.5 text-xs text-primary-dark">
-              {lateLabel}
+              {offline.label}
             </span>
           )}
         </p>
-        {lateLabel && (
+        {offline && (
           <p className="text-xs text-slate-900/60">
-            This time reached the server after it happened: the desktop app
-            was offline, or an idle prompt was answered late. Worth checking
-            against screenshots and activity.
+            This time reached the server {offline.lateBy} after it happened:
+            the desktop app was offline, or an idle prompt was answered late.
+            Worth checking against screenshots and activity.
           </p>
         )}
 
