@@ -88,6 +88,7 @@ import { TimeEntry } from '../../database/entities/time-entry.entity';
 import { TimeEntryPause } from '../../database/entities/time-entry-pause.entity';
 import { ActivitySample } from '../../database/entities/activity-sample.entity';
 import { Device } from '../../database/entities/device.entity';
+import { DevicePlatform } from '../../database/entities/device-platform.enum';
 import { TimeEntrySource } from '../../database/entities/time-entry-source.enum';
 import { TimeEntryType } from '../../database/entities/time-entry-type.enum';
 import { resolveProjectsEnabled } from '../../organisations/projects-setting';
@@ -142,6 +143,12 @@ const ABANDONED_TIMER_GRACE_MS = 30 * 60 * 1000;
 const WEB_HEARTBEAT_INTERVAL_MS = 60 * 1000;
 
 const ABANDONED_ENTRY_BATCH_SIZE = 200;
+
+/**
+ * Devices whose silence is not a sign their person stopped: the OS suspends
+ * the app in the background. Their timers are never closed as abandoned.
+ */
+const MOBILE_DEVICE_PLATFORMS = [DevicePlatform.IOS, DevicePlatform.ANDROID];
 
 /**
  * How far back a Device may date a start it is only now reporting. An
@@ -1585,7 +1592,11 @@ export class TimeEntriesService {
    * Since the agent heartbeats every 60 seconds, `lastSeenAt` marks
    * the last known active time.
    *
-   * Only applies to Devices; see `closeWebEntriesThatWentAway` for browsers.
+   * Only applies to desktop Devices; see `closeWebEntriesThatWentAway` for
+   * browsers. Phones are left out: iOS and Android suspend an app soon after
+   * it leaves the screen, so a phone goes quiet while its person is still
+   * working, and silence says nothing about whether they stopped. A phone's
+   * timer runs until it is stopped, and the app reminds them it is running.
    */
   async closeEntriesFromDevicesThatWentAway(now = new Date()): Promise<void> {
     const goneSince = new Date(now.getTime() - ABANDONED_TIMER_GRACE_MS);
@@ -1597,6 +1608,9 @@ export class TimeEntriesService {
       .andWhere('entry.deviceId IS NOT NULL')
       .andWhere('device.lastSeenAt IS NOT NULL')
       .andWhere('device.lastSeenAt < :goneSince', { goneSince })
+      .andWhere('device.platform NOT IN (:...mobilePlatforms)', {
+        mobilePlatforms: MOBILE_DEVICE_PLATFORMS,
+      })
       .select(['entry.id', 'entry.startedAt'])
       .addSelect('device.lastSeenAt', 'device_lastSeenAt')
       .take(ABANDONED_ENTRY_BATCH_SIZE)

@@ -5658,6 +5658,38 @@ describe('TimeEntriesService', () => {
     });
 
     /**
+     * A phone goes quiet as soon as it is pocketed — iOS and Android suspend
+     * the app — while its person keeps working, so its silence can't be read
+     * as having stopped. Only desktop Devices are swept.
+     */
+    it('leaves timers on phones running however long they have been quiet', async () => {
+      const andWhere = jest.fn().mockReturnThis();
+      const repo = makeTimeEntriesRepo({
+        createQueryBuilder: jest.fn(() => ({
+          innerJoin: jest.fn().mockReturnThis(),
+          where: jest.fn().mockReturnThis(),
+          andWhere,
+          select: jest.fn().mockReturnThis(),
+          addSelect: jest.fn().mockReturnThis(),
+          take: jest.fn().mockReturnThis(),
+          getRawAndEntities: jest
+            .fn()
+            .mockResolvedValue({ entities: [], raw: [] }),
+        })),
+      } as unknown as Partial<Repository<TimeEntry>>);
+      const service = makeService({ timeEntriesRepo: repo });
+
+      await service.closeEntriesFromDevicesThatWentAway(
+        new Date('2026-10-09T06:51:00.000Z'),
+      );
+
+      expect(andWhere).toHaveBeenCalledWith(
+        'device.platform NOT IN (:...mobilePlatforms)',
+        { mobilePlatforms: ['ios', 'android'] },
+      );
+    });
+
+    /**
      * Ordering matters: the split would otherwise carry the entry past
      * midnight, and the half after it starts later than the device was last
      * seen — so there would be no honest instant left to end it at.
