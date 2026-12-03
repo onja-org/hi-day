@@ -124,6 +124,8 @@ export interface OrganisationProfile {
   timesheetRequireApproval: boolean;
   timesheetManagersApproveOwn: boolean;
   timesheetRequireReason: boolean;
+  /** Phone location stamps at start and stop (ADR-0042). */
+  locationTracking: boolean;
   screenshotsEnabled: boolean;
   screenshotFrequencySeconds: number;
   screenshotRetentionDays: number;
@@ -180,6 +182,7 @@ interface OrganisationSettings {
   timesheetRequireApproval?: boolean;
   timesheetManagersApproveOwn?: boolean;
   timesheetRequireReason?: boolean;
+  locationTracking?: boolean;
   screenshotsEnabled?: boolean;
   screenshotFrequencySeconds?: number;
   screenshotRetentionDays?: number;
@@ -431,6 +434,9 @@ export class OrganisationsService {
       organisation.billingEmail =
         (dto.billingEmail ?? '').trim().toLowerCase() || null;
     }
+    const wasTrackingLocation =
+      (organisation.settings as OrganisationSettings | null)
+        ?.locationTracking ?? DEFAULT_CAPTURE_SETTINGS.locationTracking;
     const wasRecordingActivity = resolveActivityTrackingEnabled(
       (organisation.settings as OrganisationSettings | null)
         ?.activityTrackingEnabled,
@@ -516,6 +522,9 @@ export class OrganisationsService {
       ...(dto.timesheetRequireReason !== undefined
         ? { timesheetRequireReason: dto.timesheetRequireReason }
         : {}),
+      ...(dto.locationTracking !== undefined
+        ? { locationTracking: dto.locationTracking }
+        : {}),
       ...(dto.screenshotsEnabled !== undefined
         ? { screenshotsEnabled: dto.screenshotsEnabled }
         : {}),
@@ -553,6 +562,21 @@ export class OrganisationsService {
 
     if (dto.allowedApps !== undefined) {
       await this.timeEntriesService.stopEntriesDisallowedByApps(organisationId);
+    }
+
+    // It changes what is collected about everybody in the Organisation, so
+    // who turned it on or off, and when, is kept.
+    if (
+      dto.locationTracking !== undefined &&
+      dto.locationTracking !== wasTrackingLocation
+    ) {
+      await this.auditLogService.record(this.organisations.manager, {
+        action: dto.locationTracking
+          ? 'organisation.location_tracking_enabled'
+          : 'organisation.location_tracking_disabled',
+        organisationId,
+        actorUserId: userId,
+      });
     }
 
     const adminMembership = await this.memberships.findOne({
@@ -862,6 +886,8 @@ export class OrganisationsService {
       screenshotRetentionDays:
         settings.screenshotRetentionDays ??
         DEFAULT_CAPTURE_SETTINGS.screenshotRetentionDays,
+      locationTracking:
+        settings.locationTracking ?? DEFAULT_CAPTURE_SETTINGS.locationTracking,
     };
   }
 
@@ -958,6 +984,8 @@ export class OrganisationsService {
         DEFAULT_TIMESHEET_MANAGERS_APPROVE_OWN,
       timesheetRequireReason:
         settings.timesheetRequireReason ?? DEFAULT_TIMESHEET_REQUIRE_REASON,
+      locationTracking:
+        settings.locationTracking ?? DEFAULT_CAPTURE_SETTINGS.locationTracking,
       screenshotsEnabled:
         settings.screenshotsEnabled ??
         DEFAULT_CAPTURE_SETTINGS.screenshotsEnabled,

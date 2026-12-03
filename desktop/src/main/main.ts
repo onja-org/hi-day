@@ -653,6 +653,10 @@ function startUrlCapture(
       logger: (line) => console.log(line),
       debugSink: buildDebugSink(),
       ...unreadableBrowserOptions(),
+      // The macOS side-car polls for focus by spawning osascript every
+      // 1.5s — tens of thousands of processes a day if left running off
+      // the clock. It reports the window in front as it starts, so it can.
+      runOnlyWhileTimerRuns: process.platform === "darwin",
     });
     resolverOrchestrator.start();
   } else {
@@ -713,6 +717,12 @@ function buildDebugSink(): DebugSink {
   return new DebugHarness(
     join(app.getPath("userData"), "url-capture-debug.jsonl"),
   );
+}
+
+/** URL capture and its resolver both follow the timer — see ResolverOrchestrator. */
+function setUrlCaptureTimerRunning(running: boolean): void {
+  urlCaptureService?.setTimerRunning(running);
+  resolverOrchestrator?.setTimerRunning(running);
 }
 
 function stopUrlCapture(): void {
@@ -892,6 +902,17 @@ function clampToDisplay(x: number, y: number, width: number, height: number) {
   };
 }
 
+/** Sizes the window for the current view. Some window managers ignore a
+ * programmatic resize on a non-resizable window, so it is unlocked just for
+ * the resize. */
+function applyWindowSize(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const size = WINDOW_SIZES[windowMode];
+  mainWindow.setResizable(true);
+  mainWindow.setContentSize(size.width, size.height);
+  mainWindow.setResizable(false);
+}
+
 function setWindowMode(mode: WindowMode, centre = false): void {
   const leavingSmallView = windowMode !== "full" && mode === "full";
   if (leavingSmallView && mainWindow) {
@@ -901,12 +922,7 @@ function setWindowMode(mode: WindowMode, centre = false): void {
 
   windowMode = mode;
   if (!mainWindow) return;
-  const size = WINDOW_SIZES[mode];
-  // Some window managers ignore a programmatic resize on a non-resizable
-  // window, so it is unlocked just for the resize.
-  mainWindow.setResizable(true);
-  mainWindow.setContentSize(size.width, size.height);
-  mainWindow.setResizable(false);
+  applyWindowSize();
   positionForMode(mode, centre);
   // A resize can leave a platform repainting the creation colour behind
   // the page, framing the rounded square in chalk.
@@ -1566,6 +1582,15 @@ async function registerIpcHandlers(): Promise<void> {
   screen.on("display-removed", announceScreensChanged);
   screen.on("display-metrics-changed", announceScreensChanged);
 
+  // On GNOME with fractional scaling (Ubuntu 26.04), a scale change while
+  // Hi Day runs leaves its locked size drawn at the wrong scale: the window
+  // is cut off and clicks miss. Re-applying the size for the current view
+  // lines them up again. Electron's scaleFactor can stay 1 through such a
+  // change, so this reacts to any screen change, not just a scale one.
+  screen.on("display-added", applyWindowSize);
+  screen.on("display-removed", applyWindowSize);
+  screen.on("display-metrics-changed", applyWindowSize);
+
   // Started below, once the gates exist. Needed because nothing else
   // re-applies them while offline — see `CaptureTrustWatch`.
   const captureTrustWatch = new CaptureTrustWatch({
@@ -1652,9 +1677,8 @@ async function registerIpcHandlers(): Promise<void> {
     }
     if (urlCaptureService || urlCaptureUnavailable) return;
 
-    let service: UrlCaptureService;
     try {
-      service = startUrlCapture(
+      startUrlCapture(
         session.deviceId,
         sessionOwner(session),
         buildUrlSessionUploadFn(
@@ -1665,10 +1689,10 @@ async function registerIpcHandlers(): Promise<void> {
         ),
       );
     } catch (error) {
-      // Its database could not be opened: the native addon built for
-      // another Electron, or no permission. This runs on every capture
-      // settings poll and, for a returning session, before the window
-      // opens — throwing crashed the app on every launch. URL capture
+      // Its database could not be opened: no permission, or a disk it
+      // cannot write to. This runs on every capture settings poll and, for
+      // a returning session, before the window opens — throwing crashed
+      // the app on every launch. URL capture
       // stays off until the next login; the file is left alone, since it
       // may hold sessions not yet sent.
       urlCaptureUnavailable = true;
@@ -1680,7 +1704,7 @@ async function registerIpcHandlers(): Promise<void> {
     }
     // Seeded, or a timer already running would go uncaptured until the
     // renderer next pushed a state change.
-    service.setTimerRunning(timerRunning);
+    setUrlCaptureTimerRunning(timerRunning);
   }
 
   /**
@@ -1947,7 +1971,7 @@ async function registerIpcHandlers(): Promise<void> {
       // URL capture's own copy too: a service created while the server was
       // unreachable started out "stopped", and the renderer only pushes on
       // a change it saw itself — so this is what brings it back.
-      urlCaptureService?.setTimerRunning(running);
+      setUrlCaptureTimerRunning(running);
       recomputeSampling();
     },
   );
@@ -3119,7 +3143,7 @@ async function registerIpcHandlers(): Promise<void> {
   // itself. The renderer is still the authoritative poller of
   // /device/time-entries/current; this just mirrors what it already knows.
   ipcMain.on("urlCapture:timerStateChanged", (_event, running: boolean) => {
-    urlCaptureService?.setTimerRunning(running);
+    setUrlCaptureTimerRunning(running);
   });
 
   // A returning, already-logged-in user skips the login form (see

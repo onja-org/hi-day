@@ -18,10 +18,11 @@ import { MultiSelectFilter } from "./MultiSelectFilter";
 import { SearchableSelect } from "./SearchableSelect";
 import type { SearchableSelectOption } from "./SearchableSelect";
 
-/** Our three real sources, named as a person would describe them rather than
- * by the enum value stored on the entry. */
+/** Our real sources, named as a person would describe them rather than by
+ * the enum value stored on the entry. */
 const SOURCE_OPTIONS: { id: TimeEntrySource; name: string }[] = [
   { id: "agent", name: "Desktop app" },
+  { id: "mobile", name: "Mobile app" },
   { id: "web", name: "Web timer" },
   { id: "manual", name: "Added by hand" },
 ];

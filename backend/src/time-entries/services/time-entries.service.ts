@@ -89,6 +89,7 @@ import { TimeEntry } from '../../database/entities/time-entry.entity';
 import { TimeEntryPause } from '../../database/entities/time-entry-pause.entity';
 import { ActivitySample } from '../../database/entities/activity-sample.entity';
 import { Device } from '../../database/entities/device.entity';
+import { DevicePlatform } from '../../database/entities/device-platform.enum';
 import { TimeEntrySource } from '../../database/entities/time-entry-source.enum';
 import { TimeEntryType } from '../../database/entities/time-entry-type.enum';
 import { resolveProjectsEnabled } from '../../organisations/projects-setting';
@@ -99,6 +100,8 @@ import { CutTimeEntryRangeDto } from '../dto/cut-time-entry-range.dto';
 import { DeleteTimeEntryDto } from '../dto/delete-time-entry.dto';
 import { SplitTimeEntryDto } from '../dto/split-time-entry.dto';
 import { UpdateTimeEntryDto } from '../dto/update-time-entry.dto';
+import { locationColumns, readLocation } from '../entry-location';
+import type { LocationStamp } from '../../organisations/location-tracking';
 
 const ORG_WIDE_ROLES = [MembershipRole.ADMIN, MembershipRole.MANAGER];
 
@@ -141,6 +144,12 @@ const ABANDONED_TIMER_GRACE_MS = 30 * 60 * 1000;
 const WEB_HEARTBEAT_INTERVAL_MS = 60 * 1000;
 
 const ABANDONED_ENTRY_BATCH_SIZE = 200;
+
+/**
+ * Devices whose silence is not a sign their person stopped: the OS suspends
+ * the app in the background. Their timers are never closed as abandoned.
+ */
+const MOBILE_DEVICE_PLATFORMS = [DevicePlatform.IOS, DevicePlatform.ANDROID];
 
 /**
  * How far back a Device may date a start it is only now reporting. An
@@ -295,6 +304,15 @@ export interface TimeEntryListItem extends TimeEntrySummary {
    * pause history, not just live pause state.
    */
   pauses: PauseSpan[];
+  /**
+   * Where the phone was when the timer was started and stopped (ADR-0042),
+   * or null. Only on the timesheet list, so it reaches exactly the people
+   * `listPage` lets see the entry: an admin, a manager of the person's
+   * team, the person themself. Exports pick their own columns and leave
+   * it out.
+   */
+  startLocation: LocationStamp | null;
+  stopLocation: LocationStamp | null;
 }
 
 /**
@@ -687,7 +705,13 @@ export class TimeEntriesService {
      * is restarting after an idle prompt answered with Keep, and says how
      * much of this entry's opening the person was away for.
      */
-    options: { operationId?: string; idleSeconds?: number } = {},
+    options: {
+      operationId?: string;
+      idleSeconds?: number;
+      /** Where the phone was, already checked against the Organisation's
+       * setting (`JobSitesService.stampFor`). Device routes only. */
+      location?: LocationStamp | null;
+    } = {},
   ): Promise<TimeEntrySummary> {
     // Before anything else, including the one-timer-per-device conflict
     // below: a replay of a start the server already accepted would
@@ -778,6 +802,7 @@ export class TimeEntriesService {
       stopOperationId: null,
       lastSeenAt: deviceId === null ? new Date() : null,
       reportedLateSeconds,
+      ...locationColumns('start', options.location ?? null),
     });
     const saved = await this.saveOrReturnReplay(
       entry,
@@ -827,6 +852,8 @@ export class TimeEntriesService {
       operationId?: string;
       /** The entry the caller means — see `entryToCorrect`. */
       entryId?: string;
+      /** As for `start`; lands on the segment the stop ends. */
+      location?: LocationStamp | null;
     } = {},
   ): Promise<TimeEntrySummary> {
     // Before the lookup below: a replay of a stop the server already
@@ -916,6 +943,9 @@ export class TimeEntriesService {
 
     running.endedAt = resolvedEndedAt;
     running.stopOperationId = options.operationId ?? null;
+    if (options.location) {
+      Object.assign(running, locationColumns('stop', options.location));
+    }
     // Whether or not it was: this is now a stop somebody made, so it must
     // never be extended a second time.
     running.closedAsAbandoned = false;
@@ -1605,7 +1635,11 @@ export class TimeEntriesService {
    * Since the agent heartbeats every 60 seconds, `lastSeenAt` marks
    * the last known active time.
    *
-   * Only applies to Devices; see `closeWebEntriesThatWentAway` for browsers.
+   * Only applies to desktop Devices; see `closeWebEntriesThatWentAway` for
+   * browsers. Phones are left out: iOS and Android suspend an app soon after
+   * it leaves the screen, so a phone goes quiet while its person is still
+   * working, and silence says nothing about whether they stopped. A phone's
+   * timer runs until it is stopped, and the app reminds them it is running.
    */
   async closeEntriesFromDevicesThatWentAway(now = new Date()): Promise<void> {
     const goneSince = new Date(now.getTime() - ABANDONED_TIMER_GRACE_MS);
@@ -1617,6 +1651,9 @@ export class TimeEntriesService {
       .andWhere('entry.deviceId IS NOT NULL')
       .andWhere('device.lastSeenAt IS NOT NULL')
       .andWhere('device.lastSeenAt < :goneSince', { goneSince })
+      .andWhere('device.platform NOT IN (:...mobilePlatforms)', {
+        mobilePlatforms: MOBILE_DEVICE_PLATFORMS,
+      })
       .select(['entry.id', 'entry.startedAt'])
       .addSelect('device.lastSeenAt', 'device_lastSeenAt')
       .take(ABANDONED_ENTRY_BATCH_SIZE)
@@ -2512,10 +2549,13 @@ export class TimeEntriesService {
             source: entry.source,
             deviceId: entry.deviceId,
             reportedLateSeconds: entry.reportedLateSeconds,
+            // The tapped stop now ends this half (ADR-0042).
+            ...locationColumns('stop', readLocation(entry, 'stop')),
           }),
         );
 
         entry.endedAt = at;
+        Object.assign(entry, locationColumns('stop', null));
         const firstHalf = await manager.save(entry);
 
         await this.movePausesAcrossSplit(
@@ -2618,7 +2658,15 @@ export class TimeEntriesService {
       );
     }
 
-    const piece = (manager: EntityManager, startedAt: Date, endedAt: Date) =>
+    // Whichever piece ends at the original end carries the tapped stop's
+    // location (ADR-0042); a removed piece takes its stamp with it.
+    const stopStamp = readLocation(entry, 'stop');
+    const piece = (
+      manager: EntityManager,
+      startedAt: Date,
+      endedAt: Date,
+      stop: LocationStamp | null = null,
+    ) =>
       manager.save(
         manager.create(TimeEntry, {
           organisationId,
@@ -2631,6 +2679,7 @@ export class TimeEntriesService {
           type: entry.type,
           deviceId: entry.deviceId,
           reportedLateSeconds: entry.reportedLateSeconds,
+          ...locationColumns('stop', stop),
         }),
       );
 
@@ -2638,8 +2687,9 @@ export class TimeEntriesService {
       async (manager) => {
         let after: TimeEntry | null = null;
         if (to.getTime() < originalEndedAt.getTime()) {
-          after = await piece(manager, to, originalEndedAt);
+          after = await piece(manager, to, originalEndedAt, stopStamp);
           entry.endedAt = to;
+          Object.assign(entry, locationColumns('stop', null));
           await manager.save(entry);
           await this.movePausesAcrossSplit(
             manager,
@@ -2653,8 +2703,14 @@ export class TimeEntriesService {
         let before: TimeEntry | null = null;
         let middle: TimeEntry = entry;
         if (from.getTime() > originalStartedAt.getTime()) {
-          middle = await piece(manager, from, to);
+          middle = await piece(
+            manager,
+            from,
+            to,
+            after === null ? stopStamp : null,
+          );
           entry.endedAt = from;
+          Object.assign(entry, locationColumns('stop', null));
           before = await manager.save(entry);
           await this.movePausesAcrossSplit(
             manager,
@@ -3131,6 +3187,19 @@ export class TimeEntriesService {
         ? [entry.reportedLateSeconds]
         : [],
     );
+    // The merged entry keeps a tap's location only where that tap still
+    // bounds it: the start of whichever piece began it, the stop of
+    // whichever ended it (ADR-0042). Never one picked from the middle.
+    const startStamp =
+      candidates
+        .filter((entry) => entry.startedAt.getTime() === start)
+        .map((entry) => readLocation(entry, 'start'))
+        .find((stamp) => stamp !== null) ?? null;
+    const stopStamp =
+      candidates
+        .filter((entry) => entry.endedAt?.getTime() === end)
+        .map((entry) => readLocation(entry, 'stop'))
+        .find((stamp) => stamp !== null) ?? null;
 
     const pruned = await this.dataSource.transaction(async (manager) => {
       await manager.delete(TimeEntryPause, { timeEntryId: In(ids) });
@@ -3150,6 +3219,16 @@ export class TimeEntriesService {
           // A merge must not clear the tag any of its pieces carried.
           ...(reportedLate.length
             ? { reportedLateSeconds: Math.max(...reportedLate) }
+            : {}),
+          // Untouched unless one of the pieces came from a phone.
+          ...(candidates.some(
+            (entry) =>
+              readLocation(entry, 'start') || readLocation(entry, 'stop'),
+          )
+            ? {
+                ...locationColumns('start', startStamp),
+                ...locationColumns('stop', stopStamp),
+              }
             : {}),
         },
       );
@@ -4175,6 +4254,8 @@ export class TimeEntriesService {
       canEdit: canModifyTime,
       canDelete: this.canDeleteEntry(viewerMembership, entry.membershipId),
       pauses: pauseState.spans,
+      startLocation: readLocation(entry, 'start'),
+      stopLocation: readLocation(entry, 'stop'),
     };
   }
 

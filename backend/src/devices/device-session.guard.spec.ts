@@ -15,6 +15,7 @@ describe('DeviceSessionGuard', () => {
     userId: 'user-1',
     organisationId: 'org-a',
     organisation: { suspendedAt: null },
+    device: { platform: 'ios' },
   };
 
   function makeGuard(options: {
@@ -51,6 +52,7 @@ describe('DeviceSessionGuard', () => {
     await expect(guard.canActivate(context)).resolves.toBe(true);
     expect(request.userId).toBe('user-1');
     expect(request.organisationId).toBe('org-a');
+    expect(request.devicePlatform).toBe('ios');
   });
 
   it("checks the membership of the session's own organisation, not the device's", async () => {

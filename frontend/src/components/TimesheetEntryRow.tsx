@@ -8,6 +8,7 @@ import { idleShareLabel } from "@/lib/idleShareLabel";
 import { reportedLateLabel } from "@/lib/reportedLateLabel";
 import type { TimeEntryListItem } from "@/types/timeEntry";
 import { entryProjectColour, entryTitle } from "@/lib/entryProjectDisplay";
+import { EntryLocationLine } from "./EntryLocationLine";
 import { InputCountsLine } from "./InputCountsLine";
 import { ProjectAvatar } from "./ProjectAvatar";
 import { RunningEntryDuration } from "./RunningEntryDuration";
@@ -121,15 +122,19 @@ export function TimesheetEntryRow({
           formatElapsed(entry.durationSeconds * 1000)
         )}
       </td>
-      {/* The tag sits with the times because it is about them: when they
-          reached the server, against when they say they happened. */}
-      <td className="px-3 py-3 whitespace-nowrap text-slate-900">
-        <span className="flex flex-col items-start gap-1">
-          <span>
+      {/* The late tag sits with the times because it is about them: when
+          they reached the server, against when they say they happened. */}
+      <td className="px-3 py-3 text-slate-900">
+        <span className="flex flex-col items-start gap-0.5">
+          <span className="whitespace-nowrap">
             {entry.endedAt
               ? `${formatTimeInZone(entry.startedAt, zone)} – ${formatTimeInZone(entry.endedAt, zone)}`
               : <RunningEntryTimeRange startedAt={entry.startedAt} zone={zone} />}
           </span>
+          <EntryLocationLine
+            start={entry.startLocation}
+            stop={entry.stopLocation}
+          />
           {lateLabel && (
             <span
               title="This time reached the server after it happened: the desktop app was offline, or an idle prompt was answered late. Worth checking against screenshots and activity."

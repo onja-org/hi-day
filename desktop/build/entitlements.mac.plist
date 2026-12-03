@@ -9,8 +9,8 @@
   tracking): Chromium's V8 needs JIT and unsigned-executable-memory:
   disable-library-validation matters here specifically because this app
   now bundles third-party native code not signed by the same certificate
-  (better-sqlite3's compiled addon, and the separate firefox-ax-helper
-  binary) — without it, hardened runtime refuses to load them.
+  (@paymoapp/active-window's prebuilt addon, and the separate
+  firefox-ax-helper binary) — without it, hardened runtime refuses to load them.
 
   com.apple.security.automation.apple-events is NOT accepted for Mac App
   Store distribution — this is why the plan (docs/url-tracking-plan.md

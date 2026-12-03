@@ -424,6 +424,39 @@ describe('TimeEntriesService', () => {
   });
 
   describe('start', () => {
+    it('keeps where the phone was when it started (ADR-0042)', async () => {
+      const create = jest.fn((input: Partial<TimeEntry>) => input as TimeEntry);
+      const service = makeService({
+        timeEntriesRepo: makeTimeEntriesRepo({ create }),
+      });
+
+      await service.start(
+        'org-1',
+        'user-1',
+        'project-1',
+        undefined,
+        TimeEntrySource.AGENT,
+        'device-1',
+        undefined,
+        {
+          location: {
+            latitude: -18.9,
+            longitude: 47.5,
+            accuracyMeters: 12,
+            jobSiteName: 'Office',
+          },
+        },
+      );
+
+      expect(create.mock.calls[0][0]).toMatchObject({
+        startLatitude: -18.9,
+        startLongitude: 47.5,
+        startAccuracyMeters: 12,
+        startJobSiteName: 'Office',
+      });
+      expect(create.mock.calls[0][0]).not.toHaveProperty('stopLatitude');
+    });
+
     it('starts a timer and records an audit log entry', async () => {
       const { auditLogService, record } = makeAuditLogService();
       const service = makeService({ auditLogService });
@@ -1005,6 +1038,31 @@ describe('TimeEntriesService', () => {
   });
 
   describe('stop', () => {
+    it('keeps where the phone was when it stopped (ADR-0042)', async () => {
+      const save = jest.fn((entry: TimeEntry) => Promise.resolve(entry));
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({ ...runningEntry }),
+        save,
+      });
+      const service = makeService({ timeEntriesRepo });
+
+      await service.stop('org-1', 'user-1', null, undefined, {
+        location: {
+          latitude: -18.9,
+          longitude: 47.5,
+          accuracyMeters: 12,
+          jobSiteName: 'Office',
+        },
+      });
+
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          stopLatitude: -18.9,
+          stopJobSiteName: 'Office',
+        }),
+      );
+    });
+
     it('stops the running timer and records an audit log entry', async () => {
       const timeEntriesRepo = makeTimeEntriesRepo({
         findOne: jest.fn().mockResolvedValue({ ...runningEntry }),
@@ -1743,7 +1801,9 @@ describe('TimeEntriesService', () => {
           });
         }
         const service = makeService({
-          timeEntriesRepo: makeTimeEntriesRepo({ create }),
+          timeEntriesRepo: makeTimeEntriesRepo({
+            create: create as unknown as Repository<TimeEntry>['create'],
+          }),
           organisationsRepo,
         });
         await service.start(
@@ -1790,7 +1850,9 @@ describe('TimeEntriesService', () => {
           (input: Partial<TimeEntry>) => input as TimeEntry,
         );
         const service = makeService({
-          timeEntriesRepo: makeTimeEntriesRepo({ create }),
+          timeEntriesRepo: makeTimeEntriesRepo({
+            create: create as unknown as Repository<TimeEntry>['create'],
+          }),
         });
         await service.start(
           'org-1',
@@ -1842,7 +1904,7 @@ describe('TimeEntriesService', () => {
         const service = makeService({
           timeEntriesRepo: makeTimeEntriesRepo({
             findOne: sweptRepoFindOne(swept),
-            save,
+            save: save as unknown as Repository<TimeEntry>['save'],
           }),
         });
 
@@ -3986,6 +4048,44 @@ describe('TimeEntriesService', () => {
       return { service, ...dataSourceParts, ...auditParts };
     }
 
+    // The tapped stop now ends the second half; the start stays put.
+    it('hands the stop location to the second half (ADR-0042)', async () => {
+      const { service, manager, managerSave } = makeSplitService({
+        entry: {
+          startLatitude: 1,
+          startLongitude: 2,
+          startAccuracyMeters: 3,
+          startJobSiteName: 'Office',
+          stopLatitude: 4,
+          stopLongitude: 5,
+          stopAccuracyMeters: 6,
+          stopJobSiteName: 'Yard',
+        },
+      });
+
+      await service.split('org-1', 'admin-1', 'entry-done', {
+        at: '2026-01-01T10:00:00.000Z',
+      });
+
+      const [, secondHalf] = (manager.create as jest.Mock).mock.calls[0] as [
+        unknown,
+        Partial<TimeEntry>,
+      ];
+      expect(secondHalf).toMatchObject({
+        stopLatitude: 4,
+        stopJobSiteName: 'Yard',
+      });
+      expect(secondHalf).not.toHaveProperty('startLatitude');
+      const firstHalf = (managerSave.mock.calls as unknown[][])
+        .map((call) => call[0] as Partial<TimeEntry>)
+        .find((saved) => saved.id === 'entry-done');
+      expect(firstHalf).toMatchObject({
+        startJobSiteName: 'Office',
+        stopLatitude: null,
+        stopJobSiteName: null,
+      });
+    });
+
     it('shortens the original to the split point and opens a second half', async () => {
       const { service } = makeSplitService();
 
@@ -4653,6 +4753,42 @@ describe('TimeEntriesService', () => {
   });
 
   describe('list', () => {
+    it('says where a phone was at the start and stop, or null (ADR-0042)', async () => {
+      const entry = {
+        id: 'entry-phone',
+        membershipId: 'm-1',
+        projectId: null,
+        taskId: null,
+        startedAt: new Date('2026-01-01T09:00:00Z'),
+        endedAt: new Date('2026-01-01T10:00:00Z'),
+        source: TimeEntrySource.AGENT,
+        deviceId: 'device-1',
+        startLatitude: -18.9,
+        startLongitude: 47.5,
+        startAccuracyMeters: 12,
+        startJobSiteName: 'Office',
+        stopLatitude: null,
+        stopLongitude: null,
+        stopAccuracyMeters: null,
+        stopJobSiteName: null,
+      } as unknown as TimeEntry;
+      const service = makeService({
+        timeEntriesRepo: makeTimeEntriesRepo({
+          find: jest.fn().mockResolvedValue([entry]),
+        }),
+      });
+
+      const [listed] = await service.list('org-1', 'user-1');
+
+      expect(listed.startLocation).toEqual({
+        latitude: -18.9,
+        longitude: 47.5,
+        accuracyMeters: 12,
+        jobSiteName: 'Office',
+      });
+      expect(listed.stopLocation).toBeNull();
+    });
+
     it('resolves project/task names and computes duration for a completed entry', async () => {
       const completedEntry = {
         id: 'entry-done',
@@ -5656,6 +5792,38 @@ describe('TimeEntriesService', () => {
     });
 
     /**
+     * A phone goes quiet as soon as it is pocketed — iOS and Android suspend
+     * the app — while its person keeps working, so its silence can't be read
+     * as having stopped. Only desktop Devices are swept.
+     */
+    it('leaves timers on phones running however long they have been quiet', async () => {
+      const andWhere = jest.fn().mockReturnThis();
+      const repo = makeTimeEntriesRepo({
+        createQueryBuilder: jest.fn(() => ({
+          innerJoin: jest.fn().mockReturnThis(),
+          where: jest.fn().mockReturnThis(),
+          andWhere,
+          select: jest.fn().mockReturnThis(),
+          addSelect: jest.fn().mockReturnThis(),
+          take: jest.fn().mockReturnThis(),
+          getRawAndEntities: jest
+            .fn()
+            .mockResolvedValue({ entities: [], raw: [] }),
+        })),
+      } as unknown as Partial<Repository<TimeEntry>>);
+      const service = makeService({ timeEntriesRepo: repo });
+
+      await service.closeEntriesFromDevicesThatWentAway(
+        new Date('2026-10-09T06:51:00.000Z'),
+      );
+
+      expect(andWhere).toHaveBeenCalledWith(
+        'device.platform NOT IN (:...mobilePlatforms)',
+        { mobilePlatforms: ['ios', 'android'] },
+      );
+    });
+
+    /**
      * Ordering matters: the split would otherwise carry the entry past
      * midnight, and the half after it starts later than the device was last
      * seen — so there would be no honest instant left to end it at.
@@ -6493,6 +6661,35 @@ describe('TimeEntriesService', () => {
         piece.startedAt.toISOString().slice(11, 16),
         piece.endedAt?.toISOString().slice(11, 16),
       ]);
+
+    it("gives the stop's location to whichever piece still ends at the tapped stop (ADR-0042)", async () => {
+      const { service, managerSave } = setup({
+        entry: { stopLatitude: 4, stopLongitude: 5, stopAccuracyMeters: 6 },
+      });
+
+      await service.cutRange('org-1', 'admin-1', 'entry-done', {
+        from: at('12:00').toISOString(),
+        to: at('13:00').toISOString(),
+        mode: 'split',
+      });
+
+      // The last save of each row is how it was left.
+      const rows = new Map<string, Partial<TimeEntry>>();
+      for (const [row] of managerSave.mock.calls as [Partial<TimeEntry>][]) {
+        rows.set(row.id ?? `new-${rows.size}`, { ...row });
+      }
+      const pieces = [...rows.values()];
+      const endsAtStop = pieces.filter(
+        (piece) => piece.endedAt?.getTime() === at('17:00').getTime(),
+      );
+      expect(endsAtStop).toHaveLength(1);
+      expect(endsAtStop[0].stopLatitude).toBe(4);
+      for (const piece of pieces) {
+        if (piece !== endsAtStop[0]) {
+          expect(piece.stopLatitude ?? null).toBeNull();
+        }
+      }
+    });
 
     it('removes the range and keeps the time either side as two entries', async () => {
       const { service, remove, pruneUncovered, record } = setup();

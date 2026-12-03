@@ -11,6 +11,7 @@ import { hashToken } from '../common/hash-token.util';
 import { DeviceSession } from '../database/entities/device-session.entity';
 import { Membership } from '../database/entities/membership.entity';
 import { MembershipStatus } from '../database/entities/membership-status.enum';
+import { DevicePlatform } from '../database/entities/device-platform.enum';
 
 export interface DeviceAuthenticatedRequest extends Request {
   deviceId: string;
@@ -24,6 +25,8 @@ export interface DeviceAuthenticatedRequest extends Request {
    */
   userId: string;
   organisationId: string;
+  /** Whether this is the desktop app or a phone — see `timerSourceFor`. */
+  devicePlatform: DevicePlatform;
 }
 
 const SIGNED_OUT_MESSAGE =
@@ -50,7 +53,7 @@ export class DeviceSessionGuard implements CanActivate {
 
     const session = await this.deviceSessions.findOne({
       where: { tokenHash: hashToken(token), revokedAt: IsNull() },
-      relations: { organisation: true },
+      relations: { organisation: true, device: true },
     });
 
     // A suspended organisation's sessions are revoked at suspension; this
@@ -78,6 +81,7 @@ export class DeviceSessionGuard implements CanActivate {
     request.deviceSessionId = session.id;
     request.userId = session.userId;
     request.organisationId = session.organisationId;
+    request.devicePlatform = session.device.platform;
     return true;
   }
 
