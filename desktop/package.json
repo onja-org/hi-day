@@ -13,22 +13,19 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.renderer.json && node scripts/copy-assets.mjs",
-    "dev": "pnpm build && pnpm rebuild:electron && electron . --no-sandbox",
+    "dev": "pnpm build && electron . --no-sandbox",
     "lint": "eslint",
     "test": "vitest run",
     "test:watch": "vitest",
     "drills": "vitest run src/main/url-capture/tests/failure-drills.spec.ts src/main/url-capture/tests/acceptance-criteria.spec.ts --reporter=verbose",
-    "rebuild:electron": "node scripts/rebuild-electron.mjs",
-    "rebuild:node": "pnpm rebuild better-sqlite3",
     "build:resolver:win": "node scripts/build-resolver-win.mjs",
     "build:resolver:mac": "bash native/darwin/firefox-ax-helper-swift/build.sh",
-    "dist:linux": "pnpm build && pnpm rebuild:electron && electron-builder --linux --publish never",
-    "dist:win": "pnpm build && pnpm rebuild:electron && pnpm build:resolver:win && electron-builder --win --publish never",
-    "dist:mac": "pnpm build && pnpm rebuild:electron && native/darwin/firefox-ax-helper-swift/build.sh && electron-builder --mac --publish never"
+    "dist:linux": "pnpm build && electron-builder --linux --publish never",
+    "dist:win": "pnpm build && pnpm build:resolver:win && electron-builder --win --publish never",
+    "dist:mac": "pnpm build && native/darwin/firefox-ax-helper-swift/build.sh && electron-builder --mac --publish never"
   },
   "dependencies": {
     "@paymoapp/active-window": "^2.2.0",
-    "better-sqlite3": "^12.0.0",
     "dbus-next": "^0.10.2",
     "electron-updater": "^6.8.9",
     "node-gyp-build": "^4.8.4",
@@ -38,14 +35,12 @@
     "x11": "^4.2.1"
   },
   "devDependencies": {
-    "@electron/rebuild": "^4.2.0",
     "@eslint/js": "^9.18.0",
-    "@types/better-sqlite3": "^7.6.13",
     "@types/emscripten": "^1.41.6",
     "@types/jsdom": "^30.0.0",
-    "@types/node": "^20",
+    "@types/node": "^22.20.5",
     "@types/sql.js": "^1.4.11",
-    "electron": "^33.4.11",
+    "electron": "^43.7.9",
     "electron-builder": "^26.16.1",
     "eslint": "^9",
     "globals": "^17.0.0",
