@@ -25,6 +25,14 @@ struct PendingOp: Codable, Equatable, Identifiable {
     /// Start: the local id of the entry it stands for. Stop: the local entry
     /// it ends, until that entry's start lands and the server names it.
     var localEntryId: String?
+    /// Where the phone was when it was tapped (ADR-0042), when the
+    /// organisation records that and a fix came in time.
+    var location: LocationFix?
+    /// Held back until a fix arrives or this passes — whichever is first —
+    /// so a poll can't send the tap a moment before its location is known.
+    /// Written to disk with it: if the app is killed while waiting, the
+    /// deadline lapses and the tap goes without one.
+    var awaitingLocationUntil: Date?
 
     var id: String { opId }
 }

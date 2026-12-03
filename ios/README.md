@@ -77,4 +77,7 @@ applies to it.
       from its last saved state (ADR-0041).
 - [ ] Live Activity / Lock Screen timer and a home-screen widget.
 - [ ] Adding and editing time by hand (needs new `/device/*` routes).
-- [ ] GPS location and geofenced clock-in (needs backend and web work).
+- [x] Location (when the organisation turns it on): where the phone was at
+      each start and stop, and job site arrival/departure reminders that
+      never start or stop a timer themselves (ADR-0042; needs the backend
+      and web half of it deployed).

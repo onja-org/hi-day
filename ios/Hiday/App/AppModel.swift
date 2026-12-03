@@ -49,6 +49,7 @@ final class AppModel {
         // owner-stamped hours that only this person's next login can send.
         FileSnapshotStore().clear()
         TimerReminders.cancelAll()
+        JobSiteReminders.cancelAll()
         signedOutMessage = message
         session = nil
     }

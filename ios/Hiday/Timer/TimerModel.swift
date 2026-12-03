@@ -25,6 +25,9 @@ final class TimerModel {
     private(set) var allowedApps = "all"
     private(set) var disclosureText: String?
     private(set) var webAppURL: URL?
+    /// The organisation records where a phone starts and stops (ADR-0042).
+    private(set) var locationTracking = false
+    private(set) var jobSites: [JobSite] = []
 
     /// This phone's running entry — the server's, or one started offline.
     private(set) var running: LocalEntry?
@@ -50,6 +53,10 @@ final class TimerModel {
     private let client: APIClient
     private let queue: TimerQueue
     private let snapshots: SnapshotStore
+    private let locator: Locating
+    /// The job site reminders last handed to iOS, so they're only replaced
+    /// when something changed.
+    private var plannedSiteReminders: [PlannedSiteReminder] = []
     private var organisationZone: TimeZone = .current
     /// The server's clock minus the phone's, from the last `/current`.
     private var serverOffset: TimeInterval = 0
@@ -67,16 +74,22 @@ final class TimerModel {
     /// How long out of touch, with taps waiting, before saying so plainly —
     /// the desktop's `BACKLOG_WARNING_AFTER_MS`.
     static let backlogWarningAfter: TimeInterval = 5 * 60
+    /// How long a tap waits for its location before it goes without one.
+    /// Short: the tap itself is already on screen and saved, but a stop
+    /// that sits unsent is a stop the server doesn't know about yet.
+    static let locationWait: TimeInterval = 6
 
     init(
         session: StoredSession,
         queueStore: PendingOpStore = FilePendingOpStore(url: AppFiles.pendingTimerOps),
         snapshots: SnapshotStore = FileSnapshotStore(),
-        urlSession: URLSession = .shared
+        load: @escaping APIClient.Load = APIClient.overNetwork,
+        locator: Locating? = nil
     ) {
         self.session = session
+        self.locator = locator ?? PhoneLocator()
         self.client = APIClient(
-            baseURL: session.serverURL, deviceToken: session.deviceToken, session: urlSession)
+            baseURL: session.serverURL, deviceToken: session.deviceToken, load: load)
         self.queue = TimerQueue(store: queueStore, owner: session.owner)
         self.snapshots = snapshots
         queue.discardOtherOwners()
@@ -195,6 +208,19 @@ final class TimerModel {
             }
             allowedApps = captureSettings.allowedApps ?? "all"
             webAppURL = captureSettings.webAppUrl.flatMap(URL.init(string:))
+            locationTracking = captureSettings.locationTracking == true
+            if locationTracking {
+                locator.requestPermission()
+                jobSites = (try? await client.jobSites()) ?? jobSites
+                // Arrival reminders are notifications; without permission
+                // to show those, a job site would never say anything.
+                if !jobSites.isEmpty && asksForNotificationPermission {
+                    await TimerReminders.requestPermission()
+                }
+            } else {
+                jobSites = []
+            }
+            updateSiteReminders()
 
             projects = projectsEnabled ? try await client.projects() : []
 
@@ -268,6 +294,7 @@ final class TimerModel {
 
         showLimitIfNew(current.limitReached)
         updateReminders()
+        updateSiteReminders()
     }
 
     private func showLimitIfNew(_ limit: LimitReached?) {
@@ -350,18 +377,23 @@ final class TimerModel {
     private func start(projectId: String?, taskId: String?) async {
         let at = serverNow()
         let now = Date.now
+        let hold = locationHold()
         if let running {
-            queue.recordStop(of: running, at: at)
+            queue.recordStop(of: running, at: at, awaitingLocationFor: hold)
             clock.projectStop(at: now)
         }
-        running = queue.recordStart(projectId: projectId, taskId: taskId, at: at)
+        running = queue.recordStart(
+            projectId: projectId, taskId: taskId, at: at, awaitingLocationFor: hold)
         elsewhereRunning = false
         clock.projectStart(projectId: projectId, at: now)
         lastProjectId = projectId
         lastTaskId = taskId
         afterTap()
 
-        await BackgroundWork.run { await self.refresh() }
+        await BackgroundWork.run {
+            if hold != nil { await self.locateTap(at: at) }
+            await self.refresh()
+        }
         // Asked once the tap is recorded and sent, so the system prompt never
         // delays the instant it records.
         if asksForNotificationPermission {
@@ -371,12 +403,53 @@ final class TimerModel {
 
     func stop() async {
         guard let running else { return }
-        queue.recordStop(of: running, at: serverNow())
+        let at = serverNow()
+        let hold = locationHold()
+        queue.recordStop(of: running, at: at, awaitingLocationFor: hold)
         clock.projectStop(at: .now)
         self.running = nil
         afterTap()
 
-        await BackgroundWork.run { await self.refresh() }
+        await BackgroundWork.run {
+            if hold != nil { await self.locateTap(at: at) }
+            await self.refresh()
+        }
+    }
+
+    // MARK: Location (ADR-0042)
+
+    /// How long the tap being recorded should wait for its location, or nil
+    /// when none will be taken: the organisation doesn't record it, or the
+    /// person hasn't let hiday use location.
+    private func locationHold() -> TimeInterval? {
+        locationTracking && locator.isAuthorized ? Self.locationWait : nil
+    }
+
+    /// Takes one fix for the tap made at `at` and lets it go — with the fix,
+    /// or without one if none came in time.
+    private func locateTap(at: Date) async {
+        let fix = await locator.currentFix(timeout: Self.locationWait - 1)
+        queue.settleLocation(fix, forTapAt: at)
+    }
+
+    /// Arrival reminders while nothing runs here, departure reminders while
+    /// something does — re-planned after every change.
+    private func updateSiteReminders() {
+        let plan = locationTracking && locator.isAuthorized
+            ? JobSiteReminderPlan.make(sites: jobSites, timerRunning: running != nil, near: locator.lastFix)
+            : []
+        guard plan != plannedSiteReminders else { return }
+        plannedSiteReminders = plan
+        JobSiteReminders.replace(with: plan)
+    }
+
+    /// Whether to tell the person their location is recorded, and how.
+    var locationNotice: String? {
+        guard locationTracking else { return nil }
+        if locator.isDenied {
+            return "Your organisation records where you start and stop the timer, but location is off for hiday. You can turn it on in the iPhone's Settings."
+        }
+        return "Your organisation records where you are when you start or stop the timer — never in between."
     }
 
     /// Tries to send what's waiting before logging out. Returns how many
@@ -391,6 +464,7 @@ final class TimerModel {
     private func afterTap() {
         pendingCount = queue.pending.count
         updateReminders()
+        updateSiteReminders()
         saveSnapshot()
     }
 
@@ -417,7 +491,9 @@ final class TimerModel {
             elsewhereRunning: elsewhereRunning,
             lastHeardFromServer: lastHeardFromServer,
             lastProjectId: lastProjectId,
-            lastTaskId: lastTaskId))
+            lastTaskId: lastTaskId,
+            locationTracking: locationTracking,
+            jobSites: jobSites))
     }
 
     /// Shows the last known screen straight away, before any request — and
@@ -437,6 +513,8 @@ final class TimerModel {
         lastHeardFromServer = snapshot.lastHeardFromServer
         lastProjectId = snapshot.lastProjectId
         lastTaskId = snapshot.lastTaskId
+        locationTracking = snapshot.locationTracking ?? false
+        jobSites = snapshot.jobSites ?? []
 
         // Yesterday's figures on a new morning would be worse than none.
         let today = DayBoundary.startOfDay(containing: serverNow(), in: organisationZone)
@@ -450,6 +528,7 @@ final class TimerModel {
         }
         isLoaded = true
         updateReminders()
+        updateSiteReminders()
     }
 
     // MARK: Errors and reachability
@@ -476,6 +555,7 @@ final class TimerModel {
 
     private func signedOut(message: String) {
         TimerReminders.cancelAll()
+        JobSiteReminders.cancelAll()
         onSignedOut?(message)
     }
 }

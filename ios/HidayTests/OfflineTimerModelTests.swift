@@ -5,22 +5,9 @@ import FoundationNetworking
 #endif
 @testable import Hiday
 
-/// Every request fails at once as "can't connect", as with no signal — and
-/// without touching the network, so the result never depends on the machine.
-final class NoSignal: URLProtocol {
-    static let session: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [NoSignal.self]
-        return URLSession(configuration: configuration)
-    }()
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
-    }
-    override func stopLoading() {}
-}
+/// Every request fails at once as "can't connect", as with no signal, and
+/// never reaches URLSession (whose Linux build can hang under these tests).
+let noSignal: APIClient.Load = { _ in throw URLError(.cannotConnectToHost) }
 
 /// The screen's model with no server to reach: taps still take effect, are
 /// kept, and are still there when the app is opened again.
@@ -32,11 +19,68 @@ final class OfflineTimerModelTests: XCTestCase {
         email: "someone@acme.test", name: "Someone", organisationName: "Acme")
     private let project = Project(id: "p1", name: "Website", colour: "teal", taskCount: 0)
 
-    private func makeModel(queue: PendingOpStore, snapshots: SnapshotStore) -> TimerModel {
+    private func makeModel(
+        queue: PendingOpStore, snapshots: SnapshotStore, locator: FakeLocator? = nil
+    ) -> TimerModel {
         let model = TimerModel(
-            session: session, queueStore: queue, snapshots: snapshots, urlSession: NoSignal.session)
+            session: session, queueStore: queue, snapshots: snapshots, load: noSignal,
+            locator: locator ?? FakeLocator())
         model.asksForNotificationPermission = false
         return model
+    }
+
+    /// A screen last saved by an organisation that records location.
+    private func snapshotTrackingLocation() -> MemorySnapshotStore {
+        let snapshots = MemorySnapshotStore()
+        snapshots.save(OfflineSnapshot(
+            owner: session.owner, savedAt: .now, projectsEnabled: true, projects: [project],
+            allowedApps: "all", timezone: nil, webAppURL: nil, disclosureText: nil,
+            dayStart: .distantFuture, clock: TimerClock(), todayEntries: [], running: nil,
+            elsewhereRunning: false, lastHeardFromServer: nil, lastProjectId: nil, lastTaskId: nil,
+            locationTracking: true, jobSites: []))
+        return snapshots
+    }
+
+    // MARK: Location (ADR-0042)
+
+    func testATapCarriesWhereThePhoneWas() async {
+        let queue = MemoryPendingOpStore()
+        let locator = FakeLocator()
+        locator.fix = LocationFix(latitude: -18.9, longitude: 47.5, accuracyMeters: 10)
+        let model = makeModel(queue: queue, snapshots: snapshotTrackingLocation(), locator: locator)
+
+        await model.start(project: project, task: nil)
+
+        XCTAssertEqual(queue.read().first?.location, locator.fix)
+        XCTAssertNil(queue.read().first?.awaitingLocationUntil, "settled, so it can go")
+        XCTAssertNotNil(model.locationNotice)
+    }
+
+    func testNoLocationIsTakenWhenThePersonSaidNo() async {
+        let queue = MemoryPendingOpStore()
+        let locator = FakeLocator()
+        locator.isAuthorized = false
+        locator.isDenied = true
+        let model = makeModel(queue: queue, snapshots: snapshotTrackingLocation(), locator: locator)
+
+        await model.start(project: project, task: nil)
+
+        XCTAssertEqual(locator.fixesAsked, 0)
+        XCTAssertNil(queue.read().first?.location)
+        XCTAssertNil(queue.read().first?.awaitingLocationUntil)
+        XCTAssertEqual(model.locationNotice?.contains("Settings"), true)
+    }
+
+    func testNoLocationIsTakenWhenTheOrganisationDoesntRecordIt() async {
+        let queue = MemoryPendingOpStore()
+        let locator = FakeLocator()
+        let model = makeModel(queue: queue, snapshots: MemorySnapshotStore(), locator: locator)
+
+        await model.start(project: project, task: nil)
+
+        XCTAssertEqual(locator.fixesAsked, 0)
+        XCTAssertNil(queue.read().first?.location)
+        XCTAssertNil(model.locationNotice)
     }
 
     func testAStartWithNoSignalRunsAtOnceAndWaitsToSync() async {
@@ -87,9 +131,25 @@ final class OfflineTimerModelTests: XCTestCase {
             name: "Other", organisationName: "Acme")
         let theirs = TimerModel(
             session: someoneElse, queueStore: MemoryPendingOpStore(), snapshots: snapshots,
-            urlSession: NoSignal.session)
+            load: noSignal, locator: FakeLocator())
 
         XCTAssertNil(theirs.running)
         XCTAssertFalse(theirs.isLoaded)
+    }
+}
+
+@MainActor
+final class FakeLocator: Locating {
+    var isAuthorized = true
+    var isDenied = false
+    var lastFix: LocationFix?
+    var fix: LocationFix?
+    private(set) var fixesAsked = 0
+
+    func requestPermission() {}
+
+    func currentFix(timeout: TimeInterval) async -> LocationFix? {
+        fixesAsked += 1
+        return fix
     }
 }

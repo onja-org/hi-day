@@ -27,6 +27,14 @@ struct TimerScreen: View {
                     }
                 }
 
+                if let notice = model.locationNotice {
+                    Section {
+                        Label(notice, systemImage: "location")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 if let text = model.disclosureText {
                     Section {
                         Label(text, systemImage: "eye")
