@@ -17,6 +17,9 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
  */
 const SCREENSHOT_CONTENT_TYPE = 'image/jpeg';
 
+/** Where `probeWrite` writes — see there. */
+export const STORAGE_PROBE_KEY = 'health/probe.txt';
+
 /** S3-compatible `DeleteObjects` accepts at most 1000 keys per call. */
 export const MAX_DELETE_BATCH_SIZE = 1000;
 
@@ -233,6 +236,24 @@ export class ScreenshotStorageService {
         );
       }
     }
+  }
+
+  /**
+   * Writes one tiny object, overwriting the same key each time, to show
+   * the store accepts writes with these credentials: the permission every
+   * screenshot upload signs for. Outside `screenshots/`, so no per-org
+   * listing or purge ever sees it.
+   */
+  async probeWrite(timeoutMs: number): Promise<void> {
+    await this.s3.send(
+      new PutObjectCommand({
+        Bucket: this.bucket,
+        Key: STORAGE_PROBE_KEY,
+        Body: 'ok',
+        ContentType: 'text/plain',
+      }),
+      { abortSignal: AbortSignal.timeout(timeoutMs) },
+    );
   }
 
   /** True if any object still exists under the prefix. */

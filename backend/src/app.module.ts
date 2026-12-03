@@ -25,6 +25,7 @@ import { MembersModule } from './members/modules/members.module';
 import { NotesModule } from './notes/modules/notes.module';
 import { ProjectsModule } from './projects/modules/projects.module';
 import { ScreenshotsModule } from './screenshots/modules/screenshots.module';
+import { ScreenshotStorageModule } from './screenshots/modules/screenshot-storage.module';
 import { TasksModule } from './tasks/modules/tasks.module';
 import { TimeEntriesModule } from './time-entries/modules/time-entries.module';
 import { TeamsModule } from './teams/modules/teams.module';
@@ -59,6 +60,8 @@ import { UrlSessionsModule } from './url-sessions/modules/url-sessions.module';
     ActivitiesModule,
     AppEventsModule,
     ScreenshotsModule,
+    // AppService's storage health check.
+    ScreenshotStorageModule,
     NotesModule,
     TeamsModule,
     UrlSessionsModule,
