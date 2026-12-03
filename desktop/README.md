@@ -784,16 +784,6 @@ two buttons. See `docs/adr/0028-...`.
   keyring (e.g. a Linux box with no `gnome-keyring`/`kwallet` running) —
   `safeStorage.isEncryptionAvailable()` covers the common case but isn't
   guaranteed everywhere.
-- **`better-sqlite3` (used by url-capture's local store) is a native addon,
-  and `pnpm test` and `pnpm dev`/packaging need it built for two _different_
-  Node ABIs** — plain Node for vitest, Electron's own bundled Node for the
-  app. `pnpm install` leaves it built for plain Node (so `pnpm test` works
-  out of the box); `pnpm dev` rebuilds it for Electron automatically as
-  part of the script (`rebuild:electron`) before launching. If you run
-  `pnpm test` again right after `pnpm dev` and it fails with a
-  `NODE_MODULE_VERSION` mismatch, run `pnpm --filter desktop rebuild:node`
-  to flip it back. `dist:*` isn't affected — electron-builder rebuilds
-  native deps for Electron itself as part of packaging.
 - **The offline queue's delivery is at-least-once, not exactly-once** — see
   the "offline queue" paragraph above and the doc comment atop
   `offline-queue.ts` for the narrow crash window this leaves open, and why

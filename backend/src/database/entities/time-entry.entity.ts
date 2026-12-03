@@ -166,6 +166,44 @@ export class TimeEntry {
   @Column({ type: 'timestamptz', precision: 3, nullable: true })
   lastSeenAt: Date | null;
 
+  /**
+   * Where the phone was when this entry's timer was started (ADR-0042):
+   * only for a Device's start, only while the Organisation has location
+   * tracking on, and only when the phone could get a fix. `startJobSiteName`
+   * is the Job site it fell in, copied at the time. All null otherwise.
+   *
+   * Belongs to the piece of the entry that begins at the tapped start:
+   * a split or a cut never copies it onto a new piece.
+   */
+  @Column({ type: 'double precision', nullable: true })
+  startLatitude: number | null;
+
+  @Column({ type: 'double precision', nullable: true })
+  startLongitude: number | null;
+
+  @Column({ type: 'integer', nullable: true })
+  startAccuracyMeters: number | null;
+
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  startJobSiteName: string | null;
+
+  /**
+   * Where the phone was when the timer was stopped — the same rules as the
+   * start's. Moves with the tapped stop: onto the last day of an entry
+   * that ran past midnight, and onto the later piece of a split or a cut.
+   */
+  @Column({ type: 'double precision', nullable: true })
+  stopLatitude: number | null;
+
+  @Column({ type: 'double precision', nullable: true })
+  stopLongitude: number | null;
+
+  @Column({ type: 'integer', nullable: true })
+  stopAccuracyMeters: number | null;
+
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  stopJobSiteName: string | null;
+
   @CreateDateColumn({ precision: 3 })
   createdAt: Date;
 

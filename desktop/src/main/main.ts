@@ -41,6 +41,17 @@ import { OfflineCache } from "./offline-cache";
 import { keepActionFor, recoveryActionFor } from "./recovered-timer";
 import { BACKLOG_MESSAGE, shouldWarnAboutBacklog } from "./sync-backlog";
 
+/**
+ * Runs a tray or menu action nobody awaits, logging a failure instead of
+ * leaving it unhandled — every unhandled rejection relaunches the app (see
+ * `createFatalErrorHandler`), and some of these fail routinely:
+ * `shell.openExternal` rejects on a Linux desktop with nothing registered
+ * to open a link.
+ */
+function runDetached(label: string, action: () => Promise<unknown>): void {
+  action().catch((error: unknown) => console.error(`[${label}] failed:`, error));
+}
+
 /** A timer the app came back to find still running after a crash. */
 interface RecoveredTimer {
   startedAt: string;
@@ -222,7 +233,10 @@ import {
 import { manualUpdateOutcome, updateDialogFor } from "./update-check-dialog";
 import { recentProjectsFor, trayMenuTemplate } from "./tray-menu";
 import type { TrayMenuState, TraySession } from "./tray-menu";
-import { createFatalErrorHandler } from "./crash-recovery";
+import {
+  clearRelaunchHistory,
+  createFatalErrorHandler,
+} from "./crash-recovery";
 
 /** How long the screens must stay put before the banner is re-checked — see `announceScreensChanged`. */
 const SCREENS_SETTLE_MS = 1_500;
@@ -386,6 +400,8 @@ const MINI_WINDOW_SIZE = { width: 68, height: 68 };
 
 let urlCaptureService: UrlCaptureService | null = null;
 let resolverOrchestrator: ResolverOrchestrator | null = null;
+/** URL capture failed to start this login — see `syncUrlCapture`. */
+let urlCaptureUnavailable = false;
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let syncTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -427,7 +443,52 @@ const handleFatalError = createFatalErrorHandler({
   log: (...args) => console.error(...args),
   relaunch: () => app.relaunch(),
   exit: (code) => app.exit(code),
+  crashLoop: () => void explainCrashLoop(),
 });
+
+/** How long a crash loop waits for Electron to be able to show a dialog at all. */
+const CRASH_LOOP_DIALOG_WAIT_MS = 10_000;
+
+/**
+ * The crash-loop guard used to exit in silence: the app vanished for good,
+ * with nothing to say why or that it could simply be started again. Says
+ * so, and offers to — with a clean slate, so the guard does not refuse it.
+ *
+ * Waits for `ready` first: before it, Linux prints a dialog to stderr
+ * instead of showing it. A crash that keeps Electron from ever getting
+ * there still exits, after a wait.
+ */
+async function explainCrashLoop(): Promise<void> {
+  const giveUp = setTimeout(() => app.exit(1), CRASH_LOOP_DIALOG_WAIT_MS);
+  try {
+    await app.whenReady();
+    clearTimeout(giveUp);
+    const { response } = await dialog.showMessageBox({
+      type: "error",
+      title: "Hi Day",
+      message: "Hi Day keeps closing unexpectedly",
+      // "Quit" exits without the usual stop on quit. A timer left running
+      // is ended where Hi Day was last seen alive: by crash recovery on the
+      // next start, or by the server once the device has been silent for
+      // half an hour.
+      detail:
+        "It crashed several times in a short while, so it has stopped " +
+        "restarting itself. Nothing you tracked is lost. If your timer was " +
+        "running and you don't start Hi Day again, it stops at the time " +
+        "Hi Day closed.\n\nIf this keeps happening, please let us know.",
+      buttons: ["Try again", "Quit"],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (response === 0) {
+      clearRelaunchHistory(app.getPath("userData"));
+      app.relaunch();
+    }
+  } catch (error) {
+    console.error("[fatal] could not explain the crash loop:", error);
+  }
+  app.exit(1);
+}
 
 process.on("uncaughtException", (error) =>
   handleFatalError("exception", error),
@@ -987,8 +1048,8 @@ function refreshTrayMenu(): void {
         openApp: reopenMainWindow,
         toggleTimer: () => toggleTimerFromTray?.(),
         trackProject: (projectId) => trackProjectFromTray?.(projectId),
-        signOut: () => void confirmSignOutFromTray(),
-        openWeb: (url) => void shell.openExternal(url),
+        signOut: () => runDetached("tray sign-out", confirmSignOutFromTray),
+        openWeb: (url) => runDetached("open link", () => shell.openExternal(url)),
         toggleCompactAlwaysOnTop: () => {
           setCompactAlwaysOnTop(userDataDir, !pinned);
           applyPinning();
@@ -1002,8 +1063,8 @@ function refreshTrayMenu(): void {
           rememberCloseAction(userDataDir, null);
           refreshTrayMenu();
         },
-        checkForUpdates: () => void checkForUpdatesFromTray(),
-        showAbout: () => void showAboutFromTray(),
+        checkForUpdates: () => runDetached("update check", checkForUpdatesFromTray),
+        showAbout: () => runDetached("about", showAboutFromTray),
         quit: () => app.quit(),
       }),
     ),
@@ -1188,13 +1249,10 @@ async function registerIpcHandlers(): Promise<void> {
     const captures = offlineQueue.discardOtherOwners(owner);
     const timerOps = pendingOps.discardOtherOwners(owner);
     // URL capture is stopped while logged out, so no store is open here.
-    const store = new UrlSessionStore(urlSessionsPath, owner);
-    let urls = 0;
-    try {
-      urls = store.discardOtherOwners();
-    } finally {
-      store.close();
-    }
+    // Never throws: unopenable, the file is deleted instead.
+    const urls = UrlSessionStore.forgetOtherOwnersAt(urlSessionsPath, owner) ?? 0;
+    // A fresh login is a fresh chance for URL capture that failed to start.
+    urlCaptureUnavailable = false;
     if (captures + timerOps + urls > 0) {
       // Counts only — never what was in them.
       console.warn(
@@ -1222,7 +1280,9 @@ async function registerIpcHandlers(): Promise<void> {
    */
   function discardEndedSessionCaptures(): void {
     const captures = offlineQueue.discardAll();
-    const urls = UrlSessionStore.discardAllAt(urlSessionsPath);
+    // Never throws: this runs while handling a revoked session, and
+    // unopenable, the file is deleted instead.
+    const urls = UrlSessionStore.forgetAllAt(urlSessionsPath) ?? 0;
     if (captures + urls > 0) {
       // Counts only — never what was in them.
       console.warn(
@@ -1598,18 +1658,33 @@ async function registerIpcHandlers(): Promise<void> {
       stopUrlCapture();
       return;
     }
-    if (urlCaptureService) return;
+    if (urlCaptureService || urlCaptureUnavailable) return;
 
-    startUrlCapture(
-      session.deviceId,
-      sessionOwner(session),
-      buildUrlSessionUploadFn(
-        apiClient,
-        authStore,
-        session.deviceToken,
-        () => windowTrackingEnabled,
-      ),
-    );
+    try {
+      startUrlCapture(
+        session.deviceId,
+        sessionOwner(session),
+        buildUrlSessionUploadFn(
+          apiClient,
+          authStore,
+          session.deviceToken,
+          () => windowTrackingEnabled,
+        ),
+      );
+    } catch (error) {
+      // Its database could not be opened: no permission, or a disk it
+      // cannot write to. This runs on every capture settings poll and, for
+      // a returning session, before the window opens — throwing crashed
+      // the app on every launch. URL capture
+      // stays off until the next login; the file is left alone, since it
+      // may hold sessions not yet sent.
+      urlCaptureUnavailable = true;
+      urlCaptureService = null;
+      resolverOrchestrator?.stop();
+      resolverOrchestrator = null;
+      console.error("[url-capture] could not start; off until the next login:", error);
+      return;
+    }
     // Seeded, or a timer already running would go uncaptured until the
     // renderer next pushed a state change.
     setUrlCaptureTimerRunning(timerRunning);
