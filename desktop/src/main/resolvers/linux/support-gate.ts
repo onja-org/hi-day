@@ -41,12 +41,10 @@ function desktopFromSessionMarkers(env: NodeJS.ProcessEnv): string | undefined {
 }
 
 /**
- * Electron before v38 overwrote `XDG_CURRENT_DESKTOP` with `Unity` and kept
- * the real value in `ORIGINAL_XDG_CURRENT_DESKTOP`, which made a genuine
- * GNOME session report as unsupported. v38+ leaves `XDG_CURRENT_DESKTOP`
- * alone; the fallback stays for an environment inherited from an older
- * Electron parent. Shared by the main process and the side-car, which
- * inherits the same environment.
+ * Electron overwrites `XDG_CURRENT_DESKTOP` with `Unity` and keeps the real
+ * value in `ORIGINAL_XDG_CURRENT_DESKTOP`, which made a genuine GNOME
+ * session report as unsupported. Shared by the main process and the
+ * side-car, which inherits the modified environment.
  */
 export function readSessionEnvironment(
   env: NodeJS.ProcessEnv = process.env,
