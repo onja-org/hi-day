@@ -18,7 +18,13 @@ android {
     }
 
     buildTypes {
+        debug {
+            // The emulator reaches the computer's backend and web app on
+            // localhost through `adb reverse` (see README.md).
+            buildConfigField("String", "DEFAULT_SERVER_URL", "\"http://localhost:3001\"")
+        }
         release {
+            buildConfigField("String", "DEFAULT_SERVER_URL", "\"https://api.hiday.io\"")
             // Not shrunk yet: kotlinx.serialization and WorkManager need
             // keep rules checked on a real release build first.
             isMinifyEnabled = false

@@ -6,8 +6,9 @@ import io.hiday.app.BuildConfig
 object AppInfo {
     val version: String get() = BuildConfig.VERSION_NAME
 
-    /// The hiday cloud; a self-hosted server is typed on the sign-in screen.
-    const val DEFAULT_SERVER_URL = "https://api.hiday.io"
+    /// The hiday cloud in a release build, this computer's backend in a
+    /// debug one; a self-hosted server is typed on the sign-in screen.
+    val DEFAULT_SERVER_URL: String get() = BuildConfig.DEFAULT_SERVER_URL
 
     val osVersion: String get() = "Android ${Build.VERSION.RELEASE}"
 

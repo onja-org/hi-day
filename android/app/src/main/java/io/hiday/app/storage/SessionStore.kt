@@ -7,6 +7,8 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import io.hiday.app.net.HidayJson
+import io.hiday.app.net.InstantSerializer
+import kotlinx.serialization.Serializable
 import java.security.KeyStore
 import java.security.MessageDigest
 import javax.crypto.Cipher
@@ -27,7 +29,23 @@ class SessionStore(context: Context) {
         private const val SESSION = "session"
         private const val SERVER = "last-server-url"
         private const val FINGERPRINT = "device-fingerprint"
+        private const val PAIRING = "pending-pairing"
     }
+
+    /// A sign-in waiting for approval in the browser, kept on disk because
+    /// Android may kill hiday while the browser is in front. The code is
+    /// single-use and short-lived, and gives nothing without the person's
+    /// approval on the web.
+    var pendingPairing: PendingPairing?
+        get() = prefs.getString(PAIRING, null)?.let {
+            runCatching { HidayJson.decodeFromString(PendingPairing.serializer(), it) }.getOrNull()
+        }
+        set(value) {
+            val edit = prefs.edit()
+            if (value == null) edit.remove(PAIRING)
+            else edit.putString(PAIRING, HidayJson.encodeToString(PendingPairing.serializer(), value))
+            edit.commit()
+        }
 
     fun load(): StoredSession? {
         val sealed = prefs.getString(SESSION, null) ?: return null
@@ -94,3 +112,10 @@ class SessionStore(context: Context) {
         return cipher.doFinal(bytes, 12, bytes.size - 12).decodeToString()
     }
 }
+
+@Serializable
+data class PendingPairing(
+    val code: String,
+    val server: String,
+    @Serializable(with = InstantSerializer::class) val startedAt: java.time.Instant,
+)

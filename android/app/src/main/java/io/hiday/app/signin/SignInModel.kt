@@ -21,6 +21,9 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import io.hiday.app.storage.PendingPairing
+import java.time.Duration
+import java.time.Instant
 
 /// Signs in by device pairing (ADR-0009), the same way the desktop and
 /// iPhone apps do: ask the server for a pairing code, have the person
@@ -46,13 +49,38 @@ class SignInModel(private val app: HidayApp) {
 
     private val scope = MainScope()
     private var pollJob: Job? = null
-    private var pairing: Pairing? = null
 
-    private class Pairing(val client: ApiClient, val code: String, val server: String)
+    /// The sign-in waiting for approval, if any. Kept on disk too, so one
+    /// approved while Android had killed hiday still finishes when the
+    /// person comes back.
+    private var pairing: Pairing? = restorePairing()
+        set(value) {
+            field = value
+            app.sessions.pendingPairing = value?.let { PendingPairing(it.code, it.server, it.startedAt) }
+        }
+
+    private class Pairing(val client: ApiClient, val code: String, val server: String, val startedAt: Instant)
 
     companion object {
         /// The server allows 40 status checks a minute; this stays well under.
         private const val POLL_INTERVAL_MILLIS = 2_000L
+
+        /// Longer than the server keeps a pairing code; older ones are
+        /// expired anyway.
+        private val PAIRING_LIFETIME: Duration = Duration.ofMinutes(15)
+    }
+
+    init {
+        if (pairing != null) phase = Phase.WaitingForApproval
+    }
+
+    private fun restorePairing(): Pairing? {
+        val saved = app.sessions.pendingPairing ?: return null
+        if (Duration.between(saved.startedAt, Instant.now()) > PAIRING_LIFETIME) {
+            app.sessions.pendingPairing = null
+            return null
+        }
+        return Pairing(ApiClient(saved.server), saved.code, saved.server, saved.startedAt)
     }
 
     val isWorking: Boolean get() = phase == Phase.Starting || phase == Phase.WaitingForApproval
@@ -76,7 +104,7 @@ class SignInModel(private val app: HidayApp) {
                 phase = Phase.Failed((error as? ApiError)?.message ?: "Could not start signing in.")
                 return@launch
             }
-            val current = Pairing(client, started.code, server)
+            val current = Pairing(client, started.code, server, Instant.now())
             pairing = current
             phase = Phase.WaitingForApproval
             try {

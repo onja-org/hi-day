@@ -57,6 +57,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -68,7 +69,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -100,7 +101,7 @@ fun TimerScreen(app: AppModel, model: TimerModel) {
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var pickingTaskFor by remember { mutableStateOf<Project?>(null) }
-    var unsyncedAtLogout by remember { mutableStateOf(0) }
+    var unsyncedAtLogout by remember { mutableIntStateOf(0) }
     var refreshing by remember { mutableStateOf(false) }
 
     // Asked once the first tap is recorded and sent, so the system prompt
@@ -356,9 +357,10 @@ private fun TimerHeader(model: TimerModel, now: Instant, onStop: () -> Unit, onR
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 DurationFormat.clock(model.clock.todaySeconds(now)),
-                fontSize = 52.sp,
+                fontSize = 56.sp,
                 fontWeight = FontWeight.SemiBold,
-                fontFamily = FontFamily.Monospace,
+                // Tabular digits: the clock doesn't shift as it ticks.
+                style = Tabular,
             )
             Text("Today", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -449,8 +451,7 @@ private fun LazyListScope.projectsSection(model: TimerModel, now: Instant, onTap
             Text(project.name, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
                 DurationFormat.short(model.clock.seconds(project.id, now)),
-                style = MaterialTheme.typography.bodyMedium,
-                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.bodyMedium.merge(Tabular),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Box(
@@ -498,7 +499,7 @@ private fun LazyListScope.todaySection(entries: List<TimesheetEntry>) {
             }
             val seconds = entry.durationSeconds
             if (seconds != null) {
-                Text(DurationFormat.short(seconds), style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
+                Text(DurationFormat.short(seconds), style = MaterialTheme.typography.bodyMedium.merge(Tabular))
             } else {
                 Text("Running", style = MaterialTheme.typography.labelMedium, color = Success, fontWeight = FontWeight.SemiBold)
             }
@@ -507,6 +508,8 @@ private fun LazyListScope.todaySection(entries: List<TimesheetEntry>) {
     }
     item { Spacer(Modifier.height(24.dp)) }
 }
+
+private val Tabular = TextStyle(fontFeatureSettings = "tnum")
 
 private val timeFormat = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
 
