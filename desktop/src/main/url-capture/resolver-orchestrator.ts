@@ -160,7 +160,7 @@ export class ResolverOrchestrator {
       if (this.started && !this.gaveUp) this.manager.start();
       return;
     }
-    if (this.currentFocus) {
+    if (this.currentFocus && !this.gaveUp) {
       this.heartbeat.setActive(true);
       void this.resolveCurrentFocus();
     }
@@ -173,7 +173,7 @@ export class ResolverOrchestrator {
 
   private async resolveCurrentFocus(): Promise<void> {
     const focus = this.currentFocus;
-    if (!focus || !this.timerRunning) return;
+    if (!focus || !this.timerRunning || this.gaveUp) return;
 
     const outcome = await this.manager.resolve(focus.pid, focus.hwnd);
     // Stopped while the read was out: it belongs to no tracked time.

@@ -232,5 +232,25 @@ describe('ResolverOrchestrator', () => {
       await new Promise((r) => setTimeout(r, 120));
       expect(events).toHaveLength(eventsAtStop);
     });
+
+    it('survives a day of pauses and resumes, including one straight after another', async () => {
+      const { subject, events } = happyPath({ runOnlyWhileTimerRuns: true });
+      subject.start();
+      const resolvedCount = (): number => events.filter((e) => e.type === 'urlResolved').length;
+
+      for (let cycle = 1; cycle <= 3; cycle += 1) {
+        subject.setTimerRunning(true);
+        await waitFor(() => (resolvedCount() >= cycle ? true : undefined));
+        subject.setTimerRunning(false);
+        if (cycle === 2) {
+          // Paused and resumed at once: the old side-car is still exiting.
+          subject.setTimerRunning(true);
+          subject.setTimerRunning(false);
+        }
+      }
+
+      expect(subject.healthSnapshot().state).not.toBe('degraded');
+      expect(subject.healthSnapshot().recentErrorCounts).toEqual({});
+    });
   });
 });

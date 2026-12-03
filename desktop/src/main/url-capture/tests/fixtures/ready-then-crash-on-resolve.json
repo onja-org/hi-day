@@ -1,0 +1,4 @@
+{
+  "ready": { "platform": "mock", "caps": ["focus", "url"] },
+  "rules": [{ "op": "resolve", "action": "crash" }]
+}
