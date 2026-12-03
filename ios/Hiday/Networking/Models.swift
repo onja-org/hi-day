@@ -131,6 +131,10 @@ struct CaptureSettings: Decodable {
     let consent: Consent?
     let reminders: ReminderSettings?
     let webAppUrl: String?
+    /// Whether to send where the phone was with each start and stop
+    /// (ADR-0042). Missing on a server that predates it, which reads as off
+    /// — such a server would refuse the extra field.
+    let locationTracking: Bool?
 }
 
 /// `GET /device/disclosure` — the organisation's monitoring notice, if any.

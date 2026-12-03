@@ -40,6 +40,10 @@ targets:
         # Which server a fresh install signs in to; the sign-in screen can
         # change it for a self-hosted install.
         HidayDefaultServerURL: $(HIDAY_DEFAULT_SERVER_URL)
+        # Asked only when the organisation records location (ADR-0042), and
+        # only "While Using the App": a fix is taken at each start and stop,
+        # and job site reminders are delivered by iOS itself.
+        NSLocationWhenInUseUsageDescription: Your organisation records where you are when you start or stop the timer, and reminds you when you arrive at or leave a job site. hiday never tracks your location in between.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.hiday.app

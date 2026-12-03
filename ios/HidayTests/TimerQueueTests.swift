@@ -202,6 +202,56 @@ final class TimerQueueTests: XCTestCase {
         XCTAssertFalse(queue.hasPending)
     }
 
+    // MARK: Location (ADR-0042)
+
+    private let office = LocationFix(latitude: -18.9, longitude: 47.5, accuracyMeters: 12)
+
+    func testATapWaitingForItsLocationIsNotSentByAnotherRefresh() async {
+        let queue = makeQueue()
+        _ = queue.recordStart(projectId: "p1", taskId: nil, at: t0, awaitingLocationFor: 6)
+
+        let result = await queue.flush(using: transport)
+
+        XCTAssertTrue(transport.calls.isEmpty)
+        XCTAssertFalse(result.settled)
+        XCTAssertFalse(result.unreachable, "waiting for a fix is not an outage")
+    }
+
+    func testATapGoesWithItsLocationOnceTheFixArrives() async {
+        let queue = makeQueue()
+        let entry = queue.recordStart(projectId: "p1", taskId: nil, at: t0, awaitingLocationFor: 6)
+        queue.recordStop(of: entry, at: t0.addingTimeInterval(1), awaitingLocationFor: 6)
+
+        queue.settleLocation(office, forTapAt: t0)
+        _ = await queue.flush(using: transport)
+
+        XCTAssertEqual(transport.calls, [.start(projectId: "p1", startedAt: nil)],
+                       "the stop still waits for its own fix, so nothing overtakes it")
+        XCTAssertEqual(transport.locations, [office])
+    }
+
+    func testATapWhoseFixNeverCameGoesWithoutOneAfterTheWait() async {
+        let queue = makeQueue()
+        _ = queue.recordStart(projectId: "p1", taskId: nil, at: t0, awaitingLocationFor: 6)
+        now = t0.addingTimeInterval(7)
+
+        _ = await queue.flush(using: transport)
+
+        XCTAssertEqual(transport.calls.count, 1)
+        XCTAssertEqual(transport.locations, [nil])
+    }
+
+    func testNoFixSettlesTheTapWithoutALocation() async {
+        let queue = makeQueue()
+        _ = queue.recordStart(projectId: "p1", taskId: nil, at: t0, awaitingLocationFor: 6)
+
+        queue.settleLocation(nil, forTapAt: t0)
+        _ = await queue.flush(using: transport)
+
+        XCTAssertEqual(transport.locations, [nil])
+        XCTAssertFalse(queue.hasPending)
+    }
+
     func testAStopWhoseStartNeverReachedTheServerIsDropped() async {
         let queue = makeQueue()
         let local = LocalEntry.newLocal(projectId: "p1", taskId: nil, startedAt: t0)
@@ -269,14 +319,18 @@ final class FakeTransport: TimerTransport {
 
     var calls: [Call] = []
     var opIds: [String] = []
+    var locations: [LocationFix?] = []
     var replies: [Result<Void, APIError>] = []
     /// Runs while a start is "on the wire", for taps made mid-flush.
     var onStart: (@MainActor () -> Void)?
     private var created = 0
 
-    func start(projectId: String?, taskId: String?, startedAt: Date?, opId: String) async throws -> TimeEntry {
+    func start(
+        projectId: String?, taskId: String?, startedAt: Date?, opId: String, location: LocationFix?
+    ) async throws -> TimeEntry {
         calls.append(.start(projectId: projectId, startedAt: startedAt))
         opIds.append(opId)
+        locations.append(location)
         if let onStart {
             self.onStart = nil
             await onStart()
@@ -286,9 +340,10 @@ final class FakeTransport: TimerTransport {
         return TimeEntry(id: "server-\(created)", projectId: projectId, taskId: taskId, startedAt: startedAt ?? .now)
     }
 
-    func stop(entryId: String?, endedAt: Date?, opId: String) async throws -> TimeEntry {
+    func stop(entryId: String?, endedAt: Date?, opId: String, location: LocationFix?) async throws -> TimeEntry {
         calls.append(.stop(entryId: entryId, endedAt: endedAt))
         opIds.append(opId)
+        locations.append(location)
         try nextReply()
         return TimeEntry(id: entryId ?? "running", projectId: nil, taskId: nil, startedAt: .now, endedAt: endedAt ?? .now)
     }

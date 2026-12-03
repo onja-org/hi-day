@@ -20,8 +20,7 @@ hiday is getting phone apps, iOS first and Android after, both native: Swift/Swi
 
 ## Not handled yet
 
-(Starting and stopping with no connection is now handled: ADR-0041.)
+(Starting and stopping with no connection is now handled: ADR-0041. Location stamps and job site reminders: ADR-0042.)
 
 - A Live Activity or widget showing the running timer.
 - Adding and editing time by hand from the phone, which needs new device routes.
-- GPS location and geofencing.
