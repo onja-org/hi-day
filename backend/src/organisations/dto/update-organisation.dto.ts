@@ -194,6 +194,11 @@ export class UpdateOrganisationDto {
   @IsBoolean()
   timesheetRequireReason?: boolean;
 
+  /** Phone location stamps at start and stop (ADR-0042). */
+  @IsOptional()
+  @IsBoolean()
+  locationTracking?: boolean;
+
   @IsOptional()
   @IsBoolean()
   screenshotsEnabled?: boolean;

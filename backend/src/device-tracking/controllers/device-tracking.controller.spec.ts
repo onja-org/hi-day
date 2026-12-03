@@ -8,13 +8,19 @@ const request = {
   deviceId: 'device-1',
 } as DeviceAuthenticatedRequest;
 
-function controllerWith(timeEntriesService: Record<string, jest.Mock>) {
+function controllerWith(
+  timeEntriesService: Record<string, jest.Mock>,
+  jobSitesService: Record<string, jest.Mock> = {
+    stampFor: jest.fn().mockResolvedValue(null),
+  },
+) {
   const none = {} as never;
   return new DeviceTrackingController(
     none,
     none,
     timeEntriesService as never,
     none,
+    jobSitesService as never,
     none,
     none,
     none,
@@ -109,5 +115,42 @@ describe('DeviceTrackingController — refused timer actions', () => {
     );
 
     expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+describe('DeviceTrackingController — location stamps (ADR-0042)', () => {
+  it('stamps a stop with what the job sites service made of the fix', async () => {
+    const stamp = {
+      latitude: -18.9,
+      longitude: 47.5,
+      accuracyMeters: 10,
+      jobSiteName: 'Office',
+    };
+    const stop = jest.fn().mockResolvedValue({ id: 'entry-1' });
+    const stampFor = jest.fn().mockResolvedValue(stamp);
+    const controller = controllerWith({ stop }, { stampFor });
+    const location = { latitude: -18.9, longitude: 47.5, accuracyMeters: 10 };
+
+    await controller.stop({ opId: 'op-5', location }, request);
+
+    expect(stampFor).toHaveBeenCalledWith('org-1', location);
+    expect((stop.mock.calls[0] as unknown[])[4]).toMatchObject({
+      location: stamp,
+    });
+  });
+
+  it('still starts the timer when the fix is unusable', async () => {
+    const start = jest.fn().mockResolvedValue({ id: 'entry-2' });
+    const controller = controllerWith({ start });
+
+    await controller.startWithoutProject(
+      { opId: 'op-6', location: 'not a location' },
+      request,
+    );
+
+    expect(start).toHaveBeenCalled();
+    expect((start.mock.calls[0] as unknown[])[7]).toMatchObject({
+      location: null,
+    });
   });
 });

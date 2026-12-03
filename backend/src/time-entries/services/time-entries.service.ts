@@ -98,6 +98,8 @@ import { CutTimeEntryRangeDto } from '../dto/cut-time-entry-range.dto';
 import { DeleteTimeEntryDto } from '../dto/delete-time-entry.dto';
 import { SplitTimeEntryDto } from '../dto/split-time-entry.dto';
 import { UpdateTimeEntryDto } from '../dto/update-time-entry.dto';
+import { locationColumns, readLocation } from '../entry-location';
+import type { LocationStamp } from '../../organisations/location-tracking';
 
 const ORG_WIDE_ROLES = [MembershipRole.ADMIN, MembershipRole.MANAGER];
 
@@ -282,6 +284,15 @@ export interface TimeEntryListItem extends TimeEntrySummary {
    * pause history, not just live pause state.
    */
   pauses: PauseSpan[];
+  /**
+   * Where the phone was when the timer was started and stopped (ADR-0042),
+   * or null. Only on the timesheet list, so it reaches exactly the people
+   * `listPage` lets see the entry: an admin, a manager of the person's
+   * team, the person themself. Exports pick their own columns and leave
+   * it out.
+   */
+  startLocation: LocationStamp | null;
+  stopLocation: LocationStamp | null;
 }
 
 /**
@@ -674,7 +685,13 @@ export class TimeEntriesService {
      * is restarting after an idle prompt answered with Keep, and says how
      * much of this entry's opening the person was away for.
      */
-    options: { operationId?: string; idleSeconds?: number } = {},
+    options: {
+      operationId?: string;
+      idleSeconds?: number;
+      /** Where the phone was, already checked against the Organisation's
+       * setting (`JobSitesService.stampFor`). Device routes only. */
+      location?: LocationStamp | null;
+    } = {},
   ): Promise<TimeEntrySummary> {
     // Before anything else, including the one-timer-per-device conflict
     // below: a replay of a start the server already accepted would
@@ -755,6 +772,7 @@ export class TimeEntriesService {
       startOperationId: options.operationId ?? null,
       stopOperationId: null,
       lastSeenAt: deviceId === null ? new Date() : null,
+      ...locationColumns('start', options.location ?? null),
     });
     const saved = await this.saveOrReturnReplay(
       entry,
@@ -804,6 +822,8 @@ export class TimeEntriesService {
       operationId?: string;
       /** The entry the caller means — see `entryToCorrect`. */
       entryId?: string;
+      /** As for `start`; lands on the segment the stop ends. */
+      location?: LocationStamp | null;
     } = {},
   ): Promise<TimeEntrySummary> {
     // Before the lookup below: a replay of a stop the server already
@@ -873,6 +893,9 @@ export class TimeEntriesService {
 
     running.endedAt = resolvedEndedAt;
     running.stopOperationId = options.operationId ?? null;
+    if (options.location) {
+      Object.assign(running, locationColumns('stop', options.location));
+    }
     // Whether or not it was: this is now a stop somebody made, so it must
     // never be extended a second time.
     running.closedAsAbandoned = false;
@@ -2462,10 +2485,13 @@ export class TimeEntriesService {
             endedAt: originalEndedAt,
             source: entry.source,
             deviceId: entry.deviceId,
+            // The tapped stop now ends this half (ADR-0042).
+            ...locationColumns('stop', readLocation(entry, 'stop')),
           }),
         );
 
         entry.endedAt = at;
+        Object.assign(entry, locationColumns('stop', null));
         const firstHalf = await manager.save(entry);
 
         await this.movePausesAcrossSplit(
@@ -2568,7 +2594,15 @@ export class TimeEntriesService {
       );
     }
 
-    const piece = (manager: EntityManager, startedAt: Date, endedAt: Date) =>
+    // Whichever piece ends at the original end carries the tapped stop's
+    // location (ADR-0042); a removed piece takes its stamp with it.
+    const stopStamp = readLocation(entry, 'stop');
+    const piece = (
+      manager: EntityManager,
+      startedAt: Date,
+      endedAt: Date,
+      stop: LocationStamp | null = null,
+    ) =>
       manager.save(
         manager.create(TimeEntry, {
           organisationId,
@@ -2580,6 +2614,7 @@ export class TimeEntriesService {
           source: entry.source,
           type: entry.type,
           deviceId: entry.deviceId,
+          ...locationColumns('stop', stop),
         }),
       );
 
@@ -2587,8 +2622,9 @@ export class TimeEntriesService {
       async (manager) => {
         let after: TimeEntry | null = null;
         if (to.getTime() < originalEndedAt.getTime()) {
-          after = await piece(manager, to, originalEndedAt);
+          after = await piece(manager, to, originalEndedAt, stopStamp);
           entry.endedAt = to;
+          Object.assign(entry, locationColumns('stop', null));
           await manager.save(entry);
           await this.movePausesAcrossSplit(
             manager,
@@ -2602,8 +2638,14 @@ export class TimeEntriesService {
         let before: TimeEntry | null = null;
         let middle: TimeEntry = entry;
         if (from.getTime() > originalStartedAt.getTime()) {
-          middle = await piece(manager, from, to);
+          middle = await piece(
+            manager,
+            from,
+            to,
+            after === null ? stopStamp : null,
+          );
           entry.endedAt = from;
+          Object.assign(entry, locationColumns('stop', null));
           before = await manager.save(entry);
           await this.movePausesAcrossSplit(
             manager,
@@ -3075,6 +3117,19 @@ export class TimeEntriesService {
       : null;
     const startedAt = new Date(start);
     const endedAt = new Date(end);
+    // The merged entry keeps a tap's location only where that tap still
+    // bounds it: the start of whichever piece began it, the stop of
+    // whichever ended it (ADR-0042). Never one picked from the middle.
+    const startStamp =
+      candidates
+        .filter((entry) => entry.startedAt.getTime() === start)
+        .map((entry) => readLocation(entry, 'start'))
+        .find((stamp) => stamp !== null) ?? null;
+    const stopStamp =
+      candidates
+        .filter((entry) => entry.endedAt?.getTime() === end)
+        .map((entry) => readLocation(entry, 'stop'))
+        .find((stamp) => stamp !== null) ?? null;
 
     const pruned = await this.dataSource.transaction(async (manager) => {
       await manager.delete(TimeEntryPause, { timeEntryId: In(ids) });
@@ -3091,6 +3146,16 @@ export class TimeEntriesService {
           endedAt,
           projectId: params.projectId,
           taskId: params.taskId,
+          // Untouched unless one of the pieces came from a phone.
+          ...(candidates.some(
+            (entry) =>
+              readLocation(entry, 'start') || readLocation(entry, 'stop'),
+          )
+            ? {
+                ...locationColumns('start', startStamp),
+                ...locationColumns('stop', stopStamp),
+              }
+            : {}),
         },
       );
       for (const gap of gaps) {
@@ -4090,6 +4155,8 @@ export class TimeEntriesService {
       canEdit: canModifyTime,
       canDelete: this.canDeleteEntry(viewerMembership, entry.membershipId),
       pauses: pauseState.spans,
+      startLocation: readLocation(entry, 'start'),
+      stopLocation: readLocation(entry, 'stop'),
     };
   }
 
