@@ -104,6 +104,9 @@ export type OrganisationProfile = {
   timesheetManagersApproveOwn: boolean;
   /** Whether the Reason field is compulsory when time is added, edited or deleted. */
   timesheetRequireReason: boolean;
+  /** Whether phones record where they are when a timer starts and stops.
+   * Optional so a backend that predates it reads as off. */
+  locationTracking?: boolean;
   screenshotsEnabled: boolean;
   screenshotFrequencySeconds: number;
   screenshotRetentionDays: number;
@@ -192,6 +195,7 @@ export type UpdateOrganisationInput = {
   timesheetRequireApproval?: boolean;
   timesheetManagersApproveOwn?: boolean;
   timesheetRequireReason?: boolean;
+  locationTracking?: boolean;
   screenshotsEnabled?: boolean;
   screenshotFrequencySeconds?: number;
   screenshotRetentionDays?: number;
