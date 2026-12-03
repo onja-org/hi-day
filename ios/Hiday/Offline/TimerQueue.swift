@@ -57,6 +57,9 @@ final class TimerQueue {
 
     /// A tap younger than this is sent as "now"; older ones carry their time.
     static let freshWindow: TimeInterval = 15
+    /// How long a landed start's name is kept: the server accepts nothing
+    /// reaching back further (`MAX_DEVICE_BACKDATE_MS`).
+    static let landedMemory: TimeInterval = 30 * 24 * 60 * 60
 
     init(store: PendingOpStore, owner: String, now: @escaping () -> Date = Date.init) {
         self.store = store
@@ -82,9 +85,22 @@ final class TimerQueue {
     /// Drops everybody else's actions — at sign-in, so a previous person's
     /// queued hours can never be sent under this person's token.
     func discardOtherOwners() {
-        let all = store.read()
-        let kept = all.filter { $0.owner == owner }
-        if kept.count != all.count { store.write(kept) }
+        var file = store.load()
+        let before = file
+        file.ops.removeAll { $0.owner != owner }
+        file.landed.removeAll { $0.owner != owner }
+        if file != before { store.save(file) }
+    }
+
+    /// The entry under the server's id, if it was started offline and that
+    /// start has since landed; otherwise unchanged.
+    func resolve(_ entry: LocalEntry) -> LocalEntry {
+        guard entry.isLocal, let landed = landed(entry.id), let id = landed.entryId else { return entry }
+        return LocalEntry(id: id, projectId: entry.projectId, taskId: entry.taskId, startedAt: entry.startedAt)
+    }
+
+    private func landed(_ localId: String) -> LandedStart? {
+        store.load().landed.first { $0.owner == owner && $0.localEntryId == localId }
     }
 
     // MARK: Recording
@@ -101,11 +117,16 @@ final class TimerQueue {
     /// Records a stop of `entry` — by the server's id when it has one, or by
     /// the local id its queued start carries.
     func recordStop(of entry: LocalEntry, at: Date) {
-        append(PendingOp(
+        var op = PendingOp(
             kind: .stop, at: at, opId: Self.newId(), owner: owner,
             projectId: nil, taskId: nil,
             entryId: entry.isLocal ? nil : entry.id,
-            localEntryId: entry.isLocal ? entry.id : nil))
+            localEntryId: entry.isLocal ? entry.id : nil)
+        if entry.isLocal, let landed = landed(entry.id) {
+            op.entryId = landed.entryId
+            op.localEntryId = nil
+        }
+        append(op)
     }
 
     private func append(_ op: PendingOp) {
@@ -135,12 +156,17 @@ final class TimerQueue {
         guard isDue else { return result }
 
         while let op = pending.first {
-            // A stop of an entry whose start is no longer queued and was
-            // never named: that start never reached the server, so there is
-            // nothing to end — and sent bare it would end something else.
+            // A stop of an entry whose start is no longer queued. If that
+            // start landed, point the stop at it; if not, it never reached
+            // the server, so there is nothing to end — and sent bare it
+            // would end something else.
             if op.kind == .stop, op.entryId == nil, let local = op.localEntryId,
                !pending.contains(where: { $0.kind == .start && $0.localEntryId == local }) {
-                remove([op.opId])
+                if let landed = landed(local) {
+                    name(local, as: landed.entryId)
+                } else {
+                    remove([op.opId])
+                }
                 continue
             }
 
@@ -181,14 +207,11 @@ final class TimerQueue {
                 result.reachedServer = true
                 progressed()
                 if op.kind == .start, let local = op.localEntryId {
-                    if let landed {
-                        name(local, as: landed.id)
-                        result.named[local] = landed
-                    } else {
-                        // It landed but the reply was unreadable, so its id is
-                        // unknown: its stops end whatever this device runs.
-                        unname(local)
-                    }
+                    // With an unreadable reply its id is unknown, so its
+                    // stops end whatever this device runs.
+                    remember(local, as: landed?.id)
+                    name(local, as: landed?.id)
+                    if let landed { result.named[local] = landed }
                 }
                 remove([op.opId])
 
@@ -212,8 +235,9 @@ final class TimerQueue {
         return result
     }
 
-    /// Points the stops of an offline-started entry at the server's id for it.
-    private func name(_ localId: String, as entryId: String) {
+    /// Points the stops of an offline-started entry at the server's id for
+    /// it — or, when that id is unknown, at whatever this device runs.
+    private func name(_ localId: String, as entryId: String?) {
         store.write(store.read().map { op in
             guard op.kind == .stop, op.localEntryId == localId else { return op }
             var named = op
@@ -223,13 +247,13 @@ final class TimerQueue {
         })
     }
 
-    private func unname(_ localId: String) {
-        store.write(store.read().map { op in
-            guard op.kind == .stop, op.localEntryId == localId else { return op }
-            var bare = op
-            bare.localEntryId = nil
-            return bare
-        })
+    private func remember(_ localId: String, as entryId: String?) {
+        var file = store.load()
+        let cutoff = now().addingTimeInterval(-Self.landedMemory)
+        file.landed.removeAll { $0.landedAt < cutoff || $0.localEntryId == localId }
+        file.landed.append(LandedStart(
+            localEntryId: localId, entryId: entryId, owner: owner, landedAt: now()))
+        store.save(file)
     }
 
     /// Takes these actions out of the queue as it stands now.

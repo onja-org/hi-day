@@ -29,16 +29,45 @@ struct PendingOp: Codable, Equatable, Identifiable {
     var id: String { opId }
 }
 
+/// A start that reached the server, remembered after it leaves the queue.
+/// The screen (or a snapshot saved a moment too early) can still hold the
+/// entry's local id; a stop recorded against it then still finds the entry
+/// instead of being taken for one whose start never landed.
+struct LandedStart: Codable, Equatable {
+    let localEntryId: String
+    /// The server's id for it, or nil when it landed but the reply couldn't
+    /// be read — its stops then end whatever this device runs.
+    let entryId: String?
+    let owner: String
+    let landedAt: Date
+}
+
+/// Everything the queue keeps on disk, written in one piece.
+struct QueueFile: Codable, Equatable {
+    var ops: [PendingOp] = []
+    var landed: [LandedStart] = []
+}
+
 /// Where the queue lives between launches.
 protocol PendingOpStore: AnyObject {
-    func read() -> [PendingOp]
-    func write(_ ops: [PendingOp])
+    func load() -> QueueFile
+    func save(_ file: QueueFile)
+}
+
+extension PendingOpStore {
+    func read() -> [PendingOp] { load().ops }
+
+    func write(_ ops: [PendingOp]) {
+        var file = load()
+        file.ops = ops
+        save(file)
+    }
 }
 
 final class MemoryPendingOpStore: PendingOpStore {
-    private var ops: [PendingOp] = []
-    func read() -> [PendingOp] { ops }
-    func write(_ ops: [PendingOp]) { self.ops = ops }
+    private var file = QueueFile()
+    func load() -> QueueFile { file }
+    func save(_ file: QueueFile) { self.file = file }
 }
 
 /// A JSON file in Application Support, written atomically: the queue is
@@ -50,17 +79,17 @@ final class FilePendingOpStore: PendingOpStore {
         self.url = url
     }
 
-    func read() -> [PendingOp] {
-        guard let data = try? Data(contentsOf: url) else { return [] }
-        return (try? JSONDecoder().decode([PendingOp].self, from: data)) ?? []
+    func load() -> QueueFile {
+        guard let data = try? Data(contentsOf: url) else { return QueueFile() }
+        return (try? JSONDecoder().decode(QueueFile.self, from: data)) ?? QueueFile()
     }
 
-    func write(_ ops: [PendingOp]) {
-        if ops.isEmpty {
+    func save(_ file: QueueFile) {
+        if file.ops.isEmpty && file.landed.isEmpty {
             try? FileManager.default.removeItem(at: url)
             return
         }
-        guard let data = try? JSONEncoder().encode(ops) else { return }
+        guard let data = try? JSONEncoder().encode(file) else { return }
         try? data.write(to: url, options: .atomic)
     }
 }

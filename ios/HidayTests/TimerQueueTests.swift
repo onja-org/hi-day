@@ -136,6 +136,72 @@ final class TimerQueueTests: XCTestCase {
         XCTAssertEqual(transport.calls.last, .stop(entryId: nil, endedAt: nil))
     }
 
+    /// The screen can still hold the local id after the start has landed —
+    /// a stop tapped mid-flush, or an app reopened from a snapshot saved
+    /// before the start was named. That stop must still end the entry.
+    func testAStopRecordedAfterTheStartLandedStillEndsTheServersEntry() async {
+        let queue = makeQueue()
+        let local = queue.recordStart(projectId: "p1", taskId: nil, at: t0)
+        _ = await queue.flush(using: transport)
+
+        queue.recordStop(of: local, at: t0.addingTimeInterval(60))
+        _ = await queue.flush(using: transport)
+
+        XCTAssertEqual(transport.calls.last, .stop(entryId: "server-1", endedAt: nil))
+        XCTAssertFalse(queue.hasPending)
+    }
+
+    func testTheServersNameForALandedStartOutlivesTheQueueObject() async {
+        let local = makeQueue().recordStart(projectId: "p1", taskId: nil, at: t0)
+        _ = await makeQueue().flush(using: transport)
+
+        let reopened = makeQueue()
+        XCTAssertEqual(reopened.resolve(local).id, "server-1")
+        reopened.recordStop(of: local, at: t0.addingTimeInterval(60))
+        _ = await reopened.flush(using: transport)
+
+        XCTAssertEqual(transport.calls.last, .stop(entryId: "server-1", endedAt: nil))
+    }
+
+    /// Recorded the instant before the landing is known: the stop already
+    /// sits in the queue with the local id when the start is named.
+    func testAStopRecordedMidFlushStillEndsTheServersEntry() async {
+        let queue = makeQueue()
+        let local = queue.recordStart(projectId: "p1", taskId: nil, at: t0)
+        transport.onStart = { queue.recordStop(of: local, at: self.t0.addingTimeInterval(1)) }
+
+        _ = await queue.flush(using: transport)
+        _ = await queue.flush(using: transport)
+
+        XCTAssertEqual(transport.calls.last, .stop(entryId: "server-1", endedAt: nil))
+        XCTAssertFalse(queue.hasPending)
+    }
+
+    func testAStopRecordedAfterAnUnreadableLandingStopsWhateverIsRunning() async {
+        let queue = makeQueue()
+        let local = queue.recordStart(projectId: "p1", taskId: nil, at: t0)
+        transport.replies = [.failure(.unreadableSuccess)]
+        _ = await queue.flush(using: transport)
+
+        queue.recordStop(of: local, at: t0.addingTimeInterval(60))
+        _ = await queue.flush(using: transport)
+
+        XCTAssertEqual(transport.calls.last, .stop(entryId: nil, endedAt: nil))
+    }
+
+    func testAStopOfARefusedStartRecordedLaterIsStillDropped() async {
+        let queue = makeQueue()
+        let local = queue.recordStart(projectId: "p1", taskId: nil, at: t0)
+        transport.replies = [.failure(.refused(status: 422, message: "Archived"))]
+        _ = await queue.flush(using: transport)
+
+        queue.recordStop(of: local, at: t0.addingTimeInterval(60))
+        _ = await queue.flush(using: transport)
+
+        XCTAssertEqual(transport.calls.count, 1, "only the refused start was ever sent")
+        XCTAssertFalse(queue.hasPending)
+    }
+
     func testAStopWhoseStartNeverReachedTheServerIsDropped() async {
         let queue = makeQueue()
         let local = LocalEntry.newLocal(projectId: "p1", taskId: nil, startedAt: t0)
@@ -204,11 +270,17 @@ final class FakeTransport: TimerTransport {
     var calls: [Call] = []
     var opIds: [String] = []
     var replies: [Result<Void, APIError>] = []
+    /// Runs while a start is "on the wire", for taps made mid-flush.
+    var onStart: (@MainActor () -> Void)?
     private var created = 0
 
     func start(projectId: String?, taskId: String?, startedAt: Date?, opId: String) async throws -> TimeEntry {
         calls.append(.start(projectId: projectId, startedAt: startedAt))
         opIds.append(opId)
+        if let onStart {
+            self.onStart = nil
+            await onStart()
+        }
         try nextReply()
         created += 1
         return TimeEntry(id: "server-\(created)", projectId: projectId, taskId: taskId, startedAt: startedAt ?? .now)

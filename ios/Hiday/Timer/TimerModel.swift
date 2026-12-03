@@ -81,6 +81,9 @@ final class TimerModel {
         self.snapshots = snapshots
         queue.discardOtherOwners()
         restoreSnapshot()
+        // Saved a moment before its start was named, the snapshot can hold
+        // the local id of an entry the server already has.
+        running = running.map(queue.resolve)
         pendingCount = queue.pending.count
     }
 
@@ -149,6 +152,15 @@ final class TimerModel {
         }
         if let named = running.flatMap({ result.named[$0.id] }) {
             running = LocalEntry(named)
+        } else if let running {
+            self.running = queue.resolve(running)
+        }
+        // Its start was refused, so it was never running anywhere.
+        if let running, running.isLocal,
+           result.refused.contains(where: { $0.op.kind == .start && $0.op.localEntryId == running.id }) {
+            self.running = nil
+            clock.projectStop(at: .now)
+            updateReminders()
         }
         if !result.refused.isEmpty {
             reportRefused(result.refused)
