@@ -900,6 +900,17 @@ function clampToDisplay(x: number, y: number, width: number, height: number) {
   };
 }
 
+/** Sizes the window for the current view. Some window managers ignore a
+ * programmatic resize on a non-resizable window, so it is unlocked just for
+ * the resize. */
+function applyWindowSize(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const size = WINDOW_SIZES[windowMode];
+  mainWindow.setResizable(true);
+  mainWindow.setContentSize(size.width, size.height);
+  mainWindow.setResizable(false);
+}
+
 function setWindowMode(mode: WindowMode, centre = false): void {
   const leavingSmallView = windowMode !== "full" && mode === "full";
   if (leavingSmallView && mainWindow) {
@@ -909,12 +920,7 @@ function setWindowMode(mode: WindowMode, centre = false): void {
 
   windowMode = mode;
   if (!mainWindow) return;
-  const size = WINDOW_SIZES[mode];
-  // Some window managers ignore a programmatic resize on a non-resizable
-  // window, so it is unlocked just for the resize.
-  mainWindow.setResizable(true);
-  mainWindow.setContentSize(size.width, size.height);
-  mainWindow.setResizable(false);
+  applyWindowSize();
   positionForMode(mode, centre);
   // A resize can leave a platform repainting the creation colour behind
   // the page, framing the rounded square in chalk.
@@ -1573,6 +1579,15 @@ async function registerIpcHandlers(): Promise<void> {
   screen.on("display-added", announceScreensChanged);
   screen.on("display-removed", announceScreensChanged);
   screen.on("display-metrics-changed", announceScreensChanged);
+
+  // On GNOME with fractional scaling (Ubuntu 26.04), a scale change while
+  // Hi Day runs leaves its locked size drawn at the wrong scale: the window
+  // is cut off and clicks miss. Re-applying the size for the current view
+  // lines them up again. Electron's scaleFactor can stay 1 through such a
+  // change, so this reacts to any screen change, not just a scale one.
+  screen.on("display-added", applyWindowSize);
+  screen.on("display-removed", applyWindowSize);
+  screen.on("display-metrics-changed", applyWindowSize);
 
   // Started below, once the gates exist. Needed because nothing else
   // re-applies them while offline — see `CaptureTrustWatch`.
