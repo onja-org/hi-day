@@ -22,9 +22,16 @@ android {
             // The emulator reaches the computer's backend and web app on
             // localhost through `adb reverse` (see README.md).
             buildConfigField("String", "DEFAULT_SERVER_URL", "\"http://localhost:3001\"")
+            // `-Phiday.reminderHourSeconds=60` makes the "still running"
+            // reminders' hours a minute each, to try them out.
+            buildConfigField(
+                "long", "REMINDER_HOUR_SECONDS",
+                "${project.findProperty("hiday.reminderHourSeconds") ?: 3600}L",
+            )
         }
         release {
             buildConfigField("String", "DEFAULT_SERVER_URL", "\"https://api.hiday.io\"")
+            buildConfigField("long", "REMINDER_HOUR_SECONDS", "3600L")
             // Not shrunk yet: kotlinx.serialization and WorkManager need
             // keep rules checked on a real release build first.
             isMinifyEnabled = false

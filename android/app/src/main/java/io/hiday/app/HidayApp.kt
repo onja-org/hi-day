@@ -1,6 +1,8 @@
 package io.hiday.app
 
 import android.app.Application
+import io.hiday.app.glance.LiveSurfaces
+import io.hiday.app.glance.OngoingNotification
 import io.hiday.app.offline.FilePendingOpStore
 import io.hiday.app.offline.FileSnapshotStore
 import io.hiday.app.signin.SignInModel
@@ -8,7 +10,8 @@ import io.hiday.app.storage.SessionStore
 import io.hiday.app.timer.QueueSync
 import io.hiday.app.timer.TimerHub
 import io.hiday.app.timer.TimerModel
-import io.hiday.app.timer.WorkReminders
+import io.hiday.app.timer.AlarmReminders
+import kotlinx.coroutines.MainScope
 import java.io.File
 
 class HidayApp : Application() {
@@ -16,8 +19,11 @@ class HidayApp : Application() {
         private set
     lateinit var hub: TimerHub
         private set
-    lateinit var reminders: WorkReminders
+    lateinit var reminders: AlarmReminders
         private set
+
+    /// For work that outlives a screen: the notification and widget buttons.
+    val scope = MainScope()
 
     /// One per process, so the sign-in in progress survives the activity
     /// being recreated while the browser is in front.
@@ -33,8 +39,9 @@ class HidayApp : Application() {
     override fun onCreate() {
         super.onCreate()
         sessions = SessionStore(this)
-        reminders = WorkReminders(this)
-        WorkReminders.createChannel(this)
+        reminders = AlarmReminders(this)
+        AlarmReminders.createChannel(this)
+        OngoingNotification.createChannel(this)
         hub = TimerHub(
             makeModel = { session ->
                 TimerModel(
@@ -43,7 +50,13 @@ class HidayApp : Application() {
                     snapshots = FileSnapshotStore(snapshotFile),
                     reminders = reminders,
                     backgroundSync = QueueSync(this),
-                )
+                    surfaces = LiveSurfaces(this, session.organisationName),
+                ).also { model ->
+                    // Here and not only on the timer screen: a button, the
+                    // background sync or a reboot can be the first to hear
+                    // that this phone was signed out.
+                    model.onSignedOut = { message -> appModel.signedOutRemotely(message) }
+                }
             },
             loadSession = { sessions.load() },
         )

@@ -4,6 +4,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import io.hiday.app.glance.NoSurfaces
+import io.hiday.app.glance.TimerGlance
+import io.hiday.app.glance.TimerSurfaces
 import io.hiday.app.net.ApiClient
 import io.hiday.app.net.ApiError
 import io.hiday.app.net.CompletedTotals
@@ -47,6 +50,7 @@ class TimerModel(
     load: Load = ApiClient.overNetwork,
     private val reminders: TimerReminders = NoReminders,
     private val backgroundSync: BackgroundSync = NoBackgroundSync,
+    private val surfaces: TimerSurfaces = NoSurfaces,
 ) {
     var isLoaded by mutableStateOf(false)
         private set
@@ -105,6 +109,7 @@ class TimerModel(
     private var remindedKey: String? = null
     private var lastHeartbeat: Instant = Instant.MIN
     private var settingsLoadedAt: Instant = Instant.MIN
+    private var shownGlance: TimerGlance? = null
 
     companion object {
         /// Settings change rarely; re-read them now and then rather than every poll.
@@ -349,7 +354,7 @@ class TimerModel(
         val key = entry.startedAt.toEpochMilli().toString()
         if (remindedKey == key) return
         remindedKey = key
-        reminders.schedule(entry.startedAt, label(entry))
+        reminders.schedule(onPhoneClock(entry.startedAt), label(entry))
     }
 
     /// Keeps the Devices page showing this phone as active while it's open.
@@ -450,11 +455,63 @@ class TimerModel(
 
     private fun afterTap() {
         pendingCount = queue.pending.size
+        // Before sending, not only after: a tap from a notification button
+        // runs in a process Android may end mid-send, and the background
+        // sync then sends it instead of it waiting for the app to open.
+        backgroundSync.schedule()
         updateReminders()
         saveSnapshot()
     }
 
     private fun serverNow(): Instant = Instant.now().plus(serverOffset)
+
+    /// A server time on the phone's clock, which Android's chronometers and
+    /// alarms count by.
+    private fun onPhoneClock(at: Instant): Instant = at.minus(serverOffset)
+
+    // Notification and widget
+
+    /// What the ongoing notification and the widget should show now.
+    val glance: TimerGlance
+        get() {
+            val now = Instant.now()
+            val entry = running
+            return TimerGlance(
+                state = when {
+                    entry != null -> TimerGlance.State.RUNNING
+                    elsewhereRunning -> TimerGlance.State.ELSEWHERE
+                    else -> TimerGlance.State.IDLE
+                },
+                label = entry?.let { if (projectsEnabled) label(it) else "Tracking" },
+                colour = entry?.let { project(it.projectId)?.colour },
+                runningSince = entry?.let { onPhoneClock(it.startedAt) },
+                todaySeconds = clock.todaySeconds(now),
+                todayAsOf = now,
+                todayTicking = clock.isTicking,
+                dayEndsAt = onPhoneClock(dayEnd()),
+                resumeLabel = if (canResume && projectsEnabled) resumeProject?.name else null,
+                canResume = canResume,
+            )
+        }
+
+    /// Redraws the notification and the widget if what they show changed,
+    /// or regardless with `force` (notifications were just allowed).
+    fun showGlance(force: Boolean = false) {
+        val next = glance
+        val shown = shownGlance
+        if (!force && shown != null && !next.differsMeaningfully(shown)) return
+        shownGlance = next
+        surfaces.show(next)
+    }
+
+    /// When today ends in the organisation's zone. 36 hours on from the
+    /// start of today always lands in tomorrow, even across a clock change.
+    private fun dayEnd(): Instant {
+        // Before the first read of the timer the day is unknown (a snapshot
+        // saved then holds the epoch): take it from the clock.
+        val today = if (!dayStart.isAfter(Instant.EPOCH)) DayBoundary.startOfDay(serverNow(), organisationZone) else dayStart
+        return DayBoundary.startOfDay(today.plus(Duration.ofHours(36)), organisationZone)
+    }
 
     // Offline snapshot
 
@@ -479,6 +536,7 @@ class TimerModel(
                 lastTaskId = lastTaskId,
             ),
         )
+        showGlance()
     }
 
     /// Shows the last known screen straight away, before any request, and
@@ -509,6 +567,7 @@ class TimerModel(
         }
         isLoaded = true
         updateReminders()
+        showGlance()
     }
 
     // Errors and reachability
@@ -534,6 +593,8 @@ class TimerModel(
     private fun signedOut(message: String) {
         reminders.cancelAll()
         remindedKey = null
+        surfaces.clear()
+        shownGlance = null
         onSignedOut?.invoke(message)
     }
 }

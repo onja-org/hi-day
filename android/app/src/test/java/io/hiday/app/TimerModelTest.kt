@@ -25,23 +25,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
 
-private val session = StoredSession(
+internal val session = StoredSession(
     serverUrl = "https://hiday.test", deviceId = "d1", deviceToken = "token", userId = "u1",
     organisationId = "o1", email = "someone@acme.test", name = "Someone", organisationName = "Acme",
 )
-private val project = Project(id = "p1", name = "Website", colour = "teal", taskCount = 0)
+internal val project = Project(id = "p1", name = "Website", colour = "teal", taskCount = 0)
 
-private fun makeModel(
+internal fun makeModel(
     queue: PendingOpStore = MemoryPendingOpStore(),
     snapshots: SnapshotStore = MemorySnapshotStore(),
     load: Load = noSignal,
     reminders: FakeReminders = FakeReminders(),
     sync: FakeBackgroundSync = FakeBackgroundSync(),
     who: StoredSession = session,
-) = TimerModel(who, queue, snapshots, load, reminders, sync)
+    surfaces: FakeSurfaces = FakeSurfaces(),
+) = TimerModel(who, queue, snapshots, load, reminders, sync, surfaces)
 
 /// A screen last saved with the Project list loaded.
-private fun snapshotWithProjects(lastProjectId: String? = null, allowedApps: String = "all") =
+internal fun snapshotWithProjects(lastProjectId: String? = null, allowedApps: String = "all") =
     MemorySnapshotStore().apply {
         save(
             OfflineSnapshot(

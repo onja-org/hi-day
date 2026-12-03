@@ -3,6 +3,7 @@ package io.hiday.app
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import io.hiday.app.glance.LiveSurfaces
 import io.hiday.app.net.ApiClient
 import io.hiday.app.offline.FileSnapshotStore
 import io.hiday.app.storage.StoredSession
@@ -39,6 +40,7 @@ class AppModel(private val app: HidayApp) {
         // owner-stamped hours that only this person's next login can send.
         FileSnapshotStore(app.snapshotFile).clear()
         app.reminders.cancelAll()
+        LiveSurfaces.clearAll(app)
         app.hub.forget()
         signedOutMessage = message
         session = null

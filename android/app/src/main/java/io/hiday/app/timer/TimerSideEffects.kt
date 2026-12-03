@@ -2,7 +2,7 @@ package io.hiday.app.timer
 
 import java.time.Instant
 
-/// "Still working?" notifications while a timer runs (see `WorkReminders`).
+/// "Still working?" notifications while a timer runs (see `AlarmReminders`).
 interface TimerReminders {
     /// Replaces any reminders with ones for an entry running since `startedAt`.
     fun schedule(startedAt: Instant, label: String)

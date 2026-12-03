@@ -78,6 +78,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import io.hiday.app.AppModel
+import io.hiday.app.glance.TimerWidget
 import io.hiday.app.net.Project
 import io.hiday.app.net.TimesheetEntry
 import io.hiday.app.support.DurationFormat
@@ -106,8 +107,10 @@ fun TimerScreen(app: AppModel, model: TimerModel) {
 
     // Asked once the first tap is recorded and sent, so the system prompt
     // never delays the instant it records. Without it the "still running"
-    // reminders can't be shown.
-    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    // reminders, nor the running timer's notification, can be shown.
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) model.showGlance(force = true)
+    }
     fun askForNotificationsOnce() {
         if (Build.VERSION.SDK_INT < 33) return
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
@@ -139,6 +142,8 @@ fun TimerScreen(app: AppModel, model: TimerModel) {
     LaunchedEffect(model) {
         model.onSignedOut = { message -> app.signedOutRemotely(message) }
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            // Notifications may have been allowed in Settings meanwhile.
+            model.showGlance(force = true)
             while (isActive) {
                 model.refresh()
                 delay(POLL_INTERVAL_MILLIS)
@@ -312,6 +317,15 @@ private fun AccountMenu(email: String, webAppUrl: String?, onLogOut: () -> Unit)
                     onClick = {
                         open = false
                         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(webAppUrl))) }
+                    },
+                )
+            }
+            if (TimerWidget.canPin(context)) {
+                DropdownMenuItem(
+                    text = { Text("Add widget to home screen") },
+                    onClick = {
+                        open = false
+                        TimerWidget.pin(context)
                     },
                 )
             }

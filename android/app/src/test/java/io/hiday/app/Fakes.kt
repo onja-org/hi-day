@@ -1,5 +1,7 @@
 package io.hiday.app
 
+import io.hiday.app.glance.TimerGlance
+import io.hiday.app.glance.TimerSurfaces
 import io.hiday.app.net.ApiError
 import io.hiday.app.net.LocationFix
 import io.hiday.app.net.Load
@@ -78,5 +80,16 @@ class FakeBackgroundSync : BackgroundSync {
     var scheduled = 0
     override fun schedule() {
         scheduled += 1
+    }
+}
+
+class FakeSurfaces : TimerSurfaces {
+    val shown = mutableListOf<TimerGlance>()
+    var cleared = 0
+    override fun show(glance: TimerGlance) {
+        shown += glance
+    }
+    override fun clear() {
+        cleared += 1
     }
 }
