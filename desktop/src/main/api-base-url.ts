@@ -6,16 +6,31 @@ export function defaultApiBaseUrl(isPackaged: boolean): string {
 }
 
 /**
- * `DESKTOP_API_URL`, then the server typed on the login screen, then the
- * built-in default. A packaged app must never fall back to localhost — it
- * has no shell environment to inherit.
+ * `DESKTOP_API_URL`, for a dev build only. An installed app ignores it:
+ * set before launching, it would send this device's token, hours and
+ * screenshots to whatever server it named, without the sign-in the
+ * login screen's Server field requires. Pointing an installed build at
+ * staging is what that field is for.
+ */
+export function apiUrlOverride(
+  isPackaged: boolean,
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  return !isPackaged && env.DESKTOP_API_URL ? env.DESKTOP_API_URL : null;
+}
+
+/**
+ * `DESKTOP_API_URL` (dev builds only), then the server typed on the login
+ * screen, then the built-in default. A packaged app must never fall back
+ * to localhost — it has no shell environment to inherit.
  */
 export function resolveApiBaseUrl(
   isPackaged: boolean,
   remembered: string | null = null,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  if (env.DESKTOP_API_URL) return env.DESKTOP_API_URL;
+  const override = apiUrlOverride(isPackaged, env);
+  if (override) return override;
   if (remembered) return remembered;
   return defaultApiBaseUrl(isPackaged);
 }

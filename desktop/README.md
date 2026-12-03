@@ -396,7 +396,10 @@ gone: crashed` log line. A running timer should still show as running
 16. **Test working offline** (see `docs/adr/0025-...`). Unplugging at the
     right moment is impractical, so set `WM_SIMULATE_OFFLINE=1` — `ApiClient`
     then behaves as though nothing can be reached, in front of every
-    request, which is what being offline actually looks like.
+    request, which is what being offline actually looks like. Dev builds
+    only: an installed app ignores it and every other `WM_*` override, so
+    nobody can switch off their own uploads (`isPackagedBuild`,
+    `src/main/tuning.ts`).
 
     First, while **online**, log in and let the app settle: that is what
     fills `offline-cache.json` in the `userData` directory. Quit, then:
@@ -412,8 +415,11 @@ gone: crashed` log line. A running timer should still show as running
     - **Today's total should be the figure you left**, not `0:00` — unless
       it is now a different calendar day, in which case it correctly
       starts clean.
-    - **Press play.** The clock should start. Check `pending-timer-ops.json`
-      in `userData`: it should hold a queued `start` with an `opId`.
+    - **Press play.** The clock should start. `userData` should now hold
+      `pending-timer-ops.dat`, the queue encrypted with the OS keychain
+      (`queue-sealer.ts`), so it can't be read or edited by hand. On a
+      Linux machine with no keyring it is plain `pending-timer-ops.json`
+      instead, holding a queued `start` with an `opId`.
     - **Force-kill and relaunch, still offline** (quitting normally stops
       the timer, so there would be nothing to recover). Under two minutes
       the timer simply carries on — there is nothing in doubt. Past that
@@ -475,9 +481,12 @@ Cloud.
 `resolveApiBaseUrl` (`desktop/src/main/api-base-url.ts`) picks the API base
 URL in this order:
 
-1. `DESKTOP_API_URL`, if set — always wins. Point a local build or a
-   one-off CI build at staging with this. The Server field goes read-only
-   and says why, rather than disappearing.
+1. `DESKTOP_API_URL`, if set, in a dev build (`pnpm dev`). It wins there.
+   The Server field goes read-only and says why, rather than
+   disappearing. An installed app ignores it, and `DESKTOP_WEB_URL` too:
+   set before launch, it would send the device's token and hours to
+   another server without a sign-in. Point an installed build at staging
+   with the Server field instead.
 2. The server typed on the login screen, remembered on this machine.
 3. Otherwise, [`app.isPackaged`](https://www.electronjs.org/docs/latest/api/app#appispackaged):
    an installed `.exe`/`.dmg`/`.AppImage` defaults to the production API

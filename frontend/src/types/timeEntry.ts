@@ -67,6 +67,15 @@ export type TimeEntryListItem = TimeEntry & {
    */
   idleSeconds?: number | null;
   /**
+   * How long after the time it claims the server first heard of this
+   * entry's time, or null when it heard in good time. Set for desktop time
+   * tracked offline, and for times sent straight to the API with a device
+   * token, which the server can't tell apart. Shown so an admin can
+   * look, not as proof of anything. Optional so a response from a backend
+   * that predates it reads as "heard in good time".
+   */
+  reportedLateSeconds?: number | null;
+  /**
    * Whether activity is recorded for this entry's member right now. Lets a
    * null `activePercentage` say *why* it is blank — "Activity not recorded"
    * rather than a bare dash — without claiming 0%. Optional so a response

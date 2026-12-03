@@ -222,7 +222,15 @@ the same mistake in the queue would write one person's hours to another's timesh
 `WM_SIMULATE_OFFLINE=1` makes `ApiClient` behave as though nothing can be reached, in front of every
 request — the only place that reproduces the real shape of being offline everywhere at once. The
 cases worth testing (a week-stale capture setting, hours replayed and refused, a crash mid-outage)
-are otherwise close to unreachable by hand.
+are otherwise close to unreachable by hand. It only works in a dev build: an installed app ignores it, since a
+switch that stops every upload is one the person being tracked could flip.
+
+**Addendum (launch audit).** Replayed times are chosen by the client, and anyone holding a device
+token can send a start up to 30 days back. Refusing that would refuse real offline hours, so the
+server records `TimeEntry.reportedLateSeconds` when a Device's time reaches it more than 15 minutes
+(or the organisation's idle threshold) after the time it claims. The web timesheet tags those
+entries and can filter to them. The queue itself is encrypted at rest with `safeStorage`, which
+stops a hand edit but not someone who can reach the keychain.
 
 ## Not done here
 

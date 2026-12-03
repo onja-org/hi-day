@@ -25,6 +25,9 @@ export type TimesheetFilters = {
    * only ever mean "> 60%".
    */
   minActivePercentage: number | null;
+  /** Keep only entries whose time reached the server late — see
+   * `TimeEntryListItem.reportedLateSeconds`. */
+  reportedLateOnly: boolean;
 };
 
 export const EMPTY_TIMESHEET_FILTERS: TimesheetFilters = {
@@ -32,6 +35,7 @@ export const EMPTY_TIMESHEET_FILTERS: TimesheetFilters = {
   sources: [],
   timeTypes: [],
   minActivePercentage: null,
+  reportedLateOnly: false,
 };
 
 /** The thresholds the panel offers, highest first. */
@@ -43,7 +47,8 @@ export function countActiveFilters(filters: TimesheetFilters): number {
     filters.projectIds.length +
     filters.sources.length +
     filters.timeTypes.length +
-    (filters.minActivePercentage === null ? 0 : 1)
+    (filters.minActivePercentage === null ? 0 : 1) +
+    (filters.reportedLateOnly ? 1 : 0)
   );
 }
 
@@ -72,7 +77,8 @@ export function filterTimeEntries(
           filters.projectIds.includes(entry.projectId))) &&
       (filters.sources.length === 0 || filters.sources.includes(entry.source)) &&
       (filters.timeTypes.length === 0 || filters.timeTypes.includes(entry.type)) &&
-      matchesActivity(entry, filters.minActivePercentage),
+      matchesActivity(entry, filters.minActivePercentage) &&
+      (!filters.reportedLateOnly || (entry.reportedLateSeconds ?? 0) > 0),
   );
 }
 

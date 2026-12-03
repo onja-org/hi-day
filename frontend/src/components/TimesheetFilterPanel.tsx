@@ -190,6 +190,19 @@ export function TimesheetFilterPanel({
         }
       />
 
+      {/* A single choice through the same control as the rest, rather
+          than a lone checkbox that looks like a different kind of filter. */}
+      <MultiSelectFilter
+        label="Reporting"
+        placeholder="All entries"
+        single
+        options={[{ id: "late", name: "Reported late" }]}
+        selected={filters.reportedLateOnly ? ["late"] : []}
+        onChange={(chosen) =>
+          onChange({ ...filters, reportedLateOnly: chosen.length > 0 })
+        }
+      />
+
       <button
         type="button"
         disabled={activeCount === 0}

@@ -39,6 +39,16 @@ const AGENT = makeEntry({ id: "agent", projectId: "p-2", source: "agent" });
 const MANUAL = makeEntry({ id: "manual", projectId: "p-2", source: "manual" });
 
 describe("filterTimeEntries", () => {
+  it("narrows to entries reported late, and counts as one filter", () => {
+    const late = makeEntry({ id: "late", source: "agent", reportedLateSeconds: 7200 });
+    const filters = { ...EMPTY_TIMESHEET_FILTERS, reportedLateOnly: true };
+
+    expect(filterTimeEntries([WEB, AGENT, late], filters).map((entry) => entry.id)).toEqual([
+      "late",
+    ]);
+    expect(countActiveFilters(filters)).toBe(1);
+  });
+
   // An empty section means "don't narrow by this", so a fresh panel shows
   // everything rather than nothing.
   it("returns everything when nothing is selected", () => {
@@ -217,8 +227,9 @@ describe("countActiveFilters", () => {
         sources: ["web"],
         timeTypes: ["manual"],
         minActivePercentage: 60,
+        reportedLateOnly: true,
       }),
-    ).toBe(4);
+    ).toBe(5);
   });
 
   it("ignores the sections left alone", () => {

@@ -34,6 +34,7 @@ import { ActivitySampleUploader } from "./activity-sample-uploader";
 import { AppEventUploader } from "./app-event-uploader";
 import { AuthStore, recentProjectIds } from "./auth-store";
 import { PendingTimerOps } from "./pending-timer-ops";
+import { safeStorageSealer } from "./queue-sealer";
 import { ServerClock } from "./server-clock";
 import { readTimerStatus } from "./timer-status";
 import { sessionOwner } from "./session-owner";
@@ -156,6 +157,7 @@ import {
 } from "./url-capture/debug-harness";
 import {
   intervalFromEnv,
+  isPackagedBuild,
   offlineSimulated,
   startupWindowDelayMs,
 } from "./tuning";
@@ -1184,7 +1186,7 @@ async function registerIpcHandlers(): Promise<void> {
       read: () => offlineCache.read().runningEntry,
       write: (entry) => offlineCache.rememberRunning(entry),
     },
-    { serverNow: () => serverClock.nowIso() },
+    { serverNow: () => serverClock.nowIso(), sealer: safeStorageSealer },
   );
   serverUrlSetting = new ServerUrlSetting(
     app.getPath("userData"),
@@ -3358,11 +3360,18 @@ if (!gotSingleInstanceLock) {
   if (process.platform === "win32") app.setAppUserModelId("io.hiday.app");
 
   void app.whenReady().then(async () => {
+    // The debug overrides are gated on `isPackagedBuild`, which can't ask
+    // Electron (see tuning.ts). Should the two ever disagree, say so.
+    if (isPackagedBuild() !== app.isPackaged) {
+      console.warn(
+        `[tuning] isPackagedBuild()=${isPackagedBuild()} but app.isPackaged=${app.isPackaged}`,
+      );
+    }
     activateBrowsersOnLinux();
     syncAutoLaunch();
     await registerIpcHandlers();
     const delayMs = startupWindowDelayMs();
-    if (delayMs > 0 && !app.isPackaged) {
+    if (delayMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
     createWindow();
