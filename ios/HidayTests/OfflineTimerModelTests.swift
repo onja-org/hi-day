@@ -20,11 +20,12 @@ final class OfflineTimerModelTests: XCTestCase {
     private let project = Project(id: "p1", name: "Website", colour: "teal", taskCount: 0)
 
     private func makeModel(
-        queue: PendingOpStore, snapshots: SnapshotStore, locator: FakeLocator? = nil
+        queue: PendingOpStore, snapshots: SnapshotStore, locator: FakeLocator? = nil,
+        surfaces: FakeSurfaces? = nil
     ) -> TimerModel {
         let model = TimerModel(
             session: session, queueStore: queue, snapshots: snapshots, load: noSignal,
-            locator: locator ?? FakeLocator())
+            locator: locator ?? FakeLocator(), surfaces: surfaces ?? FakeSurfaces())
         model.asksForNotificationPermission = false
         return model
     }
@@ -131,7 +132,7 @@ final class OfflineTimerModelTests: XCTestCase {
             name: "Other", organisationName: "Acme")
         let theirs = TimerModel(
             session: someoneElse, queueStore: MemoryPendingOpStore(), snapshots: snapshots,
-            load: noSignal, locator: FakeLocator())
+            load: noSignal, locator: FakeLocator(), surfaces: FakeSurfaces())
 
         XCTAssertNil(theirs.running)
         XCTAssertFalse(theirs.isLoaded)
@@ -152,4 +153,13 @@ final class FakeLocator: Locating {
         fixesAsked += 1
         return fix
     }
+}
+
+@MainActor
+final class FakeSurfaces: TimerSurfacing {
+    private(set) var shown: [TimerGlance] = []
+    private(set) var cleared = 0
+
+    func show(_ glance: TimerGlance) { shown.append(glance) }
+    func clear() { cleared += 1 }
 }

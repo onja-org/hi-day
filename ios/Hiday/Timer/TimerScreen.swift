@@ -14,7 +14,8 @@ struct TimerScreen: View {
     private static let pollInterval: Duration = .seconds(15)
 
     init(session: StoredSession) {
-        _model = State(initialValue: TimerModel(session: session))
+        // Shared with the Lock Screen and widget buttons (`TimerHub`).
+        _model = State(initialValue: TimerHub.shared.model(for: session))
     }
 
     var body: some View {
@@ -106,6 +107,9 @@ struct TimerScreen: View {
         .task(id: scenePhase) {
             model.onSignedOut = { message in app.signedOutRemotely(message: message) }
             guard scenePhase == .active else { return }
+            // On screen is the only time iOS lets a Live Activity start: one
+            // for a timer started from the widget is started now.
+            model.showGlance(force: true)
             // Polls only while the app is on screen; iOS suspends it otherwise.
             await model.refresh()
             while !Task.isCancelled {

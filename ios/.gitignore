@@ -5,3 +5,7 @@ xcuserdata/
 DerivedData/
 build/
 *.xcresult
+# Also generated from project.yml.
+Hiday/Hiday.entitlements
+HidayWidgets/Info.plist
+HidayWidgets/HidayWidgets.entitlements

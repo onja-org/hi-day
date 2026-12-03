@@ -1,0 +1,181 @@
+import AppIntents
+import SwiftUI
+import WidgetKit
+
+struct GlanceEntry: TimelineEntry {
+    let date: Date
+    /// Nil when nobody is signed in on this phone.
+    let glance: TimerGlance?
+}
+
+/// One entry now and one when the organisation's day ends, so yesterday's
+/// total never shows in the morning. Otherwise the app asks for a reload
+/// whenever what the widget shows changes.
+struct GlanceProvider: TimelineProvider {
+    func placeholder(in context: Context) -> GlanceEntry {
+        GlanceEntry(date: .now, glance: .sample)
+    }
+
+    func getSnapshot(in context: Context, completion: @escaping (GlanceEntry) -> Void) {
+        let glance = GlanceStore.shared.load()
+        completion(GlanceEntry(date: .now, glance: glance ?? (context.isPreview ? .sample : nil)))
+    }
+
+    func getTimeline(in context: Context, completion: @escaping (Timeline<GlanceEntry>) -> Void) {
+        let now = Date.now
+        let glance = GlanceStore.shared.load()
+        var entries = [GlanceEntry(date: now, glance: glance)]
+        if let dayEnd = glance?.dayEndsAt, dayEnd > now {
+            entries.append(GlanceEntry(date: dayEnd, glance: glance))
+        }
+        completion(Timeline(entries: entries, policy: .never))
+    }
+}
+
+struct TimerWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "TimerWidget", provider: GlanceProvider()) { entry in
+            TimerWidgetView(entry: entry)
+                .containerBackground(.background, for: .widget)
+        }
+        .configurationDisplayName("Timer")
+        .description("Your hiday timer and today's total, with Start and Stop.")
+        .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular, .accessoryInline])
+    }
+}
+
+struct TimerWidgetView: View {
+    @Environment(\.widgetFamily) private var family
+    let entry: GlanceEntry
+
+    var body: some View {
+        if let glance = entry.glance {
+            switch family {
+            case .accessoryInline:
+                inline(glance)
+            case .accessoryRectangular:
+                rectangular(glance)
+            default:
+                home(glance)
+            }
+        } else {
+            Text("Sign in to hiday to track time.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    // MARK: Home screen
+
+    private func home(_ glance: TimerGlance) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            title(glance)
+            Spacer(minLength: 0)
+            if glance.state == .running, let since = glance.runningSince {
+                Text(since, style: .timer)
+                    .font(.system(.title, design: .rounded, weight: .semibold))
+                    .monospacedDigit()
+                HStack(spacing: 4) {
+                    Text("Today")
+                    TodayTotal(glance: glance, date: entry.date).monospacedDigit()
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            } else {
+                TodayTotal(glance: glance, date: entry.date)
+                    .font(.system(.title, design: .rounded, weight: .semibold))
+                    .monospacedDigit()
+                Text("Today")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            action(glance)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func title(_ glance: TimerGlance) -> some View {
+        switch glance.state {
+        case .running:
+            HStack(spacing: 6) {
+                ProjectDot(colour: glance.colour)
+                Text(glance.label ?? "Tracking").font(.headline).lineLimit(1)
+            }
+        case .elsewhere:
+            Label("On another device", systemImage: "laptopcomputer")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .idle:
+            Text("hiday").font(.headline)
+        }
+    }
+
+    @ViewBuilder
+    private func action(_ glance: TimerGlance) -> some View {
+        switch glance.state {
+        case .running:
+            Button(intent: StopTimerIntent()) {
+                Label("Stop", systemImage: "stop.fill").frame(maxWidth: .infinity)
+            }
+            .tint(.red)
+        case .idle where glance.canResume:
+            Button(intent: ResumeTimerIntent()) {
+                Label(glance.resumeLabel ?? "Start", systemImage: "play.fill")
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity)
+            }
+        case .idle:
+            // Choosing a Project happens in the app; tapping the widget opens it.
+            Text("Open hiday to start")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .elsewhere:
+            EmptyView()
+        }
+    }
+
+    // MARK: Lock Screen
+
+    @ViewBuilder
+    private func rectangular(_ glance: TimerGlance) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if glance.state == .running, let since = glance.runningSince {
+                Text(glance.label ?? "Tracking").font(.headline).lineLimit(1)
+                Text(since, style: .timer).monospacedDigit()
+            } else {
+                Text(glance.state == .elsewhere ? "hiday · other device" : "hiday").font(.headline)
+                HStack(spacing: 4) {
+                    Text("Today")
+                    TodayTotal(glance: glance, date: entry.date).monospacedDigit()
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func inline(_ glance: TimerGlance) -> some View {
+        if glance.state == .running, let since = glance.runningSince {
+            Text("\(glance.label ?? "Tracking") ") + Text(since, style: .timer)
+        } else if let from = glance.todayCountingFrom(at: entry.date) {
+            Text("Today ") + Text(from, style: .timer)
+        } else {
+            Text("Today \(DurationFormat.clock(glance.todaySeconds(at: entry.date)))")
+        }
+    }
+}
+
+extension TimerGlance {
+    /// Shown in the widget gallery and while a widget first loads.
+    static var sample: TimerGlance {
+        let now = Date.now
+        return TimerGlance(
+            state: .running, label: "Website", colour: "teal",
+            runningSince: now.addingTimeInterval(-47 * 60),
+            todaySeconds: 3 * 3600 + 12 * 60, todayAsOf: now, todayTicking: true,
+            dayEndsAt: now.addingTimeInterval(8 * 3600),
+            resumeLabel: "Website", canResume: true)
+    }
+}

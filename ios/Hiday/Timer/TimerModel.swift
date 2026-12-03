@@ -54,6 +54,10 @@ final class TimerModel {
     private let queue: TimerQueue
     private let snapshots: SnapshotStore
     private let locator: Locating
+    /// The widget, the Lock Screen and the Dynamic Island.
+    private let surfaces: TimerSurfacing
+    /// What they last showed, so they're only redrawn for a real change.
+    private var shownGlance: TimerGlance?
     /// The job site reminders last handed to iOS, so they're only replaced
     /// when something changed.
     private var plannedSiteReminders: [PlannedSiteReminder] = []
@@ -84,10 +88,12 @@ final class TimerModel {
         queueStore: PendingOpStore = FilePendingOpStore(url: AppFiles.pendingTimerOps),
         snapshots: SnapshotStore = FileSnapshotStore(),
         load: @escaping APIClient.Load = APIClient.overNetwork,
-        locator: Locating? = nil
+        locator: Locating? = nil,
+        surfaces: TimerSurfacing? = nil
     ) {
         self.session = session
         self.locator = locator ?? PhoneLocator()
+        self.surfaces = surfaces ?? LiveSurfaces(organisationName: session.organisationName)
         self.client = APIClient(
             baseURL: session.serverURL, deviceToken: session.deviceToken, load: load)
         self.queue = TimerQueue(store: queueStore, owner: session.owner)
@@ -118,6 +124,12 @@ final class TimerModel {
     /// device routes a pause is a stop, so "resume" is starting that again,
     /// as the desktop's play button does.
     var resumeProject: Project? { project(id: lastProjectId) }
+
+    /// Whether Play can start a timer without the person choosing anything:
+    /// the same rule as the screen's Play button, for the widget's too.
+    var canResume: Bool {
+        !isBlockedByAllowedApps && (!projectsEnabled || resumeProject != nil)
+    }
 
     /// A line for the top of the screen while offline, or nil.
     func connectionNotice(at now: Date = .now) -> String? {
@@ -362,19 +374,24 @@ final class TimerModel {
 
     /// Play with nothing running: the last Project and Task again, or a
     /// plain start when the organisation doesn't use Projects.
-    func resume() async {
+    ///
+    /// - Parameter refreshAfter: false from a Lock Screen or widget button,
+    ///   which iOS gives only a short time: the tap is sent, and the rest
+    ///   of the screen is read the next time the app opens.
+    func resume(refreshAfter: Bool = true) async {
+        guard canResume else { return }
         if projectsEnabled {
             guard let project = resumeProject else { return }
-            await start(projectId: project.id, taskId: lastTaskId)
+            await start(projectId: project.id, taskId: lastTaskId, refreshAfter: refreshAfter)
         } else {
-            await start(projectId: nil, taskId: nil)
+            await start(projectId: nil, taskId: nil, refreshAfter: refreshAfter)
         }
     }
 
     /// Records the start (and the stop of whatever was running) first, shows
     /// it, then sends it. Online it lands in a moment; offline it waits in
     /// the queue with the time it was pressed.
-    private func start(projectId: String?, taskId: String?) async {
+    private func start(projectId: String?, taskId: String?, refreshAfter: Bool = true) async {
         let at = serverNow()
         let now = Date.now
         let hold = locationHold()
@@ -390,18 +407,15 @@ final class TimerModel {
         lastTaskId = taskId
         afterTap()
 
-        await BackgroundWork.run {
-            if hold != nil { await self.locateTap(at: at) }
-            await self.refresh()
-        }
+        await send(heldFor: hold, tappedAt: at, refreshAfter: refreshAfter)
         // Asked once the tap is recorded and sent, so the system prompt never
-        // delays the instant it records.
-        if asksForNotificationPermission {
+        // delays the instant it records. Never from a Lock Screen button.
+        if asksForNotificationPermission && refreshAfter {
             await TimerReminders.requestPermission()
         }
     }
 
-    func stop() async {
+    func stop(refreshAfter: Bool = true) async {
         guard let running else { return }
         let at = serverNow()
         let hold = locationHold()
@@ -410,9 +424,20 @@ final class TimerModel {
         self.running = nil
         afterTap()
 
+        await send(heldFor: hold, tappedAt: at, refreshAfter: refreshAfter)
+    }
+
+    /// Sends the tap just recorded — after its location, if one is being
+    /// taken — and then re-reads the screen, unless `refreshAfter` is false.
+    private func send(heldFor hold: TimeInterval?, tappedAt at: Date, refreshAfter: Bool) async {
         await BackgroundWork.run {
             if hold != nil { await self.locateTap(at: at) }
-            await self.refresh()
+            if refreshAfter {
+                await self.refresh()
+            } else {
+                _ = await self.flushQueue()
+                self.saveSnapshot()
+            }
         }
     }
 
@@ -472,9 +497,48 @@ final class TimerModel {
         Date.now.addingTimeInterval(serverOffset)
     }
 
+    // MARK: Widget and Lock Screen
+
+    /// What the widget and the Lock Screen should show now.
+    var glance: TimerGlance {
+        let now = Date.now
+        let state: TimerGlance.State = running != nil ? .running : elsewhereRunning ? .elsewhere : .idle
+        return TimerGlance(
+            state: state,
+            label: running.map { projectsEnabled ? label(for: $0) : "Tracking" },
+            colour: running.flatMap { project(id: $0.projectId)?.colour },
+            runningSince: running?.startedAt,
+            todaySeconds: clock.todaySeconds(at: now),
+            todayAsOf: now,
+            todayTicking: clock.isTicking,
+            dayEndsAt: dayEnd(),
+            resumeLabel: canResume && projectsEnabled ? resumeProject?.name : nil,
+            canResume: canResume)
+    }
+
+    /// Redraws the widget and the Lock Screen if what they show changed —
+    /// or regardless, with `force`, when the app comes on screen (the only
+    /// time iOS lets it start a Live Activity).
+    func showGlance(force: Bool = false) {
+        let glance = glance
+        if !force, let shownGlance, !glance.differsMeaningfully(from: shownGlance) { return }
+        shownGlance = glance
+        surfaces.show(glance)
+    }
+
+    /// When today ends in the organisation's zone. 36 hours on from the
+    /// start of today always lands in tomorrow, even across a clock change.
+    private func dayEnd() -> Date {
+        let today = dayStart == .distantPast
+            ? DayBoundary.startOfDay(containing: serverNow(), in: organisationZone)
+            : dayStart
+        return DayBoundary.startOfDay(containing: today.addingTimeInterval(36 * 3600), in: organisationZone)
+    }
+
     // MARK: Offline snapshot
 
     private func saveSnapshot() {
+        defer { showGlance() }
         snapshots.save(OfflineSnapshot(
             owner: session.owner,
             savedAt: .now,
@@ -529,6 +593,7 @@ final class TimerModel {
         isLoaded = true
         updateReminders()
         updateSiteReminders()
+        showGlance()
     }
 
     // MARK: Errors and reachability
@@ -556,6 +621,8 @@ final class TimerModel {
     private func signedOut(message: String) {
         TimerReminders.cancelAll()
         JobSiteReminders.cancelAll()
+        surfaces.clear()
+        shownGlance = nil
         onSignedOut?(message)
     }
 }
