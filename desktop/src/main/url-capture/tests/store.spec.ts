@@ -1,8 +1,9 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import Database from 'better-sqlite3';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { MIGRATIONS, runMigrations } from '../migrations';
 import { UrlSessionStore } from '../store';
 import type { UrlSession } from '../session-types';
 
@@ -43,7 +44,7 @@ function makeSession(overrides: Partial<UrlSession> = {}): UrlSession {
 
 describe('UrlSessionStore — migrations', () => {
   it('runs forward cleanly from an empty database', () => {
-    const raw = new Database(dbPath);
+    const raw = new DatabaseSync(dbPath);
     const migrationIds = raw
       .prepare('SELECT id FROM schema_migrations')
       .all()
@@ -58,6 +59,30 @@ describe('UrlSessionStore — migrations', () => {
       expect.arrayContaining(['id', 'url', 'host', 'source', 'confidence', 'synced_at']),
     );
     raw.close();
+  });
+
+  it('rolls a failing migration back entirely — no half-applied schema, no ledger row', () => {
+    const failing = {
+      id: '9999_failing',
+      up: (db: DatabaseSync) => {
+        db.exec('CREATE TABLE half_applied (id TEXT)');
+        throw new Error('boom');
+      },
+    };
+    MIGRATIONS.push(failing);
+    const raw = new DatabaseSync(dbPath);
+    try {
+      expect(() => runMigrations(raw)).toThrow('boom');
+      const tables = raw
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'half_applied'")
+        .all();
+      expect(tables).toEqual([]);
+      const ledger = raw.prepare("SELECT id FROM schema_migrations WHERE id = '9999_failing'").all();
+      expect(ledger).toEqual([]);
+    } finally {
+      MIGRATIONS.pop();
+      raw.close();
+    }
   });
 
   it('is idempotent — reopening an existing database does not re-run migrations', () => {

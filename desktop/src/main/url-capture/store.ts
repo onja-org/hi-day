@@ -1,5 +1,5 @@
 import { existsSync, rmSync } from 'node:fs';
-import Database from 'better-sqlite3';
+import { DatabaseSync } from 'node:sqlite';
 import { runMigrations } from './migrations';
 import type { UrlSession } from './session-types';
 
@@ -58,24 +58,36 @@ function toRow(raw: UrlSessionRawRow): UrlSessionRow {
 
 type Log = (line: string) => void;
 
-/** What SQLite says about a file that is not, or is no longer, a database. */
+const SQLITE_CORRUPT = 11;
+const SQLITE_NOTADB = 26;
+
+/**
+ * What SQLite says about a file that is not, or is no longer, a database.
+ * node:sqlite reports SQLite's own result code as a number in `errcode`,
+ * possibly an extended one (`SQLITE_CORRUPT_INDEX` and the like), whose
+ * low byte is the primary code.
+ */
 function isCorruption(error: unknown): boolean {
-  const code = (error as { code?: unknown } | null)?.code;
-  return code === 'SQLITE_CORRUPT' || code === 'SQLITE_NOTADB';
+  const errcode = (error as { errcode?: unknown } | null)?.errcode;
+  if (typeof errcode !== 'number') return false;
+  const primary = errcode & 0xff;
+  return primary === SQLITE_CORRUPT || primary === SQLITE_NOTADB;
 }
 
 function describeError(error: unknown): string {
-  const code = (error as { code?: unknown } | null)?.code;
+  const errstr = (error as { errstr?: unknown } | null)?.errstr;
   const message = error instanceof Error ? error.message : String(error);
-  return typeof code === 'string' ? `${code}: ${message}` : message;
+  return typeof errstr === 'string' && !message.includes(errstr)
+    ? `${errstr}: ${message}`
+    : message;
 }
 
-function openAt(dbPath: string): Database.Database {
-  // The native addon loads here, not at import — so an addon built for the
-  // wrong Electron is an error a caller can catch, not a crash at startup.
-  const db = new Database(dbPath);
+function openAt(dbPath: string): DatabaseSync {
+  // 5s busy timeout: node:sqlite defaults to 0 (fail immediately on a
+  // locked database), unlike the better-sqlite3 binding this replaced.
+  const db = new DatabaseSync(dbPath, { timeout: 5000 });
   try {
-    db.pragma('journal_mode = WAL');
+    db.exec('PRAGMA journal_mode = WAL');
     runMigrations(db);
     return db;
   } catch (error) {
@@ -110,7 +122,7 @@ export function deleteUrlSessionFiles(dbPath: string, log: Log = console.warn): 
  * NULL` filter keeps open sessions out of any sync.
  */
 export class UrlSessionStore {
-  private readonly db: Database.Database;
+  private readonly db: DatabaseSync;
 
   /**
    * @param owner Who is logged in (session-owner.ts). Every session
@@ -125,9 +137,9 @@ export class UrlSessionStore {
     try {
       this.db = openAt(dbPath);
     } catch (error) {
-      // Anything else — an addon built for the wrong Electron, no
-      // permission — says nothing about the file, which may hold sessions
-      // not yet sent. The caller decides; the file is left alone.
+      // Anything else — no permission, a locked or read-only disk — says
+      // nothing about the file, which may hold sessions not yet sent. The
+      // caller decides; the file is left alone.
       if (!isCorruption(error)) throw error;
       // A corrupt file threw here on every launch, before the window
       // opened. What it held can never be read, let alone sent.
@@ -145,7 +157,7 @@ export class UrlSessionStore {
     if (!existsSync(dbPath)) return 0;
     const store = new UrlSessionStore(dbPath);
     try {
-      return store.db.prepare('DELETE FROM url_sessions').run().changes;
+      return Number(store.db.prepare('DELETE FROM url_sessions').run().changes);
     } finally {
       store.close();
     }
@@ -199,9 +211,9 @@ export class UrlSessionStore {
    */
   discardOtherOwners(): number {
     if (!this.isOpen) return 0;
-    return this.db
-      .prepare('DELETE FROM url_sessions WHERE owner IS NOT ?')
-      .run(this.owner).changes;
+    return Number(
+      this.db.prepare('DELETE FROM url_sessions WHERE owner IS NOT ?').run(this.owner).changes,
+    );
   }
 
   /**
@@ -225,7 +237,7 @@ export class UrlSessionStore {
    * sent again next time, and the server's upsert absorbs the repeat.
    */
   private get isOpen(): boolean {
-    return this.db.open;
+    return this.db.isOpen;
   }
 
   upsert(session: UrlSession): void {
@@ -287,7 +299,7 @@ export class UrlSessionStore {
         `SELECT COUNT(*) AS count FROM url_sessions
          WHERE ended_at IS NOT NULL AND synced_at IS NULL AND owner IS ?`,
       )
-      .get(this.owner) as { count: number };
+      .get(this.owner) as unknown as { count: number };
     return row.count;
   }
 
@@ -300,7 +312,7 @@ export class UrlSessionStore {
          ORDER BY ended_at ASC
          LIMIT ?`,
       )
-      .all(this.owner, limit) as UrlSessionRawRow[];
+      .all(this.owner, limit) as unknown as UrlSessionRawRow[];
     return rows.map(toRow);
   }
 
@@ -317,11 +329,11 @@ export class UrlSessionStore {
     const result = this.db
       .prepare('DELETE FROM url_sessions WHERE ended_at IS NOT NULL AND ended_at < ?')
       .run(cutoffWallClockMs);
-    return result.changes;
+    return Number(result.changes);
   }
 
   getById(id: string): UrlSessionRow | null {
-    const row = this.db.prepare('SELECT * FROM url_sessions WHERE id = ?').get(id) as
+    const row = this.db.prepare('SELECT * FROM url_sessions WHERE id = ?').get(id) as unknown as
       | UrlSessionRawRow
       | undefined;
     return row ? toRow(row) : null;

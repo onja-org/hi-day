@@ -1653,8 +1653,8 @@ async function registerIpcHandlers(): Promise<void> {
         ),
       );
     } catch (error) {
-      // Its database could not be opened: the native addon built for
-      // another Electron, or no permission. This runs on every capture
+      // Its database could not be opened: no permission, or a disk it
+      // cannot write to. This runs on every capture
       // settings poll and, for a returning session, before the window
       // opens — throwing crashed the app on every launch. URL capture
       // stays off until the next login; the file is left alone, since it
