@@ -229,7 +229,8 @@ switch that stops every upload is one the person being tracked could flip.
 token can send a start up to 30 days back. Refusing that would refuse real offline hours, so the
 server records `TimeEntry.reportedLateSeconds` when a Device's time reaches it more than 15 minutes
 (or the organisation's idle threshold) after the time it claims. The web timesheet tags those
-entries and can filter to them. The queue itself is encrypted at rest with `safeStorage`, which
+entries and can filter to them. An idle prompt answered more than 15 minutes late is tagged too,
+since its restart is dated back to when the person returned. The queue itself is encrypted at rest with `safeStorage`, which
 stops a hand edit but not someone who can reach the keychain.
 
 ## Not done here

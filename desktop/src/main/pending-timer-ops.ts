@@ -11,10 +11,11 @@ const PLAIN_FILE_NAME = 'pending-timer-ops.json';
 /** The queue encrypted by a `QueueSealer`. */
 const SEALED_FILE_NAME = 'pending-timer-ops.dat';
 /**
- * Present once this install has kept its queue sealed. A plain file found
- * after that wasn't written by this app (it writes sealed from then on), so
- * it is set aside rather than replayed. Before that, it is the queue an
- * older version left, and moving it across is what keeps those hours.
+ * Present while this install keeps its queue sealed. A plain file found
+ * then wasn't written by this app, so it is set aside rather than
+ * replayed. Without the marker, the plain file is the queue an older
+ * version left, or one a launch that couldn't seal wrote (see
+ * `forgetSealing`), and moving it across is what keeps those hours.
  */
 const SEALED_MARKER_NAME = 'pending-timer-ops.sealed';
 
@@ -337,11 +338,25 @@ export class PendingTimerOps {
     return owner ? { ...op, owner } : op;
   }
 
+  /**
+   * A launch that can't seal writes plain JSON, so the next one that can
+   * must bring that file across, not set it aside as planted. Linux can do
+   * this between launches (a keyring not yet unlocked at login). Dropping
+   * the marker costs a forger nothing they couldn't get by disabling the
+   * keyring for a launch, which is about as hard as reading the keychain.
+   */
+  private forgetSealing(): void {
+    if (!this.sealer) return;
+    const marker = this.path(SEALED_MARKER_NAME);
+    if (existsSync(marker)) unlinkSync(marker);
+  }
+
   private loadAll(): PendingOp[] {
     if (this.sealing) {
       this.adoptPlainFile();
       return this.readSealed();
     }
+    this.forgetSealing();
     try {
       if (!existsSync(this.filePath)) return [];
       return this.parse(readFileSync(this.filePath, 'utf-8'));
@@ -397,6 +412,7 @@ export class PendingTimerOps {
       return;
     }
     const json = JSON.stringify(ops);
+    if (!this.sealing) this.forgetSealing();
     writeFileSync(
       this.filePath,
       this.sealing && this.sealer ? this.sealer.seal(json) : Buffer.from(json, 'utf-8'),

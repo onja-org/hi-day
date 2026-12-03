@@ -132,7 +132,7 @@ export function TimesheetEntryRow({
           </span>
           {lateLabel && (
             <span
-              title="This time reached the server after it happened, usually because the desktop app was offline. Worth checking against screenshots and activity."
+              title="This time reached the server after it happened: the desktop app was offline, or an idle prompt was answered late. Worth checking against screenshots and activity."
               className="rounded-full bg-cream px-2 py-0.5 text-xs text-primary-dark"
             >
               {lateLabel}

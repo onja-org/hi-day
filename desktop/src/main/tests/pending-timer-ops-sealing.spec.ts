@@ -106,6 +106,17 @@ describe('PendingTimerOps with a sealer', () => {
     expect(readdirSync(dir).some((name) => name.startsWith('pending-timer-ops.dat.set-aside-'))).toBe(true);
   });
 
+  /** Linux: a launch before the keyring is unlocked, then one after. */
+  it('keeps hours queued during a launch that could not encrypt', async () => {
+    expect(ops().load()).toEqual([]);
+    const plainLaunch = ops(fakeSealer(false));
+    plainLaunch.remember(entry);
+    await plainLaunch.pause('t', client());
+
+    expect(ops().load()).toMatchObject([{ type: 'stop', entryId: 'e1' }]);
+    expect(existsSync(join(dir, 'pending-timer-ops.json'))).toBe(false);
+  });
+
   it('stays plain on a machine that cannot encrypt, as the session does', async () => {
     const queue = ops(fakeSealer(false));
     queue.remember(entry);

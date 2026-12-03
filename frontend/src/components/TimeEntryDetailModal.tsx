@@ -124,9 +124,9 @@ export function TimeEntryDetailModal({
         </p>
         {lateLabel && (
           <p className="text-xs text-slate-900/60">
-            This time reached the server after it happened, usually because the
-            desktop app was offline. Worth checking against screenshots and
-            activity.
+            This time reached the server after it happened: the desktop app
+            was offline, or an idle prompt was answered late. Worth checking
+            against screenshots and activity.
           </p>
         )}
 
