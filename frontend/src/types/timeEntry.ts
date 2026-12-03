@@ -28,6 +28,14 @@ export type TimeEntry = {
   pausedSeconds: number;
 };
 
+/** A phone's position at a start or stop, and the Job site it fell in. */
+export type LocationStamp = {
+  latitude: number;
+  longitude: number;
+  accuracyMeters: number;
+  jobSiteName: string | null;
+};
+
 export type PauseSpan = {
   pausedAt: string;
   /** null while this particular span is still open (currently paused). */
@@ -73,6 +81,10 @@ export type TimeEntryListItem = TimeEntry & {
    * from a backend that predates the setting reads as "recorded".
    */
   activityRecorded?: boolean;
+  /** Where the phone was when the timer started and stopped, or null.
+   * Optional so a backend that predates phone location reads as none. */
+  startLocation?: LocationStamp | null;
+  stopLocation?: LocationStamp | null;
   /** Whether the viewer can edit *and split* this entry — admin only. */
   canEdit: boolean;
   /** Whether the viewer can delete it — their own always, anyone's if an
