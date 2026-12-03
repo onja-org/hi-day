@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">hiday</string>
+    <string name="channel_reminders">Timer reminders</string>
+    <string name="reminder_title">Your timer is still running</string>
+    <string name="reminder_body">%1$s has been running for %2$d hours. Still working? Open hiday to stop it.</string>
+</resources>
