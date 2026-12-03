@@ -45,6 +45,7 @@ describe('ResolverOrchestrator', () => {
       heartbeatIntervalMs: 10_000, // only the immediate post-focus resolve matters for this test
       logger: () => undefined,
     });
+    orchestrator.setTimerRunning(true);
     orchestrator.start();
 
     const focusChanged = await waitFor(() => events.find((e) => e.type === 'focusChanged'));
@@ -76,6 +77,7 @@ describe('ResolverOrchestrator', () => {
       identifyBrowser: (app) => (app === 'Google Chrome' ? 'chrome' : null),
       platformSource: 'atspi',
     });
+    orchestrator.setTimerRunning(true);
     orchestrator.start();
 
     const unreadable = await waitFor(() => events.find((e) => e.type === 'urlUnreadable'));
@@ -100,6 +102,7 @@ describe('ResolverOrchestrator', () => {
       heartbeatIntervalMs: 10_000,
       logger: () => undefined,
     });
+    orchestrator.setTimerRunning(true);
     orchestrator.start();
 
     await waitFor(() => events.find((e) => e.type === 'focusChanged' && e.target?.pid === 333));
@@ -118,6 +121,7 @@ describe('ResolverOrchestrator', () => {
       heartbeatIntervalMs: 30, // fast enough to reach the fixture's 2nd (garbage) resolve rule
       logger: () => undefined,
     });
+    orchestrator.setTimerRunning(true);
     orchestrator.start();
 
     // Wait for the first (valid) urlResolved, then the heartbeat's next
@@ -143,6 +147,7 @@ describe('ResolverOrchestrator', () => {
       logger: () => undefined,
       debugSink: { record: (entry) => debugRecords.push(entry) },
     });
+    orchestrator.setTimerRunning(true);
     orchestrator.start();
 
     await waitFor(() => events.find((e) => e.type === 'urlResolved'));
@@ -155,5 +160,77 @@ describe('ResolverOrchestrator', () => {
     expect(rejected).toBeDefined();
     expect(rejected?.normalized).toBeUndefined();
     expect(rejected?.raw).toBe('how do I center a div');
+  });
+
+  describe('off the clock', () => {
+    function happyPath(overrides: Partial<ConstructorParameters<typeof ResolverOrchestrator>[0]> = {}) {
+      const events: EngineEvent[] = [];
+      const debugRecords: DebugRecord[] = [];
+      orchestrator = new ResolverOrchestrator({
+        spawnConfig: {
+          command: process.execPath,
+          args: [mockResolverPath, join(fixturesDir, 'orchestrator-happy-path.json')],
+        },
+        reportEvent: (event) => events.push(event),
+        heartbeatIntervalMs: 30,
+        logger: () => undefined,
+        debugSink: { record: (entry) => debugRecords.push(entry) },
+        ...overrides,
+      });
+      return { subject: orchestrator, events, debugRecords };
+    }
+
+    it('reads no address bar while the timer is stopped, but keeps hearing about focus', async () => {
+      const { subject, events, debugRecords } = happyPath();
+      subject.start();
+
+      await waitFor(() => events.find((e) => e.type === 'focusChanged'));
+      await new Promise((r) => setTimeout(r, 120)); // several heartbeat intervals
+
+      expect(debugRecords).toEqual([]); // not a single resolve was sent
+      expect(events.some((e) => e.type === 'urlResolved')).toBe(false);
+    });
+
+    it('reads the window already in front as soon as the timer starts', async () => {
+      const { subject, events } = happyPath();
+      subject.start();
+      await waitFor(() => events.find((e) => e.type === 'focusChanged'));
+
+      subject.setTimerRunning(true);
+
+      const urlResolved = await waitFor(() => events.find((e) => e.type === 'urlResolved'));
+      expect(urlResolved).toMatchObject({ pid: 111, url: 'https://example.com/a' });
+    });
+
+    it('stops reading once the timer stops', async () => {
+      const { subject, events, debugRecords } = happyPath();
+      subject.setTimerRunning(true);
+      subject.start();
+      await waitFor(() => events.find((e) => e.type === 'urlResolved'));
+
+      subject.setTimerRunning(false);
+      await new Promise((r) => setTimeout(r, 40)); // let a read already out settle
+      const readsAtStop = debugRecords.length;
+      await new Promise((r) => setTimeout(r, 120));
+
+      expect(debugRecords).toHaveLength(readsAtStop);
+    });
+
+    it('runs a polling side-car only while the timer runs, when asked to', async () => {
+      const { subject, events } = happyPath({ runOnlyWhileTimerRuns: true });
+      subject.start();
+      await new Promise((r) => setTimeout(r, 120));
+
+      expect(events).toEqual([]); // never spawned: no focus, no reads
+      expect(subject.healthSnapshot().lastReadyAt).toBeNull();
+
+      subject.setTimerRunning(true);
+      await waitFor(() => events.find((e) => e.type === 'urlResolved'));
+
+      subject.setTimerRunning(false);
+      const eventsAtStop = events.length;
+      await new Promise((r) => setTimeout(r, 120));
+      expect(events).toHaveLength(eventsAtStop);
+    });
   });
 });
