@@ -459,7 +459,7 @@ export class PendingTimerOps {
         }
 
         this.progressed();
-        if (result.ok && result.data && !result.data.endedAt) {
+        if (result.ok && result.data && !result.data.endedAt && this.stillRunning(op)) {
           this.running.write(result.data);
         }
         // A rejection the server will give again however many times it is
@@ -502,6 +502,23 @@ export class PendingTimerOps {
     const all = this.loadAll();
     if (all.every((op) => op.opId)) return;
     this.save(all.map((op) => (op.opId ? op : { ...op, opId: randomUUID() })));
+  }
+
+  /**
+   * Whether the entry a queued start stands for is still the one believed
+   * to be running. A start's answer can arrive long after it was sent —
+   * the flush stalls while a lid closes — and by then `pauseDurably` may
+   * have ended that entry or a switch replaced it. Writing the answer back
+   * regardless put a timer the server had stopped back on the clock, and
+   * waking offline with the stop still queued, the app trusted it: the
+   * timer ticked and capture resumed over the sleep.
+   *
+   * Starts queued before they carried a local id have nothing to compare,
+   * and keep the old behaviour.
+   */
+  private stillRunning(op: PendingOp): boolean {
+    if (op.type !== 'start' || !op.localEntryId) return true;
+    return this.running.read()?.id === op.localEntryId;
   }
 
   /** Points every queued stop of an offline-started entry at the server's id for it. */
