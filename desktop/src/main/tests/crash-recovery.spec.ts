@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TimeEntry } from '../api-client';
 import {
+  clearRelaunchHistory,
   createFatalErrorHandler,
   loadRelaunchHistory,
   pruneToWindow,
@@ -141,6 +142,37 @@ describe('createFatalErrorHandler', () => {
 
     expect(deps.relaunch).not.toHaveBeenCalled();
     expect(deps.exit).toHaveBeenCalledWith(1);
+  });
+
+  it('hands a crash loop to whoever tells the person, instead of exiting in silence', () => {
+    writeFileSync(
+      join(userDataDir, 'crash-relaunch-history.json'),
+      JSON.stringify([70_000, 80_000, 90_000]),
+    );
+    const crashLoop = vi.fn();
+    const deps = {
+      userDataDir: () => userDataDir,
+      now: () => 100_000,
+      log: vi.fn(),
+      relaunch: vi.fn(),
+      exit: vi.fn(),
+      crashLoop,
+    };
+
+    createFatalErrorHandler(deps)('exception', new Error('boom'));
+
+    expect(crashLoop).toHaveBeenCalledTimes(1);
+    expect(deps.relaunch).not.toHaveBeenCalled();
+    expect(deps.exit).not.toHaveBeenCalled();
+  });
+
+  it("forgets the relaunches once the person asks to try again", () => {
+    recordRelaunch(userDataDir, 90_000);
+
+    clearRelaunchHistory(userDataDir);
+
+    expect(loadRelaunchHistory(userDataDir)).toEqual([]);
+    expect(shouldRelaunch(loadRelaunchHistory(userDataDir), 100_000)).toBe(true);
   });
 
   // The reported bug's second half: the handler used to pause the running

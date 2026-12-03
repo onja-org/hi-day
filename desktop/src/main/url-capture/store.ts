@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import Database from 'better-sqlite3';
 import { runMigrations } from './migrations';
 import type { UrlSession } from './session-types';
@@ -56,6 +56,53 @@ function toRow(raw: UrlSessionRawRow): UrlSessionRow {
   };
 }
 
+type Log = (line: string) => void;
+
+/** What SQLite says about a file that is not, or is no longer, a database. */
+function isCorruption(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === 'SQLITE_CORRUPT' || code === 'SQLITE_NOTADB';
+}
+
+function describeError(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  const message = error instanceof Error ? error.message : String(error);
+  return typeof code === 'string' ? `${code}: ${message}` : message;
+}
+
+function openAt(dbPath: string): Database.Database {
+  // The native addon loads here, not at import — so an addon built for the
+  // wrong Electron is an error a caller can catch, not a crash at startup.
+  const db = new Database(dbPath);
+  try {
+    db.pragma('journal_mode = WAL');
+    runMigrations(db);
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+/**
+ * Deletes the database at `dbPath` with its journal files. Never throws:
+ * what it reports is how it went. Deleted, never moved aside — these are
+ * somebody's browsing history, and a copy nothing cleans up would outlive
+ * every sign-out on a shared machine.
+ */
+export function deleteUrlSessionFiles(dbPath: string, log: Log = console.warn): boolean {
+  let deleted = true;
+  for (const path of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
+    try {
+      rmSync(path, { force: true });
+    } catch (error) {
+      deleted = false;
+      log(`[url-capture] could not delete ${path} (${describeError(error)})`);
+    }
+  }
+  return deleted;
+}
+
 /**
  * The durable local queue for UrlSessions. Every engine output upserts here,
  * not just closed ones, so a reopened session is marked pending again for
@@ -73,10 +120,21 @@ export class UrlSessionStore {
   constructor(
     dbPath: string,
     private readonly owner: string | null = null,
+    log: Log = console.warn,
   ) {
-    this.db = new Database(dbPath);
-    this.db.pragma('journal_mode = WAL');
-    runMigrations(this.db);
+    try {
+      this.db = openAt(dbPath);
+    } catch (error) {
+      // Anything else — an addon built for the wrong Electron, no
+      // permission — says nothing about the file, which may hold sessions
+      // not yet sent. The caller decides; the file is left alone.
+      if (!isCorruption(error)) throw error;
+      // A corrupt file threw here on every launch, before the window
+      // opened. What it held can never be read, let alone sent.
+      log(`[url-capture] ${dbPath} is corrupt (${describeError(error)}); deleting it and starting empty`);
+      deleteUrlSessionFiles(dbPath, log);
+      this.db = openAt(dbPath);
+    }
   }
 
   /**
@@ -90,6 +148,47 @@ export class UrlSessionStore {
       return store.db.prepare('DELETE FROM url_sessions').run().changes;
     } finally {
       store.close();
+    }
+  }
+
+  /**
+   * `discardAllAt` that never throws, for sign-out — which runs inside the
+   * handler for a revoked session, where a throw crashed the app. It is
+   * also the privacy delete for a shared machine, so when the database
+   * cannot be opened to empty it, the files themselves go. Returns how
+   * many sessions were discarded, or null when that could not be counted.
+   */
+  static forgetAllAt(dbPath: string, log: Log = console.warn): number | null {
+    try {
+      return UrlSessionStore.discardAllAt(dbPath);
+    } catch (error) {
+      log(`[url-capture] could not open ${dbPath} to empty it (${describeError(error)}); deleting the file`);
+      deleteUrlSessionFiles(dbPath, log);
+      return null;
+    }
+  }
+
+  /**
+   * As `forgetAllAt`, for a login: deletes every session not captured by
+   * `owner`. Without a working database to ask, the whole file goes — any
+   * of it could be somebody else's.
+   */
+  static forgetOtherOwnersAt(
+    dbPath: string,
+    owner: string,
+    log: Log = console.warn,
+  ): number | null {
+    try {
+      const store = new UrlSessionStore(dbPath, owner, log);
+      try {
+        return store.discardOtherOwners();
+      } finally {
+        store.close();
+      }
+    } catch (error) {
+      log(`[url-capture] could not open ${dbPath} to clear other logins' sessions (${describeError(error)}); deleting the file`);
+      deleteUrlSessionFiles(dbPath, log);
+      return null;
     }
   }
 
