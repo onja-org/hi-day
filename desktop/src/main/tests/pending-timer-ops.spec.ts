@@ -144,6 +144,28 @@ describe('PendingTimerOps', () => {
       expect(ops.current()).toBeNull();
     });
 
+    // A status poll asked before the lid closed answers "running" after
+    // it: main must be able to tell that answer is out of date.
+    it('marks a status answer asked before the lid closed as out of date', async () => {
+      const ops = new PendingTimerOps(dir);
+      ops.remember(onServer);
+      const mark = ops.localChangeMark();
+
+      await ops.pauseDurably('t', client());
+
+      expect(ops.changedSince(mark)).toBe(true);
+    });
+
+    it("does not count the server's own answers as a change", () => {
+      const ops = new PendingTimerOps(dir);
+      const mark = ops.localChangeMark();
+
+      ops.remember(onServer);
+      ops.remember(null);
+
+      expect(ops.changedSince(mark)).toBe(false);
+    });
+
     it('keeps the stop queued, and nothing running, if the server goes away again', async () => {
       const ops = new PendingTimerOps(dir);
       await ops.start('t', 'p1', null, client());
