@@ -52,6 +52,7 @@ interface RecoveredTimer {
 }
 import { allowedAppsNotice } from "./allowed-apps-notice";
 import { CaptureSettingsGate } from "./capture-settings-gate";
+import { CaptureTrustWatch, urlCaptureWanted } from "./capture-trust";
 import { getOrCreateDeviceFingerprint } from "./device-identity";
 import { recordingIndicatorFor } from "./recording-indicator";
 import { registerAppImageSchemeHandler } from "./linux-scheme-handler";
@@ -1503,8 +1504,16 @@ async function registerIpcHandlers(): Promise<void> {
   screen.on("display-removed", announceScreensChanged);
   screen.on("display-metrics-changed", announceScreensChanged);
 
+  // Started below, once the gates exist. Needed because nothing else
+  // re-applies them while offline — see `CaptureTrustWatch`.
+  const captureTrustWatch = new CaptureTrustWatch({
+    allowed: captureAllowed,
+    reapply: () => recomputeSampling(),
+  });
+
   function recomputeSampling(): void {
     const mayCapture = captureAllowed();
+    captureTrustWatch.applied(mayCapture);
     if (appUrlTracking !== "off" && timerRunning && mayCapture) {
       windowSampler.start();
     } else {
@@ -1560,7 +1569,7 @@ async function registerIpcHandlers(): Promise<void> {
       screenshotSampler.stop();
     }
 
-    syncUrlCapture();
+    syncUrlCapture(mayCapture);
   }
 
   /**
@@ -1568,13 +1577,14 @@ async function registerIpcHandlers(): Promise<void> {
    * handlers, so that flipping "Track apps & URLs" takes effect on the
    * gate's next poll instead of only at the next sign-in. The service
    * handles timer state itself (`setTimerRunning`), so this decides only
-   * whether it exists at all.
+   * whether it exists at all — including past the offline cutoff, like
+   * the other capture.
    */
-  function syncUrlCapture(): void {
+  function syncUrlCapture(mayCapture: boolean): void {
     const session = authStore.load();
-    const wanted = appUrlTracking === "apps_urls" && session !== null;
+    const wanted = urlCaptureWanted(appUrlTracking, session !== null, mayCapture);
 
-    if (!wanted) {
+    if (!wanted || !session) {
       stopUrlCapture();
       return;
     }
@@ -1997,6 +2007,7 @@ async function registerIpcHandlers(): Promise<void> {
   captureSettingsGate.start();
   timerStatusGate.holdWhile(() => pendingOps.hasPending());
   timerStatusGate.start();
+  captureTrustWatch.start();
   setInterval(() => void reminderTick(), REMINDER_TICK_MS);
 
   // Set once a pairing request is started, cleared once it's claimed or
