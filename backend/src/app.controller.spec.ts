@@ -6,6 +6,7 @@ import {
   AppService,
   HEALTH_DATABASE_TIMEOUT_MS,
   HEALTH_STORAGE_CACHE_MS,
+  HEALTH_STORAGE_FAILURE_CACHE_MS,
 } from './app.service';
 import { ScreenshotStorageService } from './screenshots/services/screenshot-storage.service';
 
@@ -117,7 +118,7 @@ describe('AppController', () => {
       expect(storage.probeWrite).toHaveBeenCalledTimes(2);
     });
 
-    it('keeps a failure for the same minute, then asks again', async () => {
+    it('keeps a failure only briefly, so one blip cannot answer two status checks', async () => {
       jest.useFakeTimers();
       storage.probeWrite.mockRejectedValueOnce(new Error('down'));
 
@@ -127,11 +128,15 @@ describe('AppController', () => {
       await expect(appController.getStorageHealth()).rejects.toBeInstanceOf(
         ServiceUnavailableException,
       );
+      expect(storage.probeWrite).toHaveBeenCalledTimes(1);
 
-      jest.advanceTimersByTime(HEALTH_STORAGE_CACHE_MS);
+      jest.advanceTimersByTime(HEALTH_STORAGE_FAILURE_CACHE_MS);
       await expect(appController.getStorageHealth()).resolves.toMatchObject({
         status: 'ok',
       });
+      expect(HEALTH_STORAGE_FAILURE_CACHE_MS).toBeLessThan(
+        HEALTH_STORAGE_CACHE_MS / 2,
+      );
     });
   });
 });

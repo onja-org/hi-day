@@ -17,6 +17,14 @@ export const HEALTH_STORAGE_TIMEOUT_MS = 5_000;
  */
 export const HEALTH_STORAGE_CACHE_MS = 60_000;
 
+/**
+ * A failure is kept for much less. The status page checks every minute
+ * and needs two failures in a row before it reports an outage; a failure
+ * kept for the full minute could answer both checks, so one storage blip
+ * would count twice.
+ */
+export const HEALTH_STORAGE_FAILURE_CACHE_MS = 15_000;
+
 export interface StorageHealth {
   /** `not_configured`: this install has no screenshot storage at all. */
   status: 'ok' | 'not_configured';
@@ -28,8 +36,11 @@ type StorageAnswer = { ok: true; health: StorageHealth } | { ok: false };
 @Injectable()
 export class AppService {
   private readonly logger = new Logger(AppService.name);
-  private storageAnswer: { at: number; answer: Promise<StorageAnswer> } | null =
-    null;
+  private storageAnswer: {
+    at: number;
+    answer: Promise<StorageAnswer>;
+    keepMs: number;
+  } | null = null;
 
   constructor(
     private readonly dataSource: DataSource,
@@ -92,13 +103,17 @@ export class AppService {
     const now = Date.now();
     if (
       this.storageAnswer &&
-      now - this.storageAnswer.at < HEALTH_STORAGE_CACHE_MS
+      now - this.storageAnswer.at < this.storageAnswer.keepMs
     ) {
       return this.storageAnswer.answer;
     }
     // Shared while in flight too, so a burst of requests makes one write.
     const answer = this.askStorage();
-    this.storageAnswer = { at: now, answer };
+    const entry = { at: now, answer, keepMs: HEALTH_STORAGE_CACHE_MS };
+    void answer.then((result) => {
+      if (!result.ok) entry.keepMs = HEALTH_STORAGE_FAILURE_CACHE_MS;
+    });
+    this.storageAnswer = entry;
     return answer;
   }
 
