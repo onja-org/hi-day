@@ -332,6 +332,35 @@ export class PendingTimerOps {
     this.running.write(entry);
   }
 
+  /**
+   * Counts every change this device makes to what it believes is running —
+   * a press, a queued action, a flush naming an entry — but not `remember`,
+   * which only repeats what the server said.
+   */
+  private localChanges = 0;
+
+  private setRunning(entry: TimeEntry | null): void {
+    this.localChanges += 1;
+    this.running.write(entry);
+  }
+
+  /** Taken before asking the server something; pass it to `changedSince` with the answer. */
+  localChangeMark(): number {
+    return this.localChanges;
+  }
+
+  /**
+   * Whether this device changed its running entry after `mark` was taken.
+   * An answer to a question asked before then describes the server as it
+   * was, and `remember`ing it undid the change: a status poll in flight as
+   * the lid closed put the entry `pauseDurably` had just ended back on the
+   * clock, and waking offline with the stop still queued, the app trusted
+   * it — so sleep counted as work.
+   */
+  changedSince(mark: number): boolean {
+    return this.localChanges !== mark;
+  }
+
   /** The entry believed to be running — what an offline stop would end. */
   current(): TimeEntry | null {
     return this.running.read();
@@ -459,8 +488,8 @@ export class PendingTimerOps {
         }
 
         this.progressed();
-        if (result.ok && result.data && !result.data.endedAt) {
-          this.running.write(result.data);
+        if (result.ok && result.data && !result.data.endedAt && this.stillRunning(op)) {
+          this.setRunning(result.data);
         }
         // A rejection the server will give again however many times it is
         // asked. The time is lost; saying so is the least that is owed.
@@ -502,6 +531,23 @@ export class PendingTimerOps {
     const all = this.loadAll();
     if (all.every((op) => op.opId)) return;
     this.save(all.map((op) => (op.opId ? op : { ...op, opId: randomUUID() })));
+  }
+
+  /**
+   * Whether the entry a queued start stands for is still the one believed
+   * to be running. A start's answer can arrive long after it was sent —
+   * the flush stalls while a lid closes — and by then `pauseDurably` may
+   * have ended that entry or a switch replaced it. Writing the answer back
+   * regardless put a timer the server had stopped back on the clock, and
+   * waking offline with the stop still queued, the app trusted it: the
+   * timer ticked and capture resumed over the sleep.
+   *
+   * Starts queued before they carried a local id have nothing to compare,
+   * and keep the old behaviour.
+   */
+  private stillRunning(op: PendingOp): boolean {
+    if (op.type !== 'start' || !op.localEntryId) return true;
+    return this.running.read()?.id === op.localEntryId;
   }
 
   /** Points every queued stop of an offline-started entry at the server's id for it. */
@@ -610,7 +656,7 @@ export class PendingTimerOps {
     const answer = await this.settleFirst(deviceToken, client, () => this.queueStop(at, opId));
     if (answer) return answer;
     const result = await client.pauseTimer(deviceToken, opId);
-    if (result.ok) this.running.write(null);
+    if (result.ok) this.setRunning(null);
     return serverVerdict(result) === 'undecided' ? this.queueStop(at, opId) : result;
   }
 
@@ -636,7 +682,7 @@ export class PendingTimerOps {
     const current = this.running.read();
     const entryId = current ? serverEntryId(current) : undefined;
     const result = await this.sendStop(client, deviceToken, endedAt, opId, entryId);
-    if (result.ok) this.running.write(null);
+    if (result.ok) this.setRunning(null);
     return serverVerdict(result) === 'undecided' ? this.queueStop(at, opId) : result;
   }
 
@@ -675,7 +721,7 @@ export class PendingTimerOps {
       ...waiting,
       this.stamp(stopOf(current, at, opId)),
     ]);
-    this.running.write(null);
+    this.setRunning(null);
     const ended: TimeEntry = { ...current, endedAt: at };
 
     // Anything already queued happened before this and has to reach the
@@ -710,7 +756,7 @@ export class PendingTimerOps {
       this.stamp(stopOf(current, at, opId)),
     ]);
     const entry = { ...current, endedAt: at };
-    this.running.write(null);
+    this.setRunning(null);
     return { ok: true, data: entry, fromCache: true };
   }
 
@@ -737,7 +783,7 @@ export class PendingTimerOps {
       opId,
       idleSeconds,
     );
-    if (result.ok) this.running.write(result.data);
+    if (result.ok) this.setRunning(result.data);
     return serverVerdict(result) === 'undecided'
       ? this.queueStart(projectId, taskId, at, opId, idleSeconds)
       : result;
@@ -763,7 +809,7 @@ export class PendingTimerOps {
         localEntryId: entry.id,
       }),
     ]);
-    this.running.write(entry);
+    this.setRunning(entry);
     return { ok: true, data: entry, fromCache: true };
   }
 
@@ -817,7 +863,7 @@ export class PendingTimerOps {
       stopOpId,
       startOpId,
     );
-    if (result.ok) this.running.write(result.data);
+    if (result.ok) this.setRunning(result.data);
     return serverVerdict(result) === 'undecided'
       ? this.queueSwitch(projectId, taskId, at, stopOpId, startOpId)
       : result;
@@ -846,7 +892,7 @@ export class PendingTimerOps {
         localEntryId: entry.id,
       }),
     ]);
-    this.running.write(entry);
+    this.setRunning(entry);
     return { ok: true, data: entry, fromCache: true };
   }
 }

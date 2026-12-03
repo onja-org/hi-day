@@ -2202,6 +2202,7 @@ async function registerIpcHandlers(): Promise<void> {
     const session = authStore.load();
     if (!session) return NOT_LOGGED_IN;
 
+    const changeMark = pendingOps.localChangeMark();
     const result = await call(session.deviceToken);
     if (result.ok) {
       // Only an answer that actually came from the server: this is what
@@ -2211,12 +2212,19 @@ async function registerIpcHandlers(): Promise<void> {
       // been unreachable for a fortnight report itself as in touch every
       // time somebody pressed play.
       if (!result.fromCache) offlineCache.rememberContact();
-      // Keeps the offline-pause fallback supplied with the live entry.
+      // Keeps the offline-pause fallback supplied with the live entry —
+      // unless this device changed it while the request was out, or has
+      // actions still waiting: then the answer is older than what the
+      // device knows, and writing it back undid a stop (see `changedSince`).
+      // A timer action through here writes the entry itself.
       const data = result.data as
         | { entry?: TimeEntry | null; startedAt?: string; endedAt?: string | null }
         | null;
-      if (data && "entry" in data) pendingOps.remember(data.entry ?? null);
-      else if (data?.startedAt && !data.endedAt) {
+      const current =
+        !pendingOps.changedSince(changeMark) && !pendingOps.hasPending();
+      if (current && data && "entry" in data) {
+        pendingOps.remember(data.entry ?? null);
+      } else if (current && data?.startedAt && !data.endedAt) {
         pendingOps.remember(data as TimeEntry);
       }
     }
