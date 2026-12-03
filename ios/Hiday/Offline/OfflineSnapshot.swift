@@ -30,6 +30,9 @@ struct OfflineSnapshot: Codable {
     /// What Play picks back up — see `TimerModel.resume`.
     var lastProjectId: String?
     var lastTaskId: String?
+    /// Optional so a snapshot saved before ADR-0042 still loads.
+    var locationTracking: Bool?
+    var jobSites: [JobSite]?
 }
 
 protocol SnapshotStore: AnyObject {

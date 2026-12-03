@@ -29,6 +29,15 @@ xcodebuild test -project Hiday.xcodeproj -scheme Hiday \
   -destination 'platform=iOS Simulator,name=iPhone 16'
 ```
 
+### Targets
+
+- **Hiday**: the app, from `Hiday/` and `Shared/`.
+- **HidayWidgets**: the widget extension (the widget and the Live
+  Activity), from `HidayWidgets/` and `Shared/`. It reads only the
+  `TimerGlance` the app writes into the `group.io.hiday.app` App Group, and
+  its buttons run in the app (`Shared/TimerIntents.swift`).
+- **HidayTests**: the unit tests.
+
 ### Which server it talks to
 
 - **Debug** builds default to `http://localhost:3001`, which the simulator
@@ -40,7 +49,8 @@ xcodebuild test -project Hiday.xcodeproj -scheme Hiday \
 ### Running on a real iPhone
 
 Set `DEVELOPMENT_TEAM` in `project.yml` to your Apple Developer team ID, re-run
-`xcodegen`, plug the phone in and pick it as the run destination. A phone
+`xcodegen` (automatic signing registers the App Group and the widget's
+bundle id), plug the phone in and pick it as the run destination. A phone
 can't reach the Mac's `localhost`. Use the Mac's LAN address instead
 (e.g. `http://192.168.1.20:3001`), with the backend listening on all
 interfaces. The frontend's `FRONTEND_URL` must also be reachable from the
@@ -75,6 +85,11 @@ applies to it.
 - [x] Offline: start/stop work with no signal, are written down before
       they're sent, and sync with their real times later; the screen opens
       from its last saved state (ADR-0041).
-- [ ] Live Activity / Lock Screen timer and a home-screen widget.
+- [x] Live Activity on the Lock Screen and in the Dynamic Island, and a
+      home-screen / Lock Screen widget, with Stop (and Start on the widget)
+      going through the same queue (ADR-0043).
 - [ ] Adding and editing time by hand (needs new `/device/*` routes).
-- [ ] GPS location and geofenced clock-in (needs backend and web work).
+- [x] Location (when the organisation turns it on): where the phone was at
+      each start and stop, and job site arrival/departure reminders that
+      never start or stop a timer themselves (ADR-0042; needs the backend
+      and web half of it deployed).

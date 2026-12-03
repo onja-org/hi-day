@@ -22,6 +22,17 @@ targets:
     platform: iOS
     sources:
       - path: Hiday
+      # Compiled into the widget extension too.
+      - path: Shared
+    dependencies:
+      - target: HidayWidgets
+    # The App Group is how the widget reads what the timer shows. A real
+    # iPhone needs DEVELOPMENT_TEAM set so Xcode can register it.
+    entitlements:
+      path: Hiday/Hiday.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.io.hiday.app
     info:
       path: Hiday/Info.plist
       properties:
@@ -40,6 +51,12 @@ targets:
         # Which server a fresh install signs in to; the sign-in screen can
         # change it for a self-hosted install.
         HidayDefaultServerURL: $(HIDAY_DEFAULT_SERVER_URL)
+        # Asked only when the organisation records location (ADR-0042), and
+        # only "While Using the App": a fix is taken at each start and stop,
+        # and job site reminders are delivered by iOS itself.
+        # The running timer on the Lock Screen and in the Dynamic Island.
+        NSSupportsLiveActivities: true
+        NSLocationWhenInUseUsageDescription: Your organisation records where you are when you start or stop the timer, and reminds you when you arrive at or leave a job site. hiday never tracks your location in between.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.hiday.app
@@ -52,6 +69,34 @@ targets:
           HIDAY_DEFAULT_SERVER_URL: http:/$()/localhost:3001
         Release:
           HIDAY_DEFAULT_SERVER_URL: https:/$()/api.hiday.io
+  # The home-screen and Lock Screen widget and the Live Activity. Its Start
+  # and Stop buttons run in the app (Shared/TimerIntents.swift).
+  HidayWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: HidayWidgets
+      - path: Shared
+    info:
+      path: HidayWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: hiday
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: HidayWidgets/HidayWidgets.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.io.hiday.app
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.hiday.app.widgets
+        TARGETED_DEVICE_FAMILY: "1"
+        # The intents' extension copy compiles without the app's model.
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) WIDGET_EXTENSION
+        SKIP_INSTALL: YES
   HidayTests:
     type: bundle.unit-test
     platform: iOS

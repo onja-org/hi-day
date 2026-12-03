@@ -2,8 +2,10 @@ import Foundation
 
 /// What the queue sends. `APIClient` in the app; a fake in tests.
 protocol TimerTransport {
-    func start(projectId: String?, taskId: String?, startedAt: Date?, opId: String) async throws -> TimeEntry
-    func stop(entryId: String?, endedAt: Date?, opId: String) async throws -> TimeEntry
+    func start(
+        projectId: String?, taskId: String?, startedAt: Date?, opId: String, location: LocationFix?
+    ) async throws -> TimeEntry
+    func stop(entryId: String?, endedAt: Date?, opId: String, location: LocationFix?) async throws -> TimeEntry
 }
 
 extension APIClient: TimerTransport {}
@@ -105,28 +107,46 @@ final class TimerQueue {
 
     // MARK: Recording
 
-    /// Records a start and returns the local entry standing for it.
-    func recordStart(projectId: String?, taskId: String?, at: Date) -> LocalEntry {
+    /// Records a start and returns the local entry standing for it. With
+    /// `awaitingLocationFor`, it isn't sent until `settleLocation` or that
+    /// many seconds, whichever is first.
+    func recordStart(
+        projectId: String?, taskId: String?, at: Date, awaitingLocationFor hold: TimeInterval? = nil
+    ) -> LocalEntry {
         let entry = LocalEntry.newLocal(projectId: projectId, taskId: taskId, startedAt: at)
         append(PendingOp(
             kind: .start, at: at, opId: Self.newId(), owner: owner,
-            projectId: projectId, taskId: taskId, entryId: nil, localEntryId: entry.id))
+            projectId: projectId, taskId: taskId, entryId: nil, localEntryId: entry.id,
+            awaitingLocationUntil: hold.map { now().addingTimeInterval($0) }))
         return entry
     }
 
     /// Records a stop of `entry` — by the server's id when it has one, or by
     /// the local id its queued start carries.
-    func recordStop(of entry: LocalEntry, at: Date) {
+    func recordStop(of entry: LocalEntry, at: Date, awaitingLocationFor hold: TimeInterval? = nil) {
         var op = PendingOp(
             kind: .stop, at: at, opId: Self.newId(), owner: owner,
             projectId: nil, taskId: nil,
             entryId: entry.isLocal ? nil : entry.id,
-            localEntryId: entry.isLocal ? entry.id : nil)
+            localEntryId: entry.isLocal ? entry.id : nil,
+            awaitingLocationUntil: hold.map { now().addingTimeInterval($0) })
         if entry.isLocal, let landed = landed(entry.id) {
             op.entryId = landed.entryId
             op.localEntryId = nil
         }
         append(op)
+    }
+
+    /// Gives the taps made at `at` their location — or none, if no fix
+    /// came — and lets them go.
+    func settleLocation(_ fix: LocationFix?, forTapAt at: Date) {
+        store.write(store.read().map { op in
+            guard op.owner == owner, op.at == at, op.awaitingLocationUntil != nil else { return op }
+            var settled = op
+            settled.location = fix
+            settled.awaitingLocationUntil = nil
+            return settled
+        })
     }
 
     private func append(_ op: PendingOp) {
@@ -170,6 +190,12 @@ final class TimerQueue {
                 continue
             }
 
+            // Its location is still coming. Everything after it waits too,
+            // so the server sees taps in the order they were made.
+            if let until = op.awaitingLocationUntil, now() < until {
+                return result
+            }
+
             let stale = now().timeIntervalSince(op.at) > Self.freshWindow
             var landed: TimeEntry?
             let verdict: ServerVerdict
@@ -178,10 +204,11 @@ final class TimerQueue {
                 case .start:
                     landed = try await transport.start(
                         projectId: op.projectId, taskId: op.taskId,
-                        startedAt: stale ? op.at : nil, opId: op.opId)
+                        startedAt: stale ? op.at : nil, opId: op.opId, location: op.location)
                 case .stop:
                     landed = try await transport.stop(
-                        entryId: op.entryId, endedAt: stale ? op.at : nil, opId: op.opId)
+                        entryId: op.entryId, endedAt: stale ? op.at : nil, opId: op.opId,
+                        location: op.location)
                 }
                 verdict = .accepted
             } catch {

@@ -49,6 +49,10 @@ final class AppModel {
         // owner-stamped hours that only this person's next login can send.
         FileSnapshotStore().clear()
         TimerReminders.cancelAll()
+        JobSiteReminders.cancelAll()
+        // The widget and the Lock Screen name this person's Project and hours.
+        LiveSurfaces.clearAll()
+        TimerHub.shared.forget()
         signedOutMessage = message
         session = nil
     }
