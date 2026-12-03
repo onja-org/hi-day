@@ -14,10 +14,9 @@ The "still running" reminders move from WorkManager to alarms, which ADR-0044 ha
 ## Decisions
 
 - **The notification is an ordinary ongoing notification, not a foreground service.**
-  - **What it shows:** the Project's name, a clock the system counts by itself (`setUsesChronometer`), and Stop. It uses its own low-importance channel, so it makes no sound.
+  - **What it shows:** the Project's name, a clock the system counts by itself (`setUsesChronometer`), and Stop.
   - **Why not a foreground service:** the server owns the timer, so nothing has to keep running on the phone. A twelve-hour foreground service fits badly with Android 14's service types.
-  - **The Lock Screen:** it shows there with the Project's name, for the same reason as on the iPhone.
-  - **The cost:** Android files it under "Silent", where Stop is one expand away.
+  - **Its channel is default importance with no sound or vibration.** A low-importance channel would put it under "Silent", which Android hides from the Lock Screen and folds away in the shade. On the Lock Screen it shows the Project's name, for the same reason as on the iPhone. Stop works there without unlocking; the emulator confirmed both.
 - **It follows the iPhone's rules for a Live Activity (`OngoingPlan`).**
   - It is posted when this phone's timer starts and withdrawn when it stops.
   - Android 14 lets people swipe an ongoing notification away. One swiped away isn't put back for that run; the next run gets a new one.
@@ -41,6 +40,11 @@ The "still running" reminders move from WorkManager to alarms, which ADR-0044 ha
   - **Why step:** Android gives an inexact alarm a window of three quarters of its delay. A reminder set twelve hours ahead could arrive nine hours late, and the emulator showed this window on every alarm.
   - **How it steps:** only one alarm is set at a time. Each wake is set early enough that even its latest possible time is before the next reminder. Within ten minutes of the reminder, the alarm is set for the reminder itself, so it is at most about seven minutes late. That takes about five wakes per reminder (`ReminderSchedule`).
   - **No permission:** exact alarms need a permission that hiday shouldn't ask for.
+  - **Checked in forced Doze:** with each hour a minute, the reminders still arrived on time while the emulator was forced into deep idle. The wakes went off at the end of their windows, which the stepping allows for.
+- **A due reminder becomes the timer's notification.**
+  - **The problem:** Android bundles two notifications from one app, and a bundled one's Stop is two taps away.
+  - **What happens:** when the timer's notification is showing, the reminder posts it again with "Running for 2 hours. Still working?" on the reminders' channel, so it alerts. One notification then carries both, with Stop showing.
+  - **If it was swiped away:** the reminder is posted on its own, and also has Stop.
 - **A reboot or an update rebuilds the model (`BootReceiver`).**
   - A reboot clears alarms and notifications, and the phone with a forgotten timer is the one nobody opens hiday on.
   - On `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED` the receiver builds the signed-in person's model from its saved state, with no network. That sets the reminders again, puts the notification back and redraws the widget.
@@ -53,4 +57,5 @@ The "still running" reminders move from WorkManager to alarms, which ADR-0044 ha
 - **Stops made elsewhere arrive late**, as on iOS. Stops from the web, the desktop or a limit reach the notification and the widget only when the app next runs, because the backend sends no push. A periodic background refresh while a timer runs is cheap on Android and is the follow-up if this matters in practice.
 - **The widget's clocks count in the system's format:** `47:12` under an hour, `3:07:12` above. The app always shows `0:47:12`.
 - **Android 16's promoted "Live Updates"** would put the timer in the status bar chip with Stop always visible. They need API 36.1 and their own permission, so they are left for later.
-- **Trying the reminders out:** a debug build with `-Phiday.reminderHourSeconds=60` makes each "hour" a minute.
+- **Trying the reminders out:** a debug build with `-Phiday.reminderHourSeconds=60` makes each "hour" a minute. The point at which an alarm stops stepping and is set for the reminder itself scales with the hour, so the stepping shows in that build too.
+- **The server's clock offset isn't saved.** A model built with the app closed (a button, the background sync, a reboot) assumes no offset until its next read of `/current`. On a phone that sets its clock from the network the error is a second or two. Saving the offset in the snapshot would remove it.

@@ -3,7 +3,8 @@
     <string name="app_name">hiday</string>
     <string name="channel_reminders">Timer reminders</string>
     <string name="reminder_title">Your timer is still running</string>
-    <string name="reminder_body">%1$s has been running for %2$d hours. Still working? Open hiday to stop it.</string>
+    <string name="reminder_short">Running for %1$d hours. Still working?</string>
+    <string name="reminder_body">%1$s has been running for %2$d hours. Still working? If not, stop it.</string>
     <string name="channel_running">Running timer</string>
     <string name="channel_running_description">Shows the timer running on this phone, with Stop.</string>
     <string name="tracking">Tracking</string>

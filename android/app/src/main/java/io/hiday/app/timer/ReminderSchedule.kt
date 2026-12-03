@@ -17,8 +17,9 @@ object ReminderSchedule {
     val HOURS = listOf(2, 4, 6, 8, 10, 12)
 
     /// Within this of a reminder, the alarm is set for the reminder itself,
-    /// so it is at most three quarters of this late.
-    val CLOSE_ENOUGH: Duration = Duration.ofMinutes(10)
+    /// so it is at most three quarters of this late: ten minutes for a real
+    /// hour, and scaled with a debug build's short one so the stepping shows.
+    fun closeEnough(hour: Duration): Duration = hour.dividedBy(6)
 
     data class Reminder(val hours: Int, val at: Instant)
 
@@ -47,7 +48,7 @@ object ReminderSchedule {
         val show = all.lastOrNull { it.hours > shownHours && !it.at.isAfter(now) }
         val next = all.firstOrNull { it.at.isAfter(now) } ?: return Step(show, null)
         val remaining = Duration.between(now, next.at)
-        val wakeAt = if (remaining <= CLOSE_ENOUGH) {
+        val wakeAt = if (remaining <= closeEnough(hour)) {
             next.at
         } else {
             // Woken at the latest at `now + remaining * 4/7 * 7/4`: the reminder.

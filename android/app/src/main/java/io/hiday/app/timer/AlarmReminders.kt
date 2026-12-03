@@ -11,6 +11,7 @@ import androidx.core.app.NotificationCompat
 import io.hiday.app.BuildConfig
 import io.hiday.app.R
 import io.hiday.app.glance.OngoingNotification
+import io.hiday.app.glance.TimerActionReceiver
 import java.time.Duration
 import java.time.Instant
 
@@ -97,6 +98,7 @@ class AlarmReminders(
 
     private fun show(hours: Int, label: String) {
         if (!OngoingNotification.canNotify(context)) return
+        if (OngoingNotification.remind(context, context.getString(R.string.reminder_short, hours), CHANNEL)) return
         val body = context.getString(R.string.reminder_body, label, hours)
         val notification = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
@@ -105,6 +107,10 @@ class AlarmReminders(
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setContentIntent(OngoingNotification.openApp(context))
             .setAutoCancel(true)
+            .addAction(
+                R.drawable.ic_stop, context.getString(R.string.stop),
+                TimerActionReceiver.pendingIntent(context, TimerActionReceiver.STOP),
+            )
             .build()
         context.getSystemService(NotificationManager::class.java).notify(TAG, 0, notification)
     }
