@@ -30,6 +30,7 @@ export const PURGED_TABLES_BY_ORGANISATION_ID = [
   'saved_reports',
   'summary_email_sends',
   'timesheet_reasons',
+  'job_sites',
   'work_classifications',
   'activities',
   'invitations',
@@ -202,6 +203,7 @@ export class OrganisationPurgeService {
     await byOrg('saved_reports');
     await byOrg('summary_email_sends');
     await byOrg('timesheet_reasons');
+    await byOrg('job_sites');
     await byOrg('work_classifications');
     await byOrg('activities');
     await byOrg('invitations');

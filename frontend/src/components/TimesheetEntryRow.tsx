@@ -7,6 +7,7 @@ import { activityCoverageLabel } from "@/lib/activityCoverageLabel";
 import { idleShareLabel } from "@/lib/idleShareLabel";
 import type { TimeEntryListItem } from "@/types/timeEntry";
 import { entryProjectColour, entryTitle } from "@/lib/entryProjectDisplay";
+import { EntryLocationLine } from "./EntryLocationLine";
 import { InputCountsLine } from "./InputCountsLine";
 import { ProjectAvatar } from "./ProjectAvatar";
 import { RunningEntryDuration } from "./RunningEntryDuration";
@@ -119,10 +120,18 @@ export function TimesheetEntryRow({
           formatElapsed(entry.durationSeconds * 1000)
         )}
       </td>
-      <td className="px-3 py-3 whitespace-nowrap text-slate-900">
-        {entry.endedAt
-          ? `${formatTimeInZone(entry.startedAt, zone)} – ${formatTimeInZone(entry.endedAt, zone)}`
-          : <RunningEntryTimeRange startedAt={entry.startedAt} zone={zone} />}
+      <td className="px-3 py-3 text-slate-900">
+        <span className="flex flex-col gap-0.5">
+          <span className="whitespace-nowrap">
+            {entry.endedAt
+              ? `${formatTimeInZone(entry.startedAt, zone)} – ${formatTimeInZone(entry.endedAt, zone)}`
+              : <RunningEntryTimeRange startedAt={entry.startedAt} zone={zone} />}
+          </span>
+          <EntryLocationLine
+            start={entry.startLocation}
+            stop={entry.stopLocation}
+          />
+        </span>
       </td>
       <td className="px-3 py-3 text-right">
         <TimeEntryActionsMenu

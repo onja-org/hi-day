@@ -34,11 +34,23 @@ import { ActivitySampleUploader } from "./activity-sample-uploader";
 import { AppEventUploader } from "./app-event-uploader";
 import { AuthStore, recentProjectIds } from "./auth-store";
 import { PendingTimerOps } from "./pending-timer-ops";
+import { ServerClock } from "./server-clock";
 import { readTimerStatus } from "./timer-status";
 import { sessionOwner } from "./session-owner";
 import { OfflineCache } from "./offline-cache";
 import { keepActionFor, recoveryActionFor } from "./recovered-timer";
 import { BACKLOG_MESSAGE, shouldWarnAboutBacklog } from "./sync-backlog";
+
+/**
+ * Runs a tray or menu action nobody awaits, logging a failure instead of
+ * leaving it unhandled — every unhandled rejection relaunches the app (see
+ * `createFatalErrorHandler`), and some of these fail routinely:
+ * `shell.openExternal` rejects on a Linux desktop with nothing registered
+ * to open a link.
+ */
+function runDetached(label: string, action: () => Promise<unknown>): void {
+  action().catch((error: unknown) => console.error(`[${label}] failed:`, error));
+}
 
 /** A timer the app came back to find still running after a crash. */
 interface RecoveredTimer {
@@ -51,6 +63,7 @@ interface RecoveredTimer {
 }
 import { allowedAppsNotice } from "./allowed-apps-notice";
 import { CaptureSettingsGate } from "./capture-settings-gate";
+import { CaptureTrustWatch, urlCaptureWanted } from "./capture-trust";
 import { getOrCreateDeviceFingerprint } from "./device-identity";
 import { recordingIndicatorFor } from "./recording-indicator";
 import { registerAppImageSchemeHandler } from "./linux-scheme-handler";
@@ -220,7 +233,10 @@ import {
 import { manualUpdateOutcome, updateDialogFor } from "./update-check-dialog";
 import { recentProjectsFor, trayMenuTemplate } from "./tray-menu";
 import type { TrayMenuState, TraySession } from "./tray-menu";
-import { createFatalErrorHandler } from "./crash-recovery";
+import {
+  clearRelaunchHistory,
+  createFatalErrorHandler,
+} from "./crash-recovery";
 
 /** How long the screens must stay put before the banner is re-checked — see `announceScreensChanged`. */
 const SCREENS_SETTLE_MS = 1_500;
@@ -384,6 +400,8 @@ const MINI_WINDOW_SIZE = { width: 68, height: 68 };
 
 let urlCaptureService: UrlCaptureService | null = null;
 let resolverOrchestrator: ResolverOrchestrator | null = null;
+/** URL capture failed to start this login — see `syncUrlCapture`. */
+let urlCaptureUnavailable = false;
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let syncTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -425,7 +443,52 @@ const handleFatalError = createFatalErrorHandler({
   log: (...args) => console.error(...args),
   relaunch: () => app.relaunch(),
   exit: (code) => app.exit(code),
+  crashLoop: () => void explainCrashLoop(),
 });
+
+/** How long a crash loop waits for Electron to be able to show a dialog at all. */
+const CRASH_LOOP_DIALOG_WAIT_MS = 10_000;
+
+/**
+ * The crash-loop guard used to exit in silence: the app vanished for good,
+ * with nothing to say why or that it could simply be started again. Says
+ * so, and offers to — with a clean slate, so the guard does not refuse it.
+ *
+ * Waits for `ready` first: before it, Linux prints a dialog to stderr
+ * instead of showing it. A crash that keeps Electron from ever getting
+ * there still exits, after a wait.
+ */
+async function explainCrashLoop(): Promise<void> {
+  const giveUp = setTimeout(() => app.exit(1), CRASH_LOOP_DIALOG_WAIT_MS);
+  try {
+    await app.whenReady();
+    clearTimeout(giveUp);
+    const { response } = await dialog.showMessageBox({
+      type: "error",
+      title: "Hi Day",
+      message: "Hi Day keeps closing unexpectedly",
+      // "Quit" exits without the usual stop on quit. A timer left running
+      // is ended where Hi Day was last seen alive: by crash recovery on the
+      // next start, or by the server once the device has been silent for
+      // half an hour.
+      detail:
+        "It crashed several times in a short while, so it has stopped " +
+        "restarting itself. Nothing you tracked is lost. If your timer was " +
+        "running and you don't start Hi Day again, it stops at the time " +
+        "Hi Day closed.\n\nIf this keeps happening, please let us know.",
+      buttons: ["Try again", "Quit"],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (response === 0) {
+      clearRelaunchHistory(app.getPath("userData"));
+      app.relaunch();
+    }
+  } catch (error) {
+    console.error("[fatal] could not explain the crash loop:", error);
+  }
+  app.exit(1);
+}
 
 process.on("uncaughtException", (error) =>
   handleFatalError("exception", error),
@@ -588,6 +651,10 @@ function startUrlCapture(
       logger: (line) => console.log(line),
       debugSink: buildDebugSink(),
       ...unreadableBrowserOptions(),
+      // The macOS side-car polls for focus by spawning osascript every
+      // 1.5s — tens of thousands of processes a day if left running off
+      // the clock. It reports the window in front as it starts, so it can.
+      runOnlyWhileTimerRuns: process.platform === "darwin",
     });
     resolverOrchestrator.start();
   } else {
@@ -648,6 +715,12 @@ function buildDebugSink(): DebugSink {
   return new DebugHarness(
     join(app.getPath("userData"), "url-capture-debug.jsonl"),
   );
+}
+
+/** URL capture and its resolver both follow the timer — see ResolverOrchestrator. */
+function setUrlCaptureTimerRunning(running: boolean): void {
+  urlCaptureService?.setTimerRunning(running);
+  resolverOrchestrator?.setTimerRunning(running);
 }
 
 function stopUrlCapture(): void {
@@ -975,8 +1048,8 @@ function refreshTrayMenu(): void {
         openApp: reopenMainWindow,
         toggleTimer: () => toggleTimerFromTray?.(),
         trackProject: (projectId) => trackProjectFromTray?.(projectId),
-        signOut: () => void confirmSignOutFromTray(),
-        openWeb: (url) => void shell.openExternal(url),
+        signOut: () => runDetached("tray sign-out", confirmSignOutFromTray),
+        openWeb: (url) => runDetached("open link", () => shell.openExternal(url)),
         toggleCompactAlwaysOnTop: () => {
           setCompactAlwaysOnTop(userDataDir, !pinned);
           applyPinning();
@@ -990,8 +1063,8 @@ function refreshTrayMenu(): void {
           rememberCloseAction(userDataDir, null);
           refreshTrayMenu();
         },
-        checkForUpdates: () => void checkForUpdatesFromTray(),
-        showAbout: () => void showAboutFromTray(),
+        checkForUpdates: () => runDetached("update check", checkForUpdatesFromTray),
+        showAbout: () => runDetached("about", showAboutFromTray),
         quit: () => app.quit(),
       }),
     ),
@@ -1094,20 +1167,43 @@ async function registerIpcHandlers(): Promise<void> {
    * nobody can answer (docs/adr/0025-...). Everything read through
    * `cachedDeviceRead` below writes through to it on the way past.
    */
-  const offlineCache = new OfflineCache(app.getPath("userData"));
+  // `runningSeenAt` on the server's clock: crash recovery can send it as a
+  // stop's end time. `serverClock` is only read once something is running.
+  const offlineCache: OfflineCache = new OfflineCache(
+    app.getPath("userData"),
+    undefined,
+    (): Date => new Date(serverClock.nowMs()),
+  );
+  /**
+   * The server's clock, for every instant main stamps and later sends. A
+   * stop stamped with a clock running ahead used to be refused, and the
+   * timer kept running after the person stopped it. Kept in the offline
+   * cache, so a launch that starts offline still knows the offset.
+   */
+  const serverClock: ServerClock = new ServerClock({
+    read: (): number | null => offlineCache.read().serverClockOffsetMs,
+    write: (offsetMs) => offlineCache.remember({ serverClockOffsetMs: offsetMs }),
+  });
   /** An idle stretch the timer is stopped for, until it is kept or discarded. */
   const idleHoldStore = new IdleHoldStore(app.getPath("userData"));
   // Backed by the cache rather than memory, so a timer started offline can
   // still be stopped after a restart — before this, it could not.
-  const pendingOps = new PendingTimerOps(app.getPath("userData"), {
-    read: () => offlineCache.read().runningEntry,
-    write: (entry) => offlineCache.rememberRunning(entry),
-  });
+  const pendingOps = new PendingTimerOps(
+    app.getPath("userData"),
+    {
+      read: () => offlineCache.read().runningEntry,
+      write: (entry) => offlineCache.rememberRunning(entry),
+    },
+    { serverNow: () => serverClock.nowIso() },
+  );
   serverUrlSetting = new ServerUrlSetting(
     app.getPath("userData"),
     app.isPackaged,
   );
   const apiClient = new ApiClient(apiBaseUrl, offlineSimulated);
+  apiClient.onServerTime((serverNow, sentAtMs, receivedAtMs) =>
+    serverClock.observe(serverNow, sentAtMs, receivedAtMs),
+  );
 
   // The offline queue (docs/TECH_DESIGN.md §4): every app-event and
   // screenshot is persisted to SQLite before it's sent, and drained in
@@ -1153,13 +1249,10 @@ async function registerIpcHandlers(): Promise<void> {
     const captures = offlineQueue.discardOtherOwners(owner);
     const timerOps = pendingOps.discardOtherOwners(owner);
     // URL capture is stopped while logged out, so no store is open here.
-    const store = new UrlSessionStore(urlSessionsPath, owner);
-    let urls = 0;
-    try {
-      urls = store.discardOtherOwners();
-    } finally {
-      store.close();
-    }
+    // Never throws: unopenable, the file is deleted instead.
+    const urls = UrlSessionStore.forgetOtherOwnersAt(urlSessionsPath, owner) ?? 0;
+    // A fresh login is a fresh chance for URL capture that failed to start.
+    urlCaptureUnavailable = false;
     if (captures + timerOps + urls > 0) {
       // Counts only — never what was in them.
       console.warn(
@@ -1187,7 +1280,9 @@ async function registerIpcHandlers(): Promise<void> {
    */
   function discardEndedSessionCaptures(): void {
     const captures = offlineQueue.discardAll();
-    const urls = UrlSessionStore.discardAllAt(urlSessionsPath);
+    // Never throws: this runs while handling a revoked session, and
+    // unopenable, the file is deleted instead.
+    const urls = UrlSessionStore.forgetAllAt(urlSessionsPath) ?? 0;
     if (captures + urls > 0) {
       // Counts only — never what was in them.
       console.warn(
@@ -1479,8 +1574,16 @@ async function registerIpcHandlers(): Promise<void> {
   screen.on("display-removed", announceScreensChanged);
   screen.on("display-metrics-changed", announceScreensChanged);
 
+  // Started below, once the gates exist. Needed because nothing else
+  // re-applies them while offline — see `CaptureTrustWatch`.
+  const captureTrustWatch = new CaptureTrustWatch({
+    allowed: captureAllowed,
+    reapply: () => recomputeSampling(),
+  });
+
   function recomputeSampling(): void {
     const mayCapture = captureAllowed();
+    captureTrustWatch.applied(mayCapture);
     if (appUrlTracking !== "off" && timerRunning && mayCapture) {
       windowSampler.start();
     } else {
@@ -1536,7 +1639,7 @@ async function registerIpcHandlers(): Promise<void> {
       screenshotSampler.stop();
     }
 
-    syncUrlCapture();
+    syncUrlCapture(mayCapture);
   }
 
   /**
@@ -1544,31 +1647,47 @@ async function registerIpcHandlers(): Promise<void> {
    * handlers, so that flipping "Track apps & URLs" takes effect on the
    * gate's next poll instead of only at the next sign-in. The service
    * handles timer state itself (`setTimerRunning`), so this decides only
-   * whether it exists at all.
+   * whether it exists at all — including past the offline cutoff, like
+   * the other capture.
    */
-  function syncUrlCapture(): void {
+  function syncUrlCapture(mayCapture: boolean): void {
     const session = authStore.load();
-    const wanted = appUrlTracking === "apps_urls" && session !== null;
+    const wanted = urlCaptureWanted(appUrlTracking, session !== null, mayCapture);
 
-    if (!wanted) {
+    if (!wanted || !session) {
       stopUrlCapture();
       return;
     }
-    if (urlCaptureService) return;
+    if (urlCaptureService || urlCaptureUnavailable) return;
 
-    const service = startUrlCapture(
-      session.deviceId,
-      sessionOwner(session),
-      buildUrlSessionUploadFn(
-        apiClient,
-        authStore,
-        session.deviceToken,
-        () => windowTrackingEnabled,
-      ),
-    );
+    try {
+      startUrlCapture(
+        session.deviceId,
+        sessionOwner(session),
+        buildUrlSessionUploadFn(
+          apiClient,
+          authStore,
+          session.deviceToken,
+          () => windowTrackingEnabled,
+        ),
+      );
+    } catch (error) {
+      // Its database could not be opened: no permission, or a disk it
+      // cannot write to. This runs on every capture settings poll and, for
+      // a returning session, before the window opens — throwing crashed
+      // the app on every launch. URL capture
+      // stays off until the next login; the file is left alone, since it
+      // may hold sessions not yet sent.
+      urlCaptureUnavailable = true;
+      urlCaptureService = null;
+      resolverOrchestrator?.stop();
+      resolverOrchestrator = null;
+      console.error("[url-capture] could not start; off until the next login:", error);
+      return;
+    }
     // Seeded, or a timer already running would go uncaptured until the
     // renderer next pushed a state change.
-    service.setTimerRunning(timerRunning);
+    setUrlCaptureTimerRunning(timerRunning);
   }
 
   /**
@@ -1835,7 +1954,7 @@ async function registerIpcHandlers(): Promise<void> {
       // URL capture's own copy too: a service created while the server was
       // unreachable started out "stopped", and the renderer only pushes on
       // a change it saw itself — so this is what brings it back.
-      urlCaptureService?.setTimerRunning(running);
+      setUrlCaptureTimerRunning(running);
       recomputeSampling();
     },
   );
@@ -1868,9 +1987,10 @@ async function registerIpcHandlers(): Promise<void> {
       taskId: state.runningEntry.taskId,
       // Measured here rather than in the renderer, so both the auto-answer
       // below and the prompt agree on one reading of the clock.
+      // `runningSeenAt` is on the server's clock, so now has to be too.
       silentForMs: Math.max(
         0,
-        Date.now() - new Date(state.runningSeenAt).getTime(),
+        serverClock.nowMs() - new Date(state.runningSeenAt).getTime(),
       ),
     };
   })();
@@ -1972,6 +2092,7 @@ async function registerIpcHandlers(): Promise<void> {
   captureSettingsGate.start();
   timerStatusGate.holdWhile(() => pendingOps.hasPending());
   timerStatusGate.start();
+  captureTrustWatch.start();
   setInterval(() => void reminderTick(), REMINDER_TICK_MS);
 
   // Set once a pairing request is started, cleared once it's claimed or
@@ -2177,6 +2298,7 @@ async function registerIpcHandlers(): Promise<void> {
     const session = authStore.load();
     if (!session) return NOT_LOGGED_IN;
 
+    const changeMark = pendingOps.localChangeMark();
     const result = await call(session.deviceToken);
     if (result.ok) {
       // Only an answer that actually came from the server: this is what
@@ -2186,12 +2308,19 @@ async function registerIpcHandlers(): Promise<void> {
       // been unreachable for a fortnight report itself as in touch every
       // time somebody pressed play.
       if (!result.fromCache) offlineCache.rememberContact();
-      // Keeps the offline-pause fallback supplied with the live entry.
+      // Keeps the offline-pause fallback supplied with the live entry —
+      // unless this device changed it while the request was out, or has
+      // actions still waiting: then the answer is older than what the
+      // device knows, and writing it back undid a stop (see `changedSince`).
+      // A timer action through here writes the entry itself.
       const data = result.data as
         | { entry?: TimeEntry | null; startedAt?: string; endedAt?: string | null }
         | null;
-      if (data && "entry" in data) pendingOps.remember(data.entry ?? null);
-      else if (data?.startedAt && !data.endedAt) {
+      const current =
+        !pendingOps.changedSince(changeMark) && !pendingOps.hasPending();
+      if (current && data && "entry" in data) {
+        pendingOps.remember(data.entry ?? null);
+      } else if (current && data?.startedAt && !data.endedAt) {
         pendingOps.remember(data as TimeEntry);
       }
     }
@@ -2292,12 +2421,14 @@ async function registerIpcHandlers(): Promise<void> {
       );
       return;
     }
-    // Synchronous, so it is on disk before the machine is.
+    // Synchronous, so it is on disk before the machine is. On the server's
+    // clock, as the renderer stamps its own holds: it can become a stop's
+    // end time.
     idleHoldStore.save({
       projectId: running.projectId,
       taskId: running.taskId,
       idleStartedAt: new Date(
-        whenInputStopped(lastIdleReading, Date.now()),
+        serverClock.toServerMs(whenInputStopped(lastIdleReading, Date.now())),
       ).toISOString(),
       returnedAt: null,
       reason: "sleep",
@@ -2321,7 +2452,11 @@ async function registerIpcHandlers(): Promise<void> {
       const stored = idleHoldStore.load();
       if (!stored?.timerRunning) return;
       const hold = idleHoldStore.markReturned(returnedAt) ?? stored;
-      const action = sleepHoldOnWake(hold, offlineCache.read().idlePolicy, Date.now());
+      const action = sleepHoldOnWake(
+        hold,
+        offlineCache.read().idlePolicy,
+        serverClock.nowMs(),
+      );
       timerLog.write("wake", {
         action,
         idleStartedAt: hold.idleStartedAt,
@@ -2364,7 +2499,7 @@ async function registerIpcHandlers(): Promise<void> {
       return;
     }
     lastWakeMs = nowMs;
-    const wokeAt = new Date(nowMs).toISOString();
+    const wokeAt = new Date(serverClock.toServerMs(nowMs)).toISOString();
     void settleSleptTimer(wokeAt).then(() => {
       const hold = idleHoldStore.markReturned(wokeAt);
       if (hold) mainWindow?.webContents.send("idle:wake");
@@ -2707,7 +2842,10 @@ async function registerIpcHandlers(): Promise<void> {
       const entry = offlineCache.read().runningEntry;
       return {
         entry,
-        now: new Date().toISOString(),
+        // The server's clock as last known, not this machine's: the
+        // renderer takes its offset from this, and offline it used to
+        // drop to zero and stamp idle times with the raw clock again.
+        now: serverClock.nowIso(),
         workedSeconds: offlineCache.projectedWorkedSeconds(entry),
       };
     };
@@ -2974,7 +3112,7 @@ async function registerIpcHandlers(): Promise<void> {
   // Settled first: a hold still marking a running timer is main's to
   // decide, and after a relaunch this read is the first sign of a wake.
   ipcMain.handle("idle:hold", async (): Promise<IdleHold | null> => {
-    await settleSleptTimer(new Date().toISOString());
+    await settleSleptTimer(serverClock.nowIso());
     return idleHoldStore.load();
   });
   ipcMain.handle("idle:setHold", (_event, hold: IdleHold): void => idleHoldStore.save(hold));
@@ -2988,7 +3126,7 @@ async function registerIpcHandlers(): Promise<void> {
   // itself. The renderer is still the authoritative poller of
   // /device/time-entries/current; this just mirrors what it already knows.
   ipcMain.on("urlCapture:timerStateChanged", (_event, running: boolean) => {
-    urlCaptureService?.setTimerRunning(running);
+    setUrlCaptureTimerRunning(running);
   });
 
   // A returning, already-logged-in user skips the login form (see

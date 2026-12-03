@@ -177,6 +177,12 @@ export class PendingTimerOps {
 
   private readonly now: () => number;
   private readonly random: () => number;
+  /**
+   * The instant every action is stamped with: the server's clock, not this
+   * machine's — see `ServerClock`. Kept apart from `now`, which only times
+   * retries and wants the raw clock.
+   */
+  private readonly stampNow: () => string;
 
   constructor(
     private readonly userDataDir: string,
@@ -185,10 +191,13 @@ export class PendingTimerOps {
     options: {
       now?: () => number;
       random?: () => number;
+      /** Defaults to this machine's clock; main passes `ServerClock.nowIso`. */
+      serverNow?: () => string;
     } = {},
   ) {
     this.now = options.now ?? Date.now;
     this.random = options.random ?? Math.random;
+    this.stampNow = options.serverNow ?? (() => new Date().toISOString());
   }
 
   private get filePath(): string {
@@ -323,6 +332,35 @@ export class PendingTimerOps {
     this.running.write(entry);
   }
 
+  /**
+   * Counts every change this device makes to what it believes is running —
+   * a press, a queued action, a flush naming an entry — but not `remember`,
+   * which only repeats what the server said.
+   */
+  private localChanges = 0;
+
+  private setRunning(entry: TimeEntry | null): void {
+    this.localChanges += 1;
+    this.running.write(entry);
+  }
+
+  /** Taken before asking the server something; pass it to `changedSince` with the answer. */
+  localChangeMark(): number {
+    return this.localChanges;
+  }
+
+  /**
+   * Whether this device changed its running entry after `mark` was taken.
+   * An answer to a question asked before then describes the server as it
+   * was, and `remember`ing it undid the change: a status poll in flight as
+   * the lid closed put the entry `pauseDurably` had just ended back on the
+   * clock, and waking offline with the stop still queued, the app trusted
+   * it — so sleep counted as work.
+   */
+  changedSince(mark: number): boolean {
+    return this.localChanges !== mark;
+  }
+
   /** The entry believed to be running — what an offline stop would end. */
   current(): TimeEntry | null {
     return this.running.read();
@@ -450,8 +488,8 @@ export class PendingTimerOps {
         }
 
         this.progressed();
-        if (result.ok && result.data && !result.data.endedAt) {
-          this.running.write(result.data);
+        if (result.ok && result.data && !result.data.endedAt && this.stillRunning(op)) {
+          this.setRunning(result.data);
         }
         // A rejection the server will give again however many times it is
         // asked. The time is lost; saying so is the least that is owed.
@@ -493,6 +531,23 @@ export class PendingTimerOps {
     const all = this.loadAll();
     if (all.every((op) => op.opId)) return;
     this.save(all.map((op) => (op.opId ? op : { ...op, opId: randomUUID() })));
+  }
+
+  /**
+   * Whether the entry a queued start stands for is still the one believed
+   * to be running. A start's answer can arrive long after it was sent —
+   * the flush stalls while a lid closes — and by then `pauseDurably` may
+   * have ended that entry or a switch replaced it. Writing the answer back
+   * regardless put a timer the server had stopped back on the clock, and
+   * waking offline with the stop still queued, the app trusted it: the
+   * timer ticked and capture resumed over the sleep.
+   *
+   * Starts queued before they carried a local id have nothing to compare,
+   * and keep the old behaviour.
+   */
+  private stillRunning(op: PendingOp): boolean {
+    if (op.type !== 'start' || !op.localEntryId) return true;
+    return this.running.read()?.id === op.localEntryId;
   }
 
   /** Points every queued stop of an offline-started entry at the server's id for it. */
@@ -595,13 +650,13 @@ export class PendingTimerOps {
   }
 
   async pause(deviceToken: string, client: PendingTimerClient): Promise<TrackingResult<TimeEntry>> {
-    const at = new Date().toISOString();
+    const at = this.stampNow();
     // Anything waiting happened before this click, and must reach the server first.
     const opId = randomUUID();
     const answer = await this.settleFirst(deviceToken, client, () => this.queueStop(at, opId));
     if (answer) return answer;
     const result = await client.pauseTimer(deviceToken, opId);
-    if (result.ok) this.running.write(null);
+    if (result.ok) this.setRunning(null);
     return serverVerdict(result) === 'undecided' ? this.queueStop(at, opId) : result;
   }
 
@@ -617,7 +672,7 @@ export class PendingTimerOps {
     client: PendingTimerClient,
     endedAt?: string,
   ): Promise<TrackingResult<TimeEntry>> {
-    const at = endedAt ?? new Date().toISOString();
+    const at = endedAt ?? this.stampNow();
     const opId = randomUUID();
     const answer = await this.settleFirst(deviceToken, client, () => this.queueStop(at, opId));
     if (answer) return answer;
@@ -627,7 +682,7 @@ export class PendingTimerOps {
     const current = this.running.read();
     const entryId = current ? serverEntryId(current) : undefined;
     const result = await this.sendStop(client, deviceToken, endedAt, opId, entryId);
-    if (result.ok) this.running.write(null);
+    if (result.ok) this.setRunning(null);
     return serverVerdict(result) === 'undecided' ? this.queueStop(at, opId) : result;
   }
 
@@ -659,14 +714,14 @@ export class PendingTimerOps {
     // unconditionally before, and is still the only way to catch that.
     if (!current) return await this.pause(deviceToken, client);
 
-    const at = endedAt ?? new Date().toISOString();
+    const at = endedAt ?? this.stampNow();
     const opId = randomUUID();
     const waiting = this.load();
     this.save([
       ...waiting,
       this.stamp(stopOf(current, at, opId)),
     ]);
-    this.running.write(null);
+    this.setRunning(null);
     const ended: TimeEntry = { ...current, endedAt: at };
 
     // Anything already queued happened before this and has to reach the
@@ -701,7 +756,7 @@ export class PendingTimerOps {
       this.stamp(stopOf(current, at, opId)),
     ]);
     const entry = { ...current, endedAt: at };
-    this.running.write(null);
+    this.setRunning(null);
     return { ok: true, data: entry, fromCache: true };
   }
 
@@ -713,7 +768,7 @@ export class PendingTimerOps {
     startedAt?: string,
     idleSeconds?: number,
   ): Promise<TrackingResult<TimeEntry>> {
-    const at = startedAt ?? new Date().toISOString();
+    const at = startedAt ?? this.stampNow();
     const opId = randomUUID();
     const answer = await this.settleFirst(deviceToken, client, () =>
       this.queueStart(projectId, taskId, at, opId, idleSeconds),
@@ -728,7 +783,7 @@ export class PendingTimerOps {
       opId,
       idleSeconds,
     );
-    if (result.ok) this.running.write(result.data);
+    if (result.ok) this.setRunning(result.data);
     return serverVerdict(result) === 'undecided'
       ? this.queueStart(projectId, taskId, at, opId, idleSeconds)
       : result;
@@ -754,7 +809,7 @@ export class PendingTimerOps {
         localEntryId: entry.id,
       }),
     ]);
-    this.running.write(entry);
+    this.setRunning(entry);
     return { ok: true, data: entry, fromCache: true };
   }
 
@@ -788,7 +843,7 @@ export class PendingTimerOps {
     taskId: string | null,
     client: PendingTimerClient,
   ): Promise<TrackingResult<TimeEntry>> {
-    const at = new Date().toISOString();
+    const at = this.stampNow();
     // One id per row the switch writes, minted here so the queued stop and
     // start reuse them. Without that, a switch the server applied but could
     // not answer replayed as two anonymous operations: the stop met the
@@ -808,7 +863,7 @@ export class PendingTimerOps {
       stopOpId,
       startOpId,
     );
-    if (result.ok) this.running.write(result.data);
+    if (result.ok) this.setRunning(result.data);
     return serverVerdict(result) === 'undecided'
       ? this.queueSwitch(projectId, taskId, at, stopOpId, startOpId)
       : result;
@@ -837,7 +892,7 @@ export class PendingTimerOps {
         localEntryId: entry.id,
       }),
     ]);
-    this.running.write(entry);
+    this.setRunning(entry);
     return { ok: true, data: entry, fromCache: true };
   }
 }

@@ -304,6 +304,21 @@ export class ApiClient {
     return this.resolveBaseUrl();
   }
 
+  private serverTimeListener:
+    | ((serverNow: string, sentAtMs: number, receivedAtMs: number) => void)
+    | null = null;
+
+  /**
+   * Told the server's `now` from every status answer, with when the request
+   * left and when the answer came back — what `ServerClock` learns the
+   * machine's clock offset from. One listener, set once by main.
+   */
+  onServerTime(
+    listener: (serverNow: string, sentAtMs: number, receivedAtMs: number) => void,
+  ): void {
+    this.serverTimeListener = listener;
+  }
+
   /** The shape a request that never reached the server resolves to. */
   private unreachable<T>(): TrackingResult<T> {
     return { ok: false, message: `Could not reach the server at ${this.baseUrl}.` };
@@ -552,8 +567,17 @@ export class ApiClient {
     });
   }
 
-  getCurrentTimer(deviceToken: string): Promise<TrackingResult<CurrentTimer>> {
-    return this.deviceRequest('GET', '/device/time-entries/current', deviceToken);
+  async getCurrentTimer(deviceToken: string): Promise<TrackingResult<CurrentTimer>> {
+    const sentAtMs = Date.now();
+    const result = await this.deviceRequest<CurrentTimer>(
+      'GET',
+      '/device/time-entries/current',
+      deviceToken,
+    );
+    if (result.ok && typeof result.data.now === 'string') {
+      this.serverTimeListener?.(result.data.now, sentAtMs, Date.now());
+    }
+    return result;
   }
 
   pauseTimer(deviceToken: string, opId?: string): Promise<TrackingResult<TimeEntry>> {

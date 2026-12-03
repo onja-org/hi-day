@@ -354,6 +354,7 @@ describe('OrganisationsService', () => {
         timesheetRequireApproval: false,
         timesheetManagersApproveOwn: false,
         timesheetRequireReason: true,
+        locationTracking: false,
         screenshotsEnabled: false,
         screenshotFrequencySeconds: 600,
         screenshotRetentionDays: 30,
@@ -732,6 +733,62 @@ describe('OrganisationsService', () => {
         await run();
         expect(queryBuilder.execute).not.toHaveBeenCalled();
       }
+    });
+
+    function switchingLocation(from: boolean | undefined, to: boolean) {
+      const organisation = {
+        id: 'org-1',
+        publicId: 100000,
+        name: 'Acme Inc',
+        settings: from === undefined ? {} : { locationTracking: from },
+      } as unknown as Organisation;
+      const { auditLogService, record } = makeAuditLogService();
+      const service = new OrganisationsService(
+        makeOrganisationsRepo({
+          findOneOrFail: jest.fn().mockResolvedValue(organisation),
+          save: jest.fn((entity: unknown) => Promise.resolve(entity)),
+        }),
+        makeMembershipsRepo(),
+        makeTeamsRepo(),
+        auditLogService,
+        makeTimeEntriesService(),
+        makeTrialService().trialService,
+      );
+      return {
+        record,
+        organisation,
+        run: () =>
+          service.updateProfile('org-1', 'user-1', { locationTracking: to }),
+      };
+    }
+
+    // It changes what is collected about everyone, so who did it is kept.
+    it('records who turned phone location on, and who turned it off', async () => {
+      const on = switchingLocation(undefined, true);
+      const profile = await on.run();
+      expect(profile.locationTracking).toBe(true);
+      expect(on.record).toHaveBeenCalledWith(
+        undefined,
+        expect.objectContaining({
+          action: 'organisation.location_tracking_enabled',
+          actorUserId: 'user-1',
+        }),
+      );
+
+      const off = switchingLocation(true, false);
+      await off.run();
+      expect(off.record).toHaveBeenCalledWith(
+        undefined,
+        expect.objectContaining({
+          action: 'organisation.location_tracking_disabled',
+        }),
+      );
+    });
+
+    it('records nothing when phone location is saved unchanged', async () => {
+      const { record, run } = switchingLocation(false, false);
+      await run();
+      expect(record).not.toHaveBeenCalled();
     });
 
     it('treats null on address, tax ID and website as clearing them', async () => {
@@ -1286,6 +1343,7 @@ describe('OrganisationsService', () => {
         screenshotsEnabled: false,
         screenshotFrequencySeconds: 600,
         screenshotRetentionDays: 30,
+        locationTracking: false,
       });
     });
 
@@ -1317,6 +1375,7 @@ describe('OrganisationsService', () => {
         screenshotsEnabled: true,
         screenshotFrequencySeconds: 120,
         screenshotRetentionDays: 7,
+        locationTracking: false,
       });
     });
 

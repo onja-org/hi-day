@@ -52,3 +52,4 @@ To add one, take the next free number (0037) and a short kebab-case file name th
 | 0039 | [Phone timers: their own source, and they run until stopped](0039-phone-timers-own-source-and-run-until-stopped.md) | Accepted |
 | 0040 | [A native iOS app, signed in by device pairing](0040-native-ios-app.md) | Accepted |
 | 0041 | [The phone writes every timer tap down before sending it](0041-phone-offline-timer-queue.md) | Accepted |
+| 0042 | [Phones stamp where a timer starts and stops, and job sites only remind](0042-phone-location-stamps-and-job-sites.md) | Accepted |

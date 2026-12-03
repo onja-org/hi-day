@@ -63,6 +63,127 @@ describe('PendingTimerOps', () => {
     ]);
   });
 
+  // A machine whose clock runs ahead of the server's: a stop stamped with
+  // that clock reached the server dated in the future and was refused, and
+  // the timer kept running after the person stopped it.
+  describe('with a clock running ahead of the server', () => {
+    const SERVER_NOW = '2026-10-09T10:00:00.000Z';
+    const serverNow = () => SERVER_NOW;
+
+    it("stamps an offline pause with the server's time and replays it", async () => {
+      const ops = new PendingTimerOps(dir, undefined, { serverNow });
+      ops.remember(entry);
+
+      await ops.pause('t', client());
+      expect(ops.load()).toMatchObject([{ type: 'stop', at: SERVER_NOW }]);
+
+      const stopTimer = vi.fn(() => Promise.resolve(ok));
+      await ops.flush('t', client({ stopTimer }));
+      expect(stopTimer).toHaveBeenCalledWith('t', SERVER_NOW, expect.any(String), 'e1');
+    });
+
+    it("stamps an offline start, switch and durable pause with the server's time", async () => {
+      const ops = new PendingTimerOps(dir, undefined, { serverNow });
+
+      await ops.start('t', 'p1', null, client());
+      await ops.switchTo('t', 'p2', null, client());
+      await ops.pauseDurably('t', client());
+
+      expect(ops.load().map((op) => op.at)).toEqual([
+        SERVER_NOW,
+        SERVER_NOW,
+        SERVER_NOW,
+        SERVER_NOW,
+      ]);
+    });
+
+    it('leaves a time the caller chose as it was', async () => {
+      const ops = new PendingTimerOps(dir, undefined, { serverNow });
+      ops.remember(entry);
+
+      await ops.stopAt('t', client(), '2026-10-09T09:30:00.000Z');
+
+      expect(ops.load()).toMatchObject([{ at: '2026-10-09T09:30:00.000Z' }]);
+    });
+  });
+
+  // The lid closes while the fifteen-second flush is waiting on a slow
+  // start (pre-launch audit, 2026-11-02). The stop written ahead must
+  // reach the server, and the start's late answer must not put the entry
+  // back on the clock: waking offline with the stop still queued, the app
+  // trusts its own running entry, and sleep would count as work.
+  describe('when the lid closes during a slow flush', () => {
+    const onServer: TimeEntry = { ...entry, id: 'srv-1' };
+
+    function slowStart() {
+      let answer!: (result: { ok: true; data: TimeEntry }) => void;
+      const startTimer = vi.fn(
+        () => new Promise<{ ok: true; data: TimeEntry }>((resolve) => (answer = resolve)),
+      );
+      return { startTimer, answer: () => answer({ ok: true, data: onServer }) };
+    }
+
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    it('sends the stop and leaves nothing believed running', async () => {
+      const ops = new PendingTimerOps(dir);
+      await ops.start('t', 'p1', null, client());
+      const { startTimer, answer } = slowStart();
+      const stopTimer = vi.fn(() => Promise.resolve({ ok: true as const, data: { ...onServer, endedAt: 'x' } }));
+      const online = client({ startTimer, stopTimer });
+
+      const interval = ops.flush('t', online);
+      await tick();
+      const lid = ops.pauseDurably('t', online);
+      await tick();
+      answer();
+      await Promise.all([interval, lid]);
+
+      expect(stopTimer).toHaveBeenCalledWith('t', expect.any(String), expect.any(String), 'srv-1');
+      expect(ops.load()).toEqual([]);
+      expect(ops.current()).toBeNull();
+    });
+
+    // A status poll asked before the lid closed answers "running" after
+    // it: main must be able to tell that answer is out of date.
+    it('marks a status answer asked before the lid closed as out of date', async () => {
+      const ops = new PendingTimerOps(dir);
+      ops.remember(onServer);
+      const mark = ops.localChangeMark();
+
+      await ops.pauseDurably('t', client());
+
+      expect(ops.changedSince(mark)).toBe(true);
+    });
+
+    it("does not count the server's own answers as a change", () => {
+      const ops = new PendingTimerOps(dir);
+      const mark = ops.localChangeMark();
+
+      ops.remember(onServer);
+      ops.remember(null);
+
+      expect(ops.changedSince(mark)).toBe(false);
+    });
+
+    it('keeps the stop queued, and nothing running, if the server goes away again', async () => {
+      const ops = new PendingTimerOps(dir);
+      await ops.start('t', 'p1', null, client());
+      const { startTimer, answer } = slowStart();
+      const online = client({ startTimer });
+
+      const interval = ops.flush('t', online);
+      await tick();
+      const lid = ops.pauseDurably('t', online);
+      await tick();
+      answer();
+      await Promise.all([interval, lid]);
+
+      expect(ops.load()).toMatchObject([{ type: 'stop', entryId: 'srv-1' }]);
+      expect(ops.current()).toBeNull();
+    });
+  });
+
   it('does not treat a server rejection as offline', async () => {
     const ops = new PendingTimerOps(dir);
     ops.remember(entry);
