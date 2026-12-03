@@ -55,7 +55,12 @@ enum ISO8601 {
 struct APIClient {
     let baseURL: URL
     var deviceToken: String?
-    var session: URLSession = .shared
+    /// How a request reaches the server. Tests swap it for one that never
+    /// touches the network.
+    var load: Load = APIClient.overNetwork
+
+    typealias Load = @Sendable (URLRequest) async throws -> (Data, URLResponse)
+    static let overNetwork: Load = { try await URLSession.shared.data(for: $0) }
 
     /// Long enough for a slow mobile network, short enough that a dead one
     /// is reported while the person is still looking at the screen.
@@ -144,8 +149,11 @@ struct APIClient {
     /// instead of starting a second one. `startedAt` is only for a start
     /// replayed later from the offline queue; omitted, the server's clock
     /// decides.
-    func start(projectId: String?, taskId: String?, startedAt: Date?, opId: String) async throws -> TimeEntry {
-        var body = ["opId": opId]
+    func start(
+        projectId: String?, taskId: String?, startedAt: Date?, opId: String, location: LocationFix?
+    ) async throws -> TimeEntry {
+        var body: [String: Any] = ["opId": opId]
+        if let location { body["location"] = Self.json(location) }
         if let taskId { body["taskId"] = taskId }
         if let startedAt { body["startedAt"] = ISO8601.string(startedAt) }
         let path = projectId.map { "/device/projects/\($0)/time-entries/start" } ?? "/device/time-entries/start"
@@ -153,11 +161,21 @@ struct APIClient {
     }
 
     /// Without `entryId` the server stops whatever this device has running.
-    func stop(entryId: String?, endedAt: Date?, opId: String) async throws -> TimeEntry {
-        var body = ["opId": opId]
+    func stop(entryId: String?, endedAt: Date?, opId: String, location: LocationFix?) async throws -> TimeEntry {
+        var body: [String: Any] = ["opId": opId]
+        if let location { body["location"] = Self.json(location) }
         if let entryId { body["entryId"] = entryId }
         if let endedAt { body["endedAt"] = ISO8601.string(endedAt) }
         return try await send("POST", "/device/time-entries/stop", body: body, timeout: Self.timerTimeout)
+    }
+
+    private static func json(_ fix: LocationFix) -> [String: Double] {
+        ["latitude": fix.latitude, "longitude": fix.longitude, "accuracyMeters": fix.accuracyMeters]
+    }
+
+    /// Empty while the organisation has location tracking off.
+    func jobSites() async throws -> [JobSite] {
+        try await send("GET", "/device/job-sites")
     }
 
     func totals(from: Date, to: Date) async throws -> CompletedTotals {
@@ -179,7 +197,7 @@ struct APIClient {
         _ method: String,
         _ path: String,
         query: [URLQueryItem] = [],
-        body: [String: String]? = nil,
+        body: [String: Any]? = nil,
         timeout: TimeInterval = APIClient.timeout
     ) async throws -> T {
         var base = baseURL.absoluteString
@@ -202,7 +220,7 @@ struct APIClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await load(request)
         } catch {
             throw APIError.unreachable
         }
