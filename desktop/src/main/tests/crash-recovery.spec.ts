@@ -159,7 +159,11 @@ describe('createFatalErrorHandler', () => {
       crashLoop,
     };
 
-    createFatalErrorHandler(deps)('exception', new Error('boom'));
+    const handle = createFatalErrorHandler(deps);
+    handle('exception', new Error('boom'));
+    // The fault that caused it keeps firing while the dialog is open.
+    handle('exception', new Error('boom'));
+    handle('rejection', new Error('boom'));
 
     expect(crashLoop).toHaveBeenCalledTimes(1);
     expect(deps.relaunch).not.toHaveBeenCalled();

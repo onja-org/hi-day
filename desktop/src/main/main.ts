@@ -235,7 +235,6 @@ import type { TrayMenuState, TraySession } from "./tray-menu";
 import {
   clearRelaunchHistory,
   createFatalErrorHandler,
-  MAX_RELAUNCHES_IN_WINDOW,
 } from "./crash-recovery";
 
 /** How long the screens must stay put before the banner is re-checked — see `announceScreensChanged`. */
@@ -467,12 +466,15 @@ async function explainCrashLoop(): Promise<void> {
       type: "error",
       title: "Hi Day",
       message: "Hi Day keeps closing unexpectedly",
+      // "Quit" exits without the usual stop on quit. A timer left running
+      // is ended where Hi Day was last seen alive: by crash recovery on the
+      // next start, or by the server once the device has been silent for
+      // half an hour.
       detail:
-        `It crashed ${MAX_RELAUNCHES_IN_WINDOW} times in a minute, so it has ` +
-        "stopped restarting itself. Nothing you tracked is lost: it picks " +
-        "up where it left off when it starts again.\n\nIf this keeps " +
-        "happening, restarting your computer or reinstalling Hi Day usually " +
-        "clears it — and please let us know.",
+        "It crashed several times in a short while, so it has stopped " +
+        "restarting itself. Nothing you tracked is lost. If your timer was " +
+        "running and you don't start Hi Day again, it stops at the time " +
+        "Hi Day closed.\n\nIf this keeps happening, please let us know.",
       buttons: ["Try again", "Quit"],
       defaultId: 0,
       cancelId: 1,

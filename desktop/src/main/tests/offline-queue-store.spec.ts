@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -183,6 +183,27 @@ describe('OfflineQueueStore', () => {
       expect(logged.join('\n')).toContain('queueing in memory');
       fallback.close();
     });
+
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+      'never writes over a queue it could not read',
+      async () => {
+        const first = await OfflineQueueStore.create(dbPath, log);
+        first.enqueue('app-event', 'unsent', null, now, 100);
+        first.close();
+        chmodSync(dbPath, 0o000); // as an antivirus lock or bad permissions would
+
+        const fallback = await OfflineQueueStore.create(dbPath, log);
+        fallback.enqueue('app-event', 'later', null, now, 100);
+        fallback.close();
+        chmodSync(dbPath, 0o600);
+
+        const reopened = await OfflineQueueStore.create(dbPath, log);
+        expect(reopened.takeBatch('app-event', 10, now).map((item) => item.payload)).toEqual([
+          'unsent',
+        ]);
+        reopened.close();
+      },
+    );
 
     it('keeps capturing when a save fails, and catches up on the next', async () => {
       const store = await OfflineQueueStore.create(dbPath, log);
