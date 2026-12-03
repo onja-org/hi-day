@@ -57,4 +57,27 @@ final class TimerClockTests: XCTestCase {
 
         XCTAssertEqual(clock.todaySeconds(at: readAt.addingTimeInterval(-5)), 600)
     }
+
+    func testAStopMovesTheRunningTimeIntoItsProjectsTotal() {
+        var clock = TimerClock()
+        clock.completedByProject = ["a": 100]
+        clock.projectStart(projectId: "a", at: readAt)
+
+        clock.projectStop(at: readAt.addingTimeInterval(60))
+
+        XCTAssertEqual(clock.completedByProject["a"], 160)
+        XCTAssertEqual(clock.todaySeconds(at: readAt.addingTimeInterval(600)), 60)
+        XCTAssertFalse(clock.hasRunningEntry)
+    }
+
+    func testANewDayStartsFromNothingAndCountsARunningTimerFromMidnight() {
+        var clock = TimerClock()
+        clock.completedSeconds = 30_000
+        let midnight = readAt
+        let startedYesterday = midnight.addingTimeInterval(-3600)
+
+        clock.startNewDay(at: midnight, runningSince: startedYesterday)
+
+        XCTAssertEqual(clock.todaySeconds(at: midnight.addingTimeInterval(120)), 120)
+    }
 }

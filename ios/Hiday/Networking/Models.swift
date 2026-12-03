@@ -4,7 +4,7 @@ import Foundation
 // app uses (desktop/src/main/api-client.ts). Fields a newer server may add
 // are ignored; fields an older one may omit are optional.
 
-struct Project: Decodable, Identifiable, Hashable {
+struct Project: Codable, Identifiable, Hashable {
     let id: String
     let name: String
     let colour: String?
@@ -39,6 +39,20 @@ struct TimeEntry: Decodable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case id, projectId, taskId, startedAt, endedAt, deviceId, pausedAt, pausedSeconds
+    }
+
+    init(
+        id: String, projectId: String?, taskId: String?, startedAt: Date,
+        endedAt: Date? = nil, deviceId: String? = nil, pausedAt: Date? = nil, pausedSeconds: Double = 0
+    ) {
+        self.id = id
+        self.projectId = projectId
+        self.taskId = taskId
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+        self.deviceId = deviceId
+        self.pausedAt = pausedAt
+        self.pausedSeconds = pausedSeconds
     }
 
     init(from decoder: Decoder) throws {
@@ -85,7 +99,7 @@ struct CompletedTotals: Decodable {
 }
 
 /// One row of `GET /device/time-entries` — today's timesheet.
-struct TimesheetEntry: Decodable, Identifiable {
+struct TimesheetEntry: Codable, Identifiable {
     let id: String
     let projectId: String?
     let projectName: String?

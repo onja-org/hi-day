@@ -6,6 +6,9 @@ struct TimerScreen: View {
     @Environment(\.openURL) private var openURL
     @State private var model: TimerModel
     @State private var pickingTaskFor: Project?
+    @State private var confirmingLogout = false
+    @State private var unsyncedAtLogout = 0
+    @State private var connectivity = Connectivity()
 
     /// How often the open screen re-reads the timer, as the desktop does.
     private static let pollInterval: Duration = .seconds(15)
@@ -17,6 +20,13 @@ struct TimerScreen: View {
     var body: some View {
         NavigationStack {
             List {
+                if let notice = model.connectionNotice() {
+                    Section {
+                        Label(notice, systemImage: "wifi.slash")
+                            .font(.callout)
+                    }
+                }
+
                 if let text = model.disclosureText {
                     Section {
                         Label(text, systemImage: "eye")
@@ -69,6 +79,22 @@ struct TimerScreen: View {
         } message: { message in
             Text(message)
         }
+        .confirmationDialog(
+            "Some of your time hasn't synced yet",
+            isPresented: $confirmingLogout,
+            titleVisibility: .visible
+        ) {
+            Button("Log out anyway", role: .destructive) {
+                Task { await app.signOut() }
+            }
+            Button("Stay logged in", role: .cancel) {}
+        } message: {
+            Text("\(unsyncedAtLogout) timer change\(unsyncedAtLogout == 1 ? "" : "s") from this phone haven't reached hiday yet. They stay saved on this phone and sync the next time you log in here.")
+        }
+        .onAppear {
+            connectivity.start { Task { await model.refresh() } }
+        }
+        .onDisappear { connectivity.stop() }
         .task(id: scenePhase) {
             model.onSignedOut = { message in app.signedOutRemotely(message: message) }
             guard scenePhase == .active else { return }
@@ -98,7 +124,7 @@ struct TimerScreen: View {
     }
 
     private func tapped(_ project: Project) {
-        if model.runningEntry?.projectId == project.id {
+        if let running = model.running, running.projectId == project.id {
             Task { await model.stop() }
         } else if (project.taskCount ?? 0) > 0 {
             pickingTaskFor = project
@@ -120,7 +146,7 @@ struct TimerScreen: View {
                         }
                     }
                     Button(role: .destructive) {
-                        Task { await app.signOut() }
+                        Task { await logOut() }
                     } label: {
                         Label("Log out", systemImage: "rectangle.portrait.and.arrow.right")
                     }
@@ -128,6 +154,18 @@ struct TimerScreen: View {
             } label: {
                 Image(systemName: "person.crop.circle")
             }
+        }
+    }
+
+    /// Sends anything waiting first; if some still can't go, asks before
+    /// logging out (it stays on the phone for this person's next login).
+    private func logOut() async {
+        let waiting = await model.flushBeforeSignOut()
+        if waiting > 0 {
+            unsyncedAtLogout = waiting
+            confirmingLogout = true
+        } else {
+            await app.signOut()
         }
     }
 
@@ -161,6 +199,12 @@ private struct TimerHeader: View {
             status
 
             controls
+
+            if model.pendingCount > 0 && model.isReachable {
+                Label("Syncing \(model.pendingCount) change\(model.pendingCount == 1 ? "" : "s")…", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 8)
@@ -168,7 +212,7 @@ private struct TimerHeader: View {
 
     @ViewBuilder
     private var status: some View {
-        if let entry = model.runningEntry {
+        if let entry = model.running {
             HStack(spacing: 6) {
                 Circle()
                     .fill(ProjectColour.color(named: model.project(id: entry.projectId)?.colour))
@@ -176,7 +220,7 @@ private struct TimerHeader: View {
                 Text(model.projectsEnabled ? model.label(for: entry) : "Tracking")
                     .font(.headline)
             }
-        } else if model.elsewhereEntry != nil {
+        } else if model.elsewhereRunning {
             Label("A timer is running on another device.", systemImage: "laptopcomputer")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
@@ -193,7 +237,7 @@ private struct TimerHeader: View {
     @ViewBuilder
     private var controls: some View {
         Group {
-            if model.runningEntry != nil {
+            if model.running != nil {
                 Button(role: .destructive) {
                     Task { await model.stop() }
                 } label: {
@@ -212,7 +256,6 @@ private struct TimerHeader: View {
             }
         }
         .controlSize(.large)
-        .disabled(model.isBusy)
     }
 
     private var playTitle: String {
@@ -227,7 +270,7 @@ private struct ProjectRow: View {
     let onTap: () -> Void
 
     private var isRunningHere: Bool {
-        model.runningEntry?.projectId == project.id
+        model.running.map { $0.projectId == project.id } ?? false
     }
 
     var body: some View {
@@ -253,7 +296,7 @@ private struct ProjectRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(model.isBusy || model.isBlockedByAllowedApps)
+        .disabled(model.isBlockedByAllowedApps)
     }
 }
 

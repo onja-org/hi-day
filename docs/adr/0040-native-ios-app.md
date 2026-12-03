@@ -20,7 +20,8 @@ hiday is getting phone apps, iOS first and Android after, both native: Swift/Swi
 
 ## Not handled yet
 
-- Starting or stopping with no connection. The routes already accept a client-supplied `startedAt`/`endedAt` and an `opId` for this, as the desktop's offline queue uses (ADR-0025).
+(Starting and stopping with no connection is now handled: ADR-0041.)
+
 - A Live Activity or widget showing the running timer.
 - Adding and editing time by hand from the phone, which needs new device routes.
 - GPS location and geofencing.

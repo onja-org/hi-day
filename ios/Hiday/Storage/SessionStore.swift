@@ -13,6 +13,18 @@ struct StoredSession: Codable, Equatable {
     let organisationName: String
 }
 
+extension StoredSession {
+    /// Who queued actions and cached figures belong to: the person *and*
+    /// the organisation, so neither reaches another person's timesheet or
+    /// screen. Email only for a pairing that didn't return ids.
+    var owner: String {
+        if let userId, let organisationId {
+            return "user:\(userId)|org:\(organisationId)"
+        }
+        return "email:\(email.lowercased())"
+    }
+}
+
 enum SessionStore {
     private static let sessionKey = "session"
     private static let fingerprintKey = "device-fingerprint"

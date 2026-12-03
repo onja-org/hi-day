@@ -44,6 +44,10 @@ final class AppModel {
 
     private func forget(message: String?) {
         SessionStore.clear()
+        // The cache shows this person's projects and hours; the next person
+        // to sign in here mustn't see them. Queued taps are kept: they are
+        // owner-stamped hours that only this person's next login can send.
+        FileSnapshotStore().clear()
         TimerReminders.cancelAll()
         signedOutMessage = message
         session = nil
