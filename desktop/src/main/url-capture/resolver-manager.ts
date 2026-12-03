@@ -93,6 +93,12 @@ export class ResolverManager extends TypedEmitter<ResolverManagerEvents> {
   private restartAttempts = 0;
   private nextRequestId = 1;
   private intentionalStop = false;
+  /**
+   * Bumped by every start and stop. A restart scheduled before them belongs
+   * to a run that is over: firing anyway spawned a second side-car beside
+   * the new one, which nothing would ever stop.
+   */
+  private generation = 0;
 
   constructor(
     private readonly spawnConfig: ResolverSpawnConfig,
@@ -104,6 +110,7 @@ export class ResolverManager extends TypedEmitter<ResolverManagerEvents> {
 
   start(): void {
     if (this.state === 'running') return;
+    this.generation += 1;
     this.intentionalStop = false;
     this.restartAttempts = 0;
     this.state = 'running';
@@ -111,6 +118,7 @@ export class ResolverManager extends TypedEmitter<ResolverManagerEvents> {
   }
 
   stop(): void {
+    this.generation += 1;
     this.intentionalStop = true;
     this.state = 'idle';
     this.stopPingWatchdog();
@@ -220,9 +228,12 @@ export class ResolverManager extends TypedEmitter<ResolverManagerEvents> {
     const onGone = (): void => {
       if (gone) return;
       gone = true;
-      if (this.child === child) {
-        this.child = null;
-      }
+      // Already replaced — stopped, then a new one started before this one
+      // exited, which a timer paused and resumed at once does. Its exit
+      // said nothing about the new one, yet stopped that one's watchdog,
+      // failed its requests and scheduled an extra restart for it.
+      if (this.child !== child) return;
+      this.child = null;
       this.stopPingWatchdog();
       this.failAllPending('[resolver-exited] Resolver process is no longer running.');
       if (this.intentionalStop || this.state === 'degraded') return;
@@ -230,7 +241,11 @@ export class ResolverManager extends TypedEmitter<ResolverManagerEvents> {
     };
 
     child.stdout.setEncoding('utf-8');
-    child.stdout.on('data', (chunk: string) => this.handleStdoutChunk(chunk));
+    // Only the current child's: a replaced one's last words would be spliced
+    // into the new one's first line.
+    child.stdout.on('data', (chunk: string) => {
+      if (this.child === child) this.handleStdoutChunk(chunk);
+    });
     child.stderr.setEncoding('utf-8');
     child.stderr.on('data', (chunk: string) => this.options.logger(chunk));
     // Without this, a write to a child that already died between our own
@@ -266,7 +281,9 @@ export class ResolverManager extends TypedEmitter<ResolverManagerEvents> {
       this.options.maxBackoffMs,
     );
     this.emit('restarting', { attempt: this.restartAttempts, delayMs });
+    const generation = this.generation;
     setTimeout(() => {
+      if (generation !== this.generation) return;
       if (this.intentionalStop || this.state === 'degraded') return;
       this.spawnChild();
     }, delayMs);

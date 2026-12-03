@@ -651,6 +651,10 @@ function startUrlCapture(
       logger: (line) => console.log(line),
       debugSink: buildDebugSink(),
       ...unreadableBrowserOptions(),
+      // The macOS side-car polls for focus by spawning osascript every
+      // 1.5s — tens of thousands of processes a day if left running off
+      // the clock. It reports the window in front as it starts, so it can.
+      runOnlyWhileTimerRuns: process.platform === "darwin",
     });
     resolverOrchestrator.start();
   } else {
@@ -711,6 +715,12 @@ function buildDebugSink(): DebugSink {
   return new DebugHarness(
     join(app.getPath("userData"), "url-capture-debug.jsonl"),
   );
+}
+
+/** URL capture and its resolver both follow the timer — see ResolverOrchestrator. */
+function setUrlCaptureTimerRunning(running: boolean): void {
+  urlCaptureService?.setTimerRunning(running);
+  resolverOrchestrator?.setTimerRunning(running);
 }
 
 function stopUrlCapture(): void {
@@ -1650,9 +1660,8 @@ async function registerIpcHandlers(): Promise<void> {
     }
     if (urlCaptureService || urlCaptureUnavailable) return;
 
-    let service: UrlCaptureService;
     try {
-      service = startUrlCapture(
+      startUrlCapture(
         session.deviceId,
         sessionOwner(session),
         buildUrlSessionUploadFn(
@@ -1678,7 +1687,7 @@ async function registerIpcHandlers(): Promise<void> {
     }
     // Seeded, or a timer already running would go uncaptured until the
     // renderer next pushed a state change.
-    service.setTimerRunning(timerRunning);
+    setUrlCaptureTimerRunning(timerRunning);
   }
 
   /**
@@ -1945,7 +1954,7 @@ async function registerIpcHandlers(): Promise<void> {
       // URL capture's own copy too: a service created while the server was
       // unreachable started out "stopped", and the renderer only pushes on
       // a change it saw itself — so this is what brings it back.
-      urlCaptureService?.setTimerRunning(running);
+      setUrlCaptureTimerRunning(running);
       recomputeSampling();
     },
   );
@@ -3117,7 +3126,7 @@ async function registerIpcHandlers(): Promise<void> {
   // itself. The renderer is still the authoritative poller of
   // /device/time-entries/current; this just mirrors what it already knows.
   ipcMain.on("urlCapture:timerStateChanged", (_event, running: boolean) => {
-    urlCaptureService?.setTimerRunning(running);
+    setUrlCaptureTimerRunning(running);
   });
 
   // A returning, already-logged-in user skips the login form (see
