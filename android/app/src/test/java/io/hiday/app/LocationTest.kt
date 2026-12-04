@@ -1,7 +1,6 @@
 package io.hiday.app
 
 import io.hiday.app.net.LocationFix
-import io.hiday.app.offline.MemoryPendingOpStore
 import io.hiday.app.offline.MemorySnapshotStore
 import io.hiday.app.offline.OfflineSnapshot
 import io.hiday.app.timer.TimerActions
@@ -49,7 +48,7 @@ class LocationStampTest {
 
     @Test
     fun aTapCarriesWhereThePhoneWas() = runTest {
-        val queue = MemoryPendingOpStore()
+        val queue = JsonPendingOpStore()
         val locator = FakeLocator().apply { fix = office }
         val model = makeModel(queue = queue, snapshots = snapshotTrackingLocation(), locator = locator)
 
@@ -77,7 +76,7 @@ class LocationStampTest {
 
     @Test
     fun aTapGoesWithoutALocationWhenNoneComes() = runTest {
-        val queue = MemoryPendingOpStore()
+        val queue = JsonPendingOpStore()
         val locator = FakeLocator().apply { fix = null }
         val model = makeModel(queue = queue, snapshots = snapshotTrackingLocation(), locator = locator)
 
@@ -90,7 +89,7 @@ class LocationStampTest {
 
     @Test
     fun noLocationIsTakenWhenThePersonSaidNo() = runTest {
-        val queue = MemoryPendingOpStore()
+        val queue = JsonPendingOpStore()
         val locator = FakeLocator().apply { isAuthorized = false; isDenied = true }
         val model = makeModel(queue = queue, snapshots = snapshotTrackingLocation(), locator = locator)
 
@@ -105,7 +104,7 @@ class LocationStampTest {
 
     @Test
     fun noLocationIsTakenWhenTheOrganisationDoesntRecordIt() = runTest {
-        val queue = MemoryPendingOpStore()
+        val queue = JsonPendingOpStore()
         val locator = FakeLocator().apply { fix = office }
         val model = makeModel(queue = queue, locator = locator)
 
@@ -119,7 +118,7 @@ class LocationStampTest {
 
     @Test
     fun aButtonTapWithHidayClosedGoesWithoutWaitingForAFix() = runTest {
-        val queue = MemoryPendingOpStore()
+        val queue = JsonPendingOpStore()
         val locator = FakeLocator().apply { fix = office; onScreen = false }
         val hub = TimerHub(
             makeModel = { makeModel(queue = queue, snapshots = snapshotTrackingLocation("p1"), who = it, locator = locator) },

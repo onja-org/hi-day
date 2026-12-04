@@ -4,7 +4,6 @@ import io.hiday.app.net.HttpRequest
 import io.hiday.app.net.HttpResponse
 import io.hiday.app.net.Load
 import io.hiday.app.net.Project
-import io.hiday.app.offline.MemoryPendingOpStore
 import io.hiday.app.offline.MemorySnapshotStore
 import io.hiday.app.offline.OfflineSnapshot
 import io.hiday.app.offline.PendingOp
@@ -32,7 +31,7 @@ internal val session = StoredSession(
 internal val project = Project(id = "p1", name = "Website", colour = "teal", taskCount = 0)
 
 internal fun makeModel(
-    queue: PendingOpStore = MemoryPendingOpStore(),
+    queue: PendingOpStore = JsonPendingOpStore(),
     snapshots: SnapshotStore = MemorySnapshotStore(),
     load: Load = noSignal,
     reminders: FakeReminders = FakeReminders(),
@@ -75,7 +74,7 @@ class OfflineTimerModelTest {
 
     @Test
     fun theRunningTimerAndWaitingTapsSurviveReopeningTheApp() = runTest {
-        val queue = MemoryPendingOpStore()
+        val queue = JsonPendingOpStore()
         val snapshots = MemorySnapshotStore()
         val model = makeModel(queue, snapshots)
         model.start(project, null)
@@ -126,7 +125,7 @@ class OfflineTimerModelTest {
 
     @Test
     fun playStartsNothingWhenOnlyTheDesktopMayTrack() = runTest {
-        val queue = MemoryPendingOpStore()
+        val queue = JsonPendingOpStore()
         val model = makeModel(queue, snapshotWithProjects(lastProjectId = "p1", allowedApps = "desktop_only"))
         assertFalse(model.canResume)
 
@@ -185,7 +184,7 @@ class OnlineTimerModelTest {
     @Test
     fun aStartLandsAndTheScreenShowsTheServersEntry() = runTest {
         val server = FakeServer()
-        val queue = MemoryPendingOpStore()
+        val queue = JsonPendingOpStore()
         val model = makeModel(queue = queue, load = server.load)
         model.refresh(forceSettings = true)
         assertEquals(listOf("Website"), model.projects.map { it.name })
@@ -218,7 +217,7 @@ class OnlineTimerModelTest {
     @Test
     fun aSignedOutPhoneKeepsItsWaitingTaps() = runTest {
         val server = FakeServer().apply { signedOut = true }
-        val queue = MemoryPendingOpStore()
+        val queue = JsonPendingOpStore()
         val reminders = FakeReminders()
         val model = makeModel(queue = queue, load = server.load, reminders = reminders)
         var message: String? = null
@@ -235,7 +234,7 @@ class OnlineTimerModelTest {
     fun aTapRecordedWhileOfflineIsSentWithItsTimeOnceBack() = runTest {
         var online = false
         val server = FakeServer()
-        val queue = MemoryPendingOpStore()
+        val queue = JsonPendingOpStore()
         val model = makeModel(queue = queue, load = { if (online) server.load(it) else noSignal(it) })
         model.start(project, null)
         assertEquals(1, model.pendingCount)
