@@ -39,7 +39,8 @@ internal fun makeModel(
     sync: FakeBackgroundSync = FakeBackgroundSync(),
     who: StoredSession = session,
     surfaces: FakeSurfaces = FakeSurfaces(),
-) = TimerModel(who, queue, snapshots, load, reminders, sync, surfaces)
+    locator: FakeLocator = FakeLocator(),
+) = TimerModel(who, queue, snapshots, load, reminders, sync, surfaces, locator)
 
 /// A screen last saved with the Project list loaded.
 internal fun snapshotWithProjects(lastProjectId: String? = null, allowedApps: String = "all") =

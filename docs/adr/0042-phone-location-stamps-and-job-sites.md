@@ -20,5 +20,5 @@ The phone apps (ADR-0040) are where location becomes possible. hiday sells itsel
 ## Consequences
 
 - Turning the setting off stops collection but keeps stamps already recorded: they are part of those entries' history, and only admins, managers of the team and the person themself can see them.
-- Android should follow the same contract: two stamps, a hold in the queue, and remind-only geofences using the platform's own geofencing.
+- Android follows the same contract for stamps: two stamps and a hold in the queue. It has no job site reminders, because Android's geofences need background location (ADR-0046).
 - If a trail or automatic clock-in is ever wanted, it is a new decision with a new consent step, not a toggle on this one.

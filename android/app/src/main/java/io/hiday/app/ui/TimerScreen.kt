@@ -35,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.AlertDialog
@@ -79,6 +80,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import io.hiday.app.AppModel
 import io.hiday.app.glance.TimerWidget
+import io.hiday.app.location.PhoneLocator
 import io.hiday.app.net.Project
 import io.hiday.app.net.TimesheetEntry
 import io.hiday.app.support.DurationFormat
@@ -121,6 +123,28 @@ fun TimerScreen(app: AppModel, model: TimerModel) {
         prefs.edit().putBoolean("asked-notifications", true).apply()
         notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
+
+    // Location is asked for as soon as the screen knows the organisation
+    // records it, next to the notice saying so (ADR-0042). Asked once;
+    // after that the notice points to Settings. `permissionsChanged` makes
+    // the notice re-read the answer, including one given in Settings.
+    var permissionsChanged by remember { mutableIntStateOf(0) }
+    val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        PhoneLocator.markAsked(context)
+        permissionsChanged += 1
+    }
+    LaunchedEffect(model.locationTracking) {
+        if (model.wantsLocationPermission && !PhoneLocator.wasAsked(context)) {
+            locationPermission.launch(
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+            )
+        }
+    }
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { permissionsChanged += 1 }
+    }
+    // Read through `permissionsChanged`, so an answer is shown at once.
+    val locationNotice = permissionsChanged.let { model.locationNotice }
 
     fun start(project: Project?, task: io.hiday.app.net.ProjectTask?) {
         scope.launch {
@@ -214,6 +238,9 @@ fun TimerScreen(app: AppModel, model: TimerModel) {
                 }
                 model.disclosureText?.let { text ->
                     item { Notice(text, Icons.Outlined.Info, subtle = true) }
+                }
+                locationNotice?.let { text ->
+                    item { Notice(text, Icons.Outlined.LocationOn, subtle = true) }
                 }
                 if (model.isBlockedByAllowedApps) {
                     item {

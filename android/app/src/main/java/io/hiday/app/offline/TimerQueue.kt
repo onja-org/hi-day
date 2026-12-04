@@ -145,7 +145,9 @@ class TimerQueue(
     /// came) and lets them go.
     fun settleLocation(fix: LocationFix?, tapAt: Instant) {
         store.write(store.read().map { op ->
-            if (op.owner != owner || op.at != tapAt || op.awaitingLocationUntil == null) op
+            // The file keeps times to the millisecond, and the tap's own
+            // time may be finer, so they are matched to the millisecond.
+            if (op.owner != owner || op.at.toEpochMilli() != tapAt.toEpochMilli() || op.awaitingLocationUntil == null) op
             else op.copy(location = fix, awaitingLocationUntil = null)
         })
     }

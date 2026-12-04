@@ -7,6 +7,8 @@ import androidx.compose.runtime.setValue
 import io.hiday.app.glance.NoSurfaces
 import io.hiday.app.glance.TimerGlance
 import io.hiday.app.glance.TimerSurfaces
+import io.hiday.app.location.Locating
+import io.hiday.app.location.NoLocator
 import io.hiday.app.net.ApiClient
 import io.hiday.app.net.ApiError
 import io.hiday.app.net.CompletedTotals
@@ -51,6 +53,7 @@ class TimerModel(
     private val reminders: TimerReminders = NoReminders,
     private val backgroundSync: BackgroundSync = NoBackgroundSync,
     private val surfaces: TimerSurfaces = NoSurfaces,
+    private val locator: Locating = NoLocator,
 ) {
     var isLoaded by mutableStateOf(false)
         private set
@@ -67,6 +70,10 @@ class TimerModel(
     var disclosureText by mutableStateOf<String?>(null)
         private set
     var webAppUrl by mutableStateOf<String?>(null)
+        private set
+
+    /// The organisation records where each start and stop happened (ADR-0042).
+    var locationTracking by mutableStateOf(false)
         private set
 
     /// This phone's running entry: the server's, or one started offline.
@@ -119,6 +126,9 @@ class TimerModel(
         /// How long out of touch, with taps waiting, before saying so
         /// plainly: the desktop's `BACKLOG_WARNING_AFTER_MS`.
         val BACKLOG_WARNING_AFTER: Duration = Duration.ofMinutes(5)
+
+        /// How long a tap waits for its location before it goes without one.
+        val LOCATION_WAIT: Duration = Duration.ofSeconds(6)
     }
 
     init {
@@ -245,6 +255,7 @@ class TimerModel(
                 idlePolicy.timezone?.let { runCatching { ZoneId.of(it) }.getOrNull() }?.let { organisationZone = it }
                 allowedApps = captureSettings.allowedApps ?: "all"
                 webAppUrl = captureSettings.webAppUrl
+                locationTracking = captureSettings.locationTracking == true
 
                 projects = if (projectsEnabled) client.projects() else emptyList()
 
@@ -410,32 +421,35 @@ class TimerModel(
     private suspend fun start(projectId: String?, taskId: String?, refreshAfter: Boolean = true) {
         val at = serverNow()
         val now = Instant.now()
+        val hold = locationHold()
         running?.let { current ->
-            queue.recordStop(current, at)
+            queue.recordStop(current, at, hold)
             clock = clock.projectStop(now)
         }
-        running = queue.recordStart(projectId, taskId, at)
+        running = queue.recordStart(projectId, taskId, at, hold)
         elsewhereRunning = false
         clock = clock.projectStart(projectId, now)
         lastProjectId = projectId
         lastTaskId = taskId
         afterTap()
-        send(refreshAfter)
+        send(refreshAfter, hold, at)
     }
 
     suspend fun stop(refreshAfter: Boolean = true) {
         val current = running ?: return
         val at = serverNow()
-        queue.recordStop(current, at)
+        val hold = locationHold()
+        queue.recordStop(current, at, hold)
         clock = clock.projectStop(Instant.now())
         running = null
         afterTap()
-        send(refreshAfter)
+        send(refreshAfter, hold, at)
     }
 
-    /// Sends the tap just recorded, then re-reads the screen unless
-    /// `refreshAfter` is false.
-    private suspend fun send(refreshAfter: Boolean) {
+    /// Sends the tap just recorded, after its location if one is being
+    /// taken, then re-reads the screen unless `refreshAfter` is false.
+    private suspend fun send(refreshAfter: Boolean, hold: Duration?, tappedAt: Instant) {
+        if (hold != null) locateTap(tappedAt)
         if (refreshAfter) {
             refresh()
         } else {
@@ -443,6 +457,33 @@ class TimerModel(
             saveSnapshot()
         }
     }
+
+    // Location (ADR-0042)
+
+    /// How long the tap being recorded should wait for its location, or
+    /// null when none will be taken: the organisation doesn't record it, the
+    /// person hasn't allowed it, or hiday isn't on screen.
+    private fun locationHold(): Duration? = if (locationTracking && locator.canLocateNow) LOCATION_WAIT else null
+
+    /// Takes one fix for the tap made at `at` and lets it go: with the fix,
+    /// or without one if none came in time.
+    private suspend fun locateTap(at: Instant) {
+        val fix = locator.currentFix(LOCATION_WAIT.minusSeconds(1))
+        queue.settleLocation(fix, at)
+    }
+
+    /// Whether to tell the person their location is recorded, and how.
+    val locationNotice: String?
+        get() = when {
+            !locationTracking -> null
+            locator.isDenied ->
+                "Your organisation records where you start and stop the timer, but location is off for hiday. You can turn it on in the phone's Settings."
+            else -> "Your organisation records where you are when you start or stop the timer in hiday, never in between."
+        }
+
+    /// Whether the screen should ask for location: the organisation records
+    /// it and the person hasn't answered yet.
+    val wantsLocationPermission: Boolean get() = locationTracking && !locator.isAuthorized && !locator.isDenied
 
     /// Tries to send what's waiting before logging out. Returns how many
     /// taps are still waiting; they stay on the phone for this person's
@@ -534,6 +575,7 @@ class TimerModel(
                 lastHeardFromServer = lastHeardFromServer,
                 lastProjectId = lastProjectId,
                 lastTaskId = lastTaskId,
+                locationTracking = locationTracking,
             ),
         )
         showGlance()
@@ -554,6 +596,7 @@ class TimerModel(
         lastHeardFromServer = snapshot.lastHeardFromServer
         lastProjectId = snapshot.lastProjectId
         lastTaskId = snapshot.lastTaskId
+        locationTracking = snapshot.locationTracking ?: false
 
         // Yesterday's figures on a new morning would be worse than none.
         val today = DayBoundary.startOfDay(serverNow(), organisationZone)

@@ -1,8 +1,11 @@
 package io.hiday.app
 
+import android.app.Activity
 import android.app.Application
+import android.os.Bundle
 import io.hiday.app.glance.LiveSurfaces
 import io.hiday.app.glance.OngoingNotification
+import io.hiday.app.location.PhoneLocator
 import io.hiday.app.offline.FilePendingOpStore
 import io.hiday.app.offline.FileSnapshotStore
 import io.hiday.app.signin.SignInModel
@@ -25,6 +28,11 @@ class HidayApp : Application() {
     /// For work that outlives a screen: the notification and widget buttons.
     val scope = MainScope()
 
+    /// How many of hiday's screens are started. Location is only taken
+    /// while one is: that's all "while using the app" allows.
+    private var startedActivities = 0
+    val isOnScreen: Boolean get() = startedActivities > 0
+
     /// One per process, so the sign-in in progress survives the activity
     /// being recreated while the browser is in front.
     val appModel: AppModel by lazy { AppModel(this) }
@@ -38,6 +46,16 @@ class HidayApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityStarted(activity: Activity) { startedActivities += 1 }
+            override fun onActivityStopped(activity: Activity) { startedActivities -= 1 }
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        })
+        val locator = PhoneLocator(this) { isOnScreen }
         sessions = SessionStore(this)
         reminders = AlarmReminders(this)
         AlarmReminders.createChannel(this)
@@ -51,6 +69,7 @@ class HidayApp : Application() {
                     reminders = reminders,
                     backgroundSync = QueueSync(this),
                     surfaces = LiveSurfaces(this, session.organisationName),
+                    locator = locator,
                 ).also { model ->
                     // Here and not only on the timer screen: a button, the
                     // background sync or a reboot can be the first to hear

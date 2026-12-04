@@ -21,6 +21,6 @@ The Android app follows the iPhone app's design (ADR-0040, ADR-0041) and is writ
 
 ## Not handled yet
 
-- **Location stamps and job site reminders (ADR-0042).** The queue already carries a location and the hold for one, and its tests cover that. Taking a fix needs Play Services' fused location, which belongs in its own change.
+- **Job site reminders (ADR-0042).** Location stamps came in ADR-0046, which explains why Android has no job site reminders: they would need background location.
 - **Adding and editing time by hand,** as on iOS.
 - **Release signing and the Play Store.** Release builds aren't shrunk yet. kotlinx.serialization and WorkManager need their keep rules checked on a real release build first.
