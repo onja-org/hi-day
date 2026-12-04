@@ -8,6 +8,11 @@
     <!-- Puts the reminders and the running timer's notification back after
          a reboot (BootReceiver). -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Where a timer was started or stopped, when the organisation records
+         it (ADR-0042). Only while hiday is on screen: never background
+         location. Approximate is enough if that's all the person allows. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
 
     <!-- Custom Tabs: lets the sign-in find a browser on Android 11+. -->
     <queries>

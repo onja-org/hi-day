@@ -4,7 +4,6 @@ import io.hiday.app.FakeTransport.Call
 import io.hiday.app.net.ApiError
 import io.hiday.app.net.LocationFix
 import io.hiday.app.offline.LocalEntry
-import io.hiday.app.offline.MemoryPendingOpStore
 import io.hiday.app.offline.ServerVerdict
 import io.hiday.app.offline.TimerQueue
 import kotlinx.coroutines.async
@@ -22,7 +21,7 @@ import java.time.Instant
 class TimerQueueTest {
     private val t0 = Instant.ofEpochSecond(1_800_000_000)
     private var now = t0
-    private val store = MemoryPendingOpStore()
+    private val store = JsonPendingOpStore()
     private val transport = FakeTransport()
 
     private fun makeQueue(owner: String = "user:u1|org:o1") = TimerQueue(store, owner) { now }
@@ -249,6 +248,20 @@ class TimerQueueTest {
         queue.flush(transport)
 
         assertEquals("the stop still waits for its own fix", listOf(Call.Start("p1", null)), transport.calls)
+        assertEquals(listOf(office), transport.locations)
+    }
+
+    @Test
+    fun aFixFindsItsTapThoughTheFileKeepsOnlyMilliseconds() = runTest {
+        // A phone's clock is finer than the file, which keeps milliseconds.
+        val tappedAt = t0.plusNanos(123_456_789)
+        val queue = makeQueue()
+        queue.recordStart("p1", null, tappedAt, awaitingLocationFor = sixSeconds)
+
+        queue.settleLocation(office, tappedAt)
+        queue.flush(transport)
+
+        assertEquals(listOf(Call.Start("p1", null)), transport.calls)
         assertEquals(listOf(office), transport.locations)
     }
 

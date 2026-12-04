@@ -67,6 +67,7 @@ The pending code is saved to disk, so a sign-in finishes even if Android kills h
 | `offline/` | The write-first queue (`TimerQueue`), the server verdicts, the saved screen state. |
 | `timer/` | `TimerModel` (the screen's state), `TimerHub` (one model per process), the button actions, the reminders, and the background sync. |
 | `glance/` | The timer outside the app: the ongoing notification, the home-screen widget and their buttons (ADR-0045). |
+| `location/` | One fix for each tap made on hiday's screen, when the organisation records locations (ADR-0046). |
 | `signin/` | Pairing. |
 | `storage/` | The session, encrypted with a Keystore key. |
 | `ui/` | The Compose screens. |
@@ -80,6 +81,6 @@ As on iOS, the following stay desktop-only: window and URL tracking, screenshots
 - [x] Pairing sign-in, Projects/Tasks, start/switch/stop, Play resumes the last Project and Task, today's totals and entries, disclosure and Allowed apps notices, "still running" reminders, heartbeat.
 - [x] Offline: taps are written down before they're sent and sync with their real times. The screen opens from its last saved state, and waiting taps are sent in the background once there's a connection (ADR-0041, ADR-0044).
 - [x] An ongoing notification with a self-counting clock and Stop, and a home-screen widget with Start and Stop. Reminders go off while the phone dozes, and come back after a reboot (ADR-0045).
-- [ ] Location stamps and job site reminders (ADR-0042).
+- [x] Location stamps where the timer is started and stopped, with "while using the app" permission. Job site reminders are left out on Android: they would need background location (ADR-0042, ADR-0046).
 - [ ] Adding and editing time by hand.
 - [ ] Release signing and the Play Store.

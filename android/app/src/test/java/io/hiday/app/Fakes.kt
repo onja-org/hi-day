@@ -2,6 +2,7 @@ package io.hiday.app
 
 import io.hiday.app.glance.TimerGlance
 import io.hiday.app.glance.TimerSurfaces
+import io.hiday.app.location.Locating
 import io.hiday.app.net.ApiError
 import io.hiday.app.net.LocationFix
 import io.hiday.app.net.Load
@@ -91,5 +92,32 @@ class FakeSurfaces : TimerSurfaces {
     }
     override fun clear() {
         cleared += 1
+    }
+}
+
+class FakeLocator : Locating {
+    override var isAuthorized = true
+    override var isDenied = false
+
+    /// hiday is on screen.
+    var onScreen = true
+    override val canLocateNow: Boolean get() = isAuthorized && onScreen
+    var fix: LocationFix? = null
+    var fixesAsked = 0
+    override suspend fun currentFix(timeout: java.time.Duration): LocationFix? {
+        fixesAsked += 1
+        return fix
+    }
+}
+
+/// Round-trips through the same JSON as the file the app keeps, so a test
+/// sees what a real phone does: times come back to the millisecond.
+class JsonPendingOpStore : io.hiday.app.offline.PendingOpStore {
+    private var text = io.hiday.app.net.HidayJson.encodeToString(
+        io.hiday.app.offline.QueueFile.serializer(), io.hiday.app.offline.QueueFile(),
+    )
+    override fun load() = io.hiday.app.net.HidayJson.decodeFromString(io.hiday.app.offline.QueueFile.serializer(), text)
+    override fun save(file: io.hiday.app.offline.QueueFile) {
+        text = io.hiday.app.net.HidayJson.encodeToString(io.hiday.app.offline.QueueFile.serializer(), file)
     }
 }

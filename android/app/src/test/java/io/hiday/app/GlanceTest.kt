@@ -2,7 +2,6 @@ package io.hiday.app
 
 import io.hiday.app.glance.OngoingPlan
 import io.hiday.app.glance.TimerGlance
-import io.hiday.app.offline.MemoryPendingOpStore
 import io.hiday.app.offline.PendingOp
 import io.hiday.app.timer.ReminderSchedule
 import io.hiday.app.timer.TimerActions
@@ -199,7 +198,7 @@ class ReminderScheduleTest {
 class TimerActionsTest {
     private fun hub(
         snapshots: io.hiday.app.offline.SnapshotStore = io.hiday.app.offline.MemorySnapshotStore(),
-        queue: MemoryPendingOpStore = MemoryPendingOpStore(),
+        queue: io.hiday.app.offline.PendingOpStore = JsonPendingOpStore(),
         surfaces: FakeSurfaces = FakeSurfaces(),
     ) = TimerHub(
         makeModel = { makeModel(queue = queue, snapshots = snapshots, who = it, surfaces = surfaces) },
@@ -208,7 +207,7 @@ class TimerActionsTest {
 
     @Test
     fun stopFromTheNotificationGoesThroughTheQueue() = runTest {
-        val queue = MemoryPendingOpStore()
+        val queue = JsonPendingOpStore()
         val hub = hub(queue = queue)
         val model = hub.model(session)
         model.start(project, null)
@@ -221,7 +220,7 @@ class TimerActionsTest {
 
     @Test
     fun startFromTheWidgetPicksUpTheLastProject() = runTest {
-        val queue = MemoryPendingOpStore()
+        val queue = JsonPendingOpStore()
         val hub = hub(snapshots = snapshotWithProjects(lastProjectId = "p1"), queue = queue)
 
         TimerActions.resume(hub)
@@ -233,7 +232,7 @@ class TimerActionsTest {
     @Test
     fun theWidgetCantStartWhatOnlyTheAppCanChoose() = runTest {
         for ((lastProjectId, allowedApps) in listOf(null to "all", "p1" to "desktop_only")) {
-            val queue = MemoryPendingOpStore()
+            val queue = JsonPendingOpStore()
             val hub = hub(snapshots = snapshotWithProjects(lastProjectId, allowedApps), queue = queue)
 
             TimerActions.resume(hub)

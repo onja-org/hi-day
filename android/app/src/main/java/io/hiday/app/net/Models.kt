@@ -163,8 +163,20 @@ data class PairingStatus(
 )
 
 /// Where the phone was when a timer was started or stopped (ADR-0042).
+/// Only ever taken at a tap, never tracked in between.
 @Serializable
-data class LocationFix(val latitude: Double, val longitude: Double, val accuracyMeters: Double)
+data class LocationFix(val latitude: Double, val longitude: Double, val accuracyMeters: Double) {
+    companion object {
+        /// A fix the server can use, or null. One worse than a few
+        /// kilometres says nothing; the server drops it anyway.
+        fun usable(latitude: Double, longitude: Double, accuracyMeters: Double): LocationFix? {
+            if (!latitude.isFinite() || !longitude.isFinite() || !accuracyMeters.isFinite()) return null
+            if (latitude !in -90.0..90.0 || longitude !in -180.0..180.0) return null
+            if (accuracyMeters < 0 || accuracyMeters > 5000) return null
+            return LocationFix(latitude, longitude, accuracyMeters)
+        }
+    }
+}
 
 /// The error body Nest returns: `message` is a string or a list of them.
 object ErrorBody {
