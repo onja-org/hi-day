@@ -1,8 +1,9 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import Database from 'better-sqlite3';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { MIGRATIONS, runMigrations } from '../migrations';
 import { UrlSessionStore } from '../store';
 import type { UrlSession } from '../session-types';
 
@@ -43,7 +44,7 @@ function makeSession(overrides: Partial<UrlSession> = {}): UrlSession {
 
 describe('UrlSessionStore — migrations', () => {
   it('runs forward cleanly from an empty database', () => {
-    const raw = new Database(dbPath);
+    const raw = new DatabaseSync(dbPath);
     const migrationIds = raw
       .prepare('SELECT id FROM schema_migrations')
       .all()
@@ -58,6 +59,30 @@ describe('UrlSessionStore — migrations', () => {
       expect.arrayContaining(['id', 'url', 'host', 'source', 'confidence', 'synced_at']),
     );
     raw.close();
+  });
+
+  it('rolls a failing migration back entirely — no half-applied schema, no ledger row', () => {
+    const failing = {
+      id: '9999_failing',
+      up: (db: DatabaseSync) => {
+        db.exec('CREATE TABLE half_applied (id TEXT)');
+        throw new Error('boom');
+      },
+    };
+    MIGRATIONS.push(failing);
+    const raw = new DatabaseSync(dbPath);
+    try {
+      expect(() => runMigrations(raw)).toThrow('boom');
+      const tables = raw
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'half_applied'")
+        .all();
+      expect(tables).toEqual([]);
+      const ledger = raw.prepare("SELECT id FROM schema_migrations WHERE id = '9999_failing'").all();
+      expect(ledger).toEqual([]);
+    } finally {
+      MIGRATIONS.pop();
+      raw.close();
+    }
   });
 
   it('is idempotent — reopening an existing database does not re-run migrations', () => {
@@ -145,5 +170,63 @@ describe('UrlSessionStore — purge', () => {
     expect(store.getById('old-closed')).toBeNull();
     expect(store.getById('recent-closed')).not.toBeNull();
     expect(store.getById('ancient-but-open')).not.toBeNull();
+  });
+});
+
+describe('UrlSessionStore — a database it cannot use', () => {
+  const garbage = Buffer.alloc(8192, 'not a database ');
+
+  it('deletes a corrupt file and starts empty, instead of failing every launch', () => {
+    const corruptPath = join(dir, 'corrupt.sqlite');
+    writeFileSync(corruptPath, garbage);
+    const lines: string[] = [];
+
+    const recovered = new UrlSessionStore(corruptPath, null, (line) => lines.push(line));
+    recovered.upsert(makeSession({ endedAt: 1_700_000_060_000 }));
+
+    expect(recovered.getPendingSync(10)).toHaveLength(1);
+    recovered.close();
+    expect(readFileSync(corruptPath).subarray(0, 15).toString()).toBe('SQLite format 3');
+    expect(lines.join('\n')).toMatch(/is corrupt/);
+  });
+
+  it('leaves the path alone when the failure says nothing about the file', () => {
+    const blockedPath = join(dir, 'blocked.sqlite');
+    mkdirSync(blockedPath);
+
+    expect(() => new UrlSessionStore(blockedPath, null, () => {})).toThrow();
+    expect(existsSync(blockedPath)).toBe(true);
+  });
+
+  it('empties a corrupt file on sign-out without throwing', () => {
+    const corruptPath = join(dir, 'signout.sqlite');
+    writeFileSync(corruptPath, garbage);
+
+    expect(UrlSessionStore.forgetAllAt(corruptPath, () => {})).toBe(0);
+    expect(readFileSync(corruptPath).includes(garbage.subarray(0, 64))).toBe(false);
+  });
+
+  it('reports, without throwing, a sign-out it cannot carry out', () => {
+    const blockedPath = join(dir, 'blocked-signout.sqlite');
+    mkdirSync(blockedPath);
+    const lines: string[] = [];
+
+    expect(UrlSessionStore.forgetAllAt(blockedPath, (line) => lines.push(line))).toBeNull();
+    expect(lines.join('\n')).toMatch(/could not delete/);
+  });
+
+  it('recovers a corrupt file when another login signs in, without throwing', () => {
+    const corruptPath = join(dir, 'login.sqlite');
+    writeFileSync(corruptPath, garbage);
+
+    expect(UrlSessionStore.forgetOtherOwnersAt(corruptPath, 'user-2', () => {})).toBe(0);
+    expect(readFileSync(corruptPath).subarray(0, 15).toString()).toBe('SQLite format 3');
+  });
+
+  it('reports, without throwing, a login clear-out it cannot carry out', () => {
+    const blockedPath = join(dir, 'blocked-login.sqlite');
+    mkdirSync(blockedPath);
+
+    expect(UrlSessionStore.forgetOtherOwnersAt(blockedPath, 'user-2', () => {})).toBeNull();
   });
 });

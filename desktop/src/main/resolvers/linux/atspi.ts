@@ -1,4 +1,10 @@
 import dbus from 'dbus-next';
+import {
+  AbstractBusRelay,
+  AbstractBusUnreachableError,
+  findStdioBridge,
+  isAbstractAddress,
+} from './abstract-bus-relay';
 
 /**
  * A minimal AT-SPI2 client over raw D-Bus. No pyatspi, so `at-spi2-core`
@@ -228,6 +234,8 @@ export function hasReadableAddressBarText(text: string): boolean {
 
 export class AtspiClient {
   private bus: dbus.MessageBus | null = null;
+  /** Carries the a11y bus connection when that bus is an abstract socket. */
+  private readonly relays: AbstractBusRelay[] = [];
   private readonly logger: (line: string) => void;
   private readonly signalCounts = new Map<string, number>();
   /**
@@ -273,28 +281,54 @@ export class AtspiClient {
    * the bus is unreachable; the caller reports that as a missing capability.
    */
   async start(): Promise<void> {
-    const sessionBus = dbus.sessionBus();
-    const [address] = await callOn<[string]>(
-      sessionBus, A11Y_BUS_NAME, A11Y_BUS_PATH, A11Y_BUS_NAME, 'GetAddress',
-    );
+    // Called again and again while the bus is missing (index.ts retries in
+    // the background), so every connection a failed attempt opened is
+    // closed, and a connection error is logged rather than left to an
+    // EventEmitter with no 'error' listener, which would throw.
+    const sessionRelays: AbstractBusRelay[] = [];
+    let address: string;
+    try {
+      const sessionAddress = process.env.DBUS_SESSION_BUS_ADDRESS;
+      const sessionBus = sessionAddress
+        ? await this.openBus(sessionAddress, sessionRelays)
+        : dbus.sessionBus();
+      sessionBus.on('error', (error: unknown) => this.logger(`[atspi] session bus: ${String(error)}`));
+      try {
+        [address] = await callOn<[string]>(
+          sessionBus, A11Y_BUS_NAME, A11Y_BUS_PATH, A11Y_BUS_NAME, 'GetAddress',
+        );
+      } finally {
+        sessionBus.disconnect();
+      }
+    } finally {
+      for (const relay of sessionRelays) relay.close();
+    }
 
-    const bus = dbus.sessionBus({ busAddress: address });
+    const bus = await this.openBus(address, this.relays);
+    bus.on('error', (error: unknown) => this.logger(`[atspi] a11y bus: ${String(error)}`));
     this.bus = bus;
 
-    // AddMatch alone receives nothing — AT-SPI only emits to registered
-    // clients.
-    await this.registerWindowActivate(bus);
+    try {
+      // AddMatch alone receives nothing — AT-SPI only emits to registered
+      // clients.
+      await this.registerWindowActivate(bus);
 
-    await bus.call(
-      new dbus.Message({
-        destination: 'org.freedesktop.DBus',
-        path: '/org/freedesktop/DBus',
-        interface: 'org.freedesktop.DBus',
-        member: 'AddMatch',
-        signature: 's',
-        body: [`type='signal',interface='${WINDOW_EVENT_IFACE}',member='Activate'`],
-      }),
-    );
+      await bus.call(
+        new dbus.Message({
+          destination: 'org.freedesktop.DBus',
+          path: '/org/freedesktop/DBus',
+          interface: 'org.freedesktop.DBus',
+          member: 'AddMatch',
+          signature: 's',
+          body: [`type='signal',interface='${WINDOW_EVENT_IFACE}',member='Activate'`],
+        }),
+      );
+    } catch (error) {
+      bus.disconnect();
+      this.closeRelays();
+      this.bus = null;
+      throw error;
+    }
 
     bus.on('message', (message: dbus.Message) => {
       if (message.type !== dbus.MessageType.SIGNAL) return;
@@ -305,6 +339,24 @@ export class AtspiClient {
     });
 
     if (TRACE_SIGNALS) this.startTraceSummary();
+  }
+
+  /**
+   * A path socket is opened directly; an abstract one (at-spi2-core before
+   * 2.44, e.g. Ubuntu 20.04) through a relay, since nothing in this build
+   * can open it itself — see abstract-bus-relay.ts.
+   */
+  private async openBus(address: string, relays: AbstractBusRelay[]): Promise<dbus.MessageBus> {
+    if (!isAbstractAddress(address)) return dbus.sessionBus({ busAddress: address });
+    const bridge = findStdioBridge();
+    if (!bridge) throw new AbstractBusUnreachableError(address);
+    const relay = new AbstractBusRelay(address, bridge);
+    relays.push(relay);
+    return dbus.sessionBus({ busAddress: await relay.start() });
+  }
+
+  private closeRelays(): void {
+    for (const relay of this.relays.splice(0)) relay.close();
   }
 
   /**
@@ -729,5 +781,6 @@ export class AtspiClient {
     this.traceTimer = null;
     this.bus?.disconnect();
     this.bus = null;
+    this.closeRelays();
   }
 }

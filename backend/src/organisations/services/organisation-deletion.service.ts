@@ -444,7 +444,12 @@ export class OrganisationDeletionService {
    * so one failure never blocks the rest, and a failed step simply retries
    * next hour.
    */
-  @Cron(CronExpression.EVERY_HOUR)
+  // waitForCompletion: never overlaps its last run, and lets a shutdown wait
+  // for it (see CronShutdownService).
+  @Cron(CronExpression.EVERY_HOUR, {
+    name: 'organisation-deletions',
+    waitForCompletion: true,
+  })
   async processDueDeletions(): Promise<void> {
     const now = new Date();
 

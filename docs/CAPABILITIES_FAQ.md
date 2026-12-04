@@ -24,7 +24,7 @@ Payroll and client invoicing are planned, not built yet.
 - Track anything from just a web browser. The desktop app must be installed.
 - Run hidden. A tray icon shows when tracking is on, and admins can publish a notice explaining what is tracked.
 - Record what someone types. It only shows active vs. idle.
-- Track a phone's location. There is no phone app yet.
+- Track a phone's location continuously. If an organisation turns it on, the phone app records only where a timer was started and stopped.
 
 ## Apps vs. websites
 
@@ -51,7 +51,7 @@ When hiday can see that a browser is in front but can't read its address, it rec
 | Website tracking | Yes | Depends on the browser and system (see above). |
 | Activity level | Yes | Active vs. idle, never what was typed. |
 | Keystroke, click and mouse counts | Partly | Counts only, never which keys or where. Not available on Linux Wayland, or on a Mac until Accessibility is allowed. |
-| Location / GPS | No | Needs a phone app, which is planned for a later release. |
+| Location / GPS | Partly | Off by default. When an admin turns it on, the phone app records where a timer is started and stopped, and job sites remind people to start or stop. There is no location trail in between. |
 
 ## How reliable is it, and why
 

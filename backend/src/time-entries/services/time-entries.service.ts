@@ -88,6 +88,7 @@ import { TimeEntry } from '../../database/entities/time-entry.entity';
 import { TimeEntryPause } from '../../database/entities/time-entry-pause.entity';
 import { ActivitySample } from '../../database/entities/activity-sample.entity';
 import { Device } from '../../database/entities/device.entity';
+import { DevicePlatform } from '../../database/entities/device-platform.enum';
 import { TimeEntrySource } from '../../database/entities/time-entry-source.enum';
 import { TimeEntryType } from '../../database/entities/time-entry-type.enum';
 import { resolveProjectsEnabled } from '../../organisations/projects-setting';
@@ -98,6 +99,8 @@ import { CutTimeEntryRangeDto } from '../dto/cut-time-entry-range.dto';
 import { DeleteTimeEntryDto } from '../dto/delete-time-entry.dto';
 import { SplitTimeEntryDto } from '../dto/split-time-entry.dto';
 import { UpdateTimeEntryDto } from '../dto/update-time-entry.dto';
+import { locationColumns, readLocation } from '../entry-location';
+import type { LocationStamp } from '../../organisations/location-tracking';
 
 const ORG_WIDE_ROLES = [MembershipRole.ADMIN, MembershipRole.MANAGER];
 
@@ -140,6 +143,12 @@ const ABANDONED_TIMER_GRACE_MS = 30 * 60 * 1000;
 const WEB_HEARTBEAT_INTERVAL_MS = 60 * 1000;
 
 const ABANDONED_ENTRY_BATCH_SIZE = 200;
+
+/**
+ * Devices whose silence is not a sign their person stopped: the OS suspends
+ * the app in the background. Their timers are never closed as abandoned.
+ */
+const MOBILE_DEVICE_PLATFORMS = [DevicePlatform.IOS, DevicePlatform.ANDROID];
 
 /**
  * How far back a Device may date a start it is only now reporting. An
@@ -282,6 +291,15 @@ export interface TimeEntryListItem extends TimeEntrySummary {
    * pause history, not just live pause state.
    */
   pauses: PauseSpan[];
+  /**
+   * Where the phone was when the timer was started and stopped (ADR-0042),
+   * or null. Only on the timesheet list, so it reaches exactly the people
+   * `listPage` lets see the entry: an admin, a manager of the person's
+   * team, the person themself. Exports pick their own columns and leave
+   * it out.
+   */
+  startLocation: LocationStamp | null;
+  stopLocation: LocationStamp | null;
 }
 
 /**
@@ -297,6 +315,9 @@ type OverlapScope = 'tracked' | 'manual';
  * is not necessarily the one the person is looking at.
  */
 const LIMIT_NOTICE_WINDOW_MS = 2 * 60 * 1000;
+
+/** Organisation rows already read during one call; see `organisationRow`. */
+type OrganisationMemo = Map<string, Organisation | null>;
 
 export interface WorkTimeLimitReached {
   kind: 'daily' | 'weekly';
@@ -671,7 +692,13 @@ export class TimeEntriesService {
      * is restarting after an idle prompt answered with Keep, and says how
      * much of this entry's opening the person was away for.
      */
-    options: { operationId?: string; idleSeconds?: number } = {},
+    options: {
+      operationId?: string;
+      idleSeconds?: number;
+      /** Where the phone was, already checked against the Organisation's
+       * setting (`JobSitesService.stampFor`). Device routes only. */
+      location?: LocationStamp | null;
+    } = {},
   ): Promise<TimeEntrySummary> {
     // Before anything else, including the one-timer-per-device conflict
     // below: a replay of a start the server already accepted would
@@ -752,6 +779,7 @@ export class TimeEntriesService {
       startOperationId: options.operationId ?? null,
       stopOperationId: null,
       lastSeenAt: deviceId === null ? new Date() : null,
+      ...locationColumns('start', options.location ?? null),
     });
     const saved = await this.saveOrReturnReplay(
       entry,
@@ -801,6 +829,8 @@ export class TimeEntriesService {
       operationId?: string;
       /** The entry the caller means — see `entryToCorrect`. */
       entryId?: string;
+      /** As for `start`; lands on the segment the stop ends. */
+      location?: LocationStamp | null;
     } = {},
   ): Promise<TimeEntrySummary> {
     // Before the lookup below: a replay of a stop the server already
@@ -813,7 +843,15 @@ export class TimeEntriesService {
     if (replayed) return await this.toSummary(replayed);
 
     const membership = await this.getActiveMembership(organisationId, userId);
-    const resolvedEndedAt = endedAt ?? new Date();
+    const now = new Date();
+    // A Device stamps a stop with its own clock, and one running ahead of
+    // ours dates it in the future. Refusing that left the entry open — the
+    // agent drops a refused stop, and capture carried on after the person
+    // had stopped — so it ends now instead, as a future start already
+    // starts now (`resolveStartedAt`). The web's clock is never consulted.
+    const aheadOfServerMs =
+      deviceId !== null && endedAt ? endedAt.getTime() - now.getTime() : 0;
+    let resolvedEndedAt = aheadOfServerMs > 0 ? now : (endedAt ?? now);
     // Survives the server having rewritten its own guess in the meantime;
     // "whatever is running now" does not.
     const named = options.entryId
@@ -848,12 +886,23 @@ export class TimeEntriesService {
       running,
       resolvedEndedAt,
     );
-    this.assertValidRange(chain.target.startedAt, resolvedEndedAt);
+    if (aheadOfServerMs > 0) {
+      // Never refused, for the reason above. An entry whose start was
+      // itself pulled back to now can begin this very millisecond.
+      if (resolvedEndedAt.getTime() <= chain.target.startedAt.getTime()) {
+        resolvedEndedAt = new Date(chain.target.startedAt.getTime() + 1);
+      }
+    } else {
+      this.assertValidRange(chain.target.startedAt, resolvedEndedAt);
+    }
     await this.dropInvented(chain.invented, resolvedEndedAt);
     running = chain.target;
 
     running.endedAt = resolvedEndedAt;
     running.stopOperationId = options.operationId ?? null;
+    if (options.location) {
+      Object.assign(running, locationColumns('stop', options.location));
+    }
     // Whether or not it was: this is now a stop somebody made, so it must
     // never be extended a second time.
     running.closedAsAbandoned = false;
@@ -880,12 +929,16 @@ export class TimeEntriesService {
           // time is kept, and replays stops it queued offline — neither
           // discards anything. Whether idle time was kept shows on the
           // next start's own `backdatedSeconds` (ADR-0028).
-          ...(endedAt
+          ...(endedAt && aheadOfServerMs <= 0
             ? {
                 backdatedSeconds: Math.round(
                   (Date.now() - resolvedEndedAt.getTime()) / 1000,
                 ),
               }
+            : {}),
+          // How far ahead the Device's clock dated the stop it sent.
+          ...(aheadOfServerMs > 0
+            ? { clockAheadSeconds: Math.round(aheadOfServerMs / 1000) }
             : {}),
         },
       });
@@ -1089,14 +1142,14 @@ export class TimeEntriesService {
     ]);
 
     // The agent polls this as the web polls `currentForAccount`, so a
-    // limit has to bite here too. One zone lookup between the two, on an
-    // endpoint every Device hits every fifteen seconds.
-    const zones = new Map<string, string>();
+    // limit has to bite here too. One Organisation read between the two, on
+    // an endpoint every Device hits every fifteen seconds.
+    const organisations: OrganisationMemo = new Map();
     const limitReached = await this.stopIfOverWorkTimeLimit(
       membership,
       organisationId,
       allRunning,
-      zones,
+      organisations,
     );
     const live = limitReached
       ? await this.timeEntries.find({
@@ -1121,7 +1174,7 @@ export class TimeEntriesService {
         live,
         this.startOfDayInZone(
           new Date(),
-          await this.organisationTimezone(organisationId, zones),
+          await this.organisationTimezone(organisationId, organisations),
         ),
       ),
       ...(limitReached ? { limitReached } : {}),
@@ -1469,7 +1522,12 @@ export class TimeEntriesService {
    * days cut at 3am — every overnight timer produced an entry starting
    * 3:00 AM that nobody worked.
    */
-  @Cron(CronExpression.EVERY_HOUR)
+  // waitForCompletion: never overlaps its last run, and lets a shutdown wait
+  // for it (see CronShutdownService).
+  @Cron(CronExpression.EVERY_HOUR, {
+    name: 'day-boundary-split',
+    waitForCompletion: true,
+  })
   async splitRunningEntriesAcrossDayBoundary(): Promise<void> {
     // Before the split, never after: an entry whose Device has gone should
     // be closed where the Device was last heard from, and splitting it
@@ -1534,7 +1592,11 @@ export class TimeEntriesService {
    * Since the agent heartbeats every 60 seconds, `lastSeenAt` marks
    * the last known active time.
    *
-   * Only applies to Devices; see `closeWebEntriesThatWentAway` for browsers.
+   * Only applies to desktop Devices; see `closeWebEntriesThatWentAway` for
+   * browsers. Phones are left out: iOS and Android suspend an app soon after
+   * it leaves the screen, so a phone goes quiet while its person is still
+   * working, and silence says nothing about whether they stopped. A phone's
+   * timer runs until it is stopped, and the app reminds them it is running.
    */
   async closeEntriesFromDevicesThatWentAway(now = new Date()): Promise<void> {
     const goneSince = new Date(now.getTime() - ABANDONED_TIMER_GRACE_MS);
@@ -1546,6 +1608,9 @@ export class TimeEntriesService {
       .andWhere('entry.deviceId IS NOT NULL')
       .andWhere('device.lastSeenAt IS NOT NULL')
       .andWhere('device.lastSeenAt < :goneSince', { goneSince })
+      .andWhere('device.platform NOT IN (:...mobilePlatforms)', {
+        mobilePlatforms: MOBILE_DEVICE_PLATFORMS,
+      })
       .select(['entry.id', 'entry.startedAt'])
       .addSelect('device.lastSeenAt', 'device_lastSeenAt')
       .take(ABANDONED_ENTRY_BATCH_SIZE)
@@ -1692,8 +1757,13 @@ export class TimeEntriesService {
     organisationId: string,
     now: Date,
   ): Promise<void> {
-    const limits = await this.workTimeLimitsFor(organisationId, membership);
-    const zone = await this.organisationTimezone(organisationId, new Map());
+    const organisations: OrganisationMemo = new Map();
+    const limits = await this.workTimeLimitsFor(
+      organisationId,
+      membership,
+      organisations,
+    );
+    const zone = await this.organisationTimezone(organisationId, organisations);
 
     // Read in the Organisation's zone, not the server's: near midnight the
     // two disagree, and a disabled day has to mean the member's day.
@@ -1726,7 +1796,7 @@ export class TimeEntriesService {
       const workedThisWeek = await this.workedSecondsSince(
         organisationId,
         membership.id,
-        await this.startOfWeekInZone(organisationId, now, zone),
+        await this.startOfWeekInZone(organisationId, now, zone, organisations),
       );
       if (workedThisWeek >= limits.weeklyLimitHours * 3600) {
         throw new ForbiddenException(
@@ -1746,16 +1816,20 @@ export class TimeEntriesService {
     membership: Membership,
     organisationId: string,
     running: TimeEntry[],
-    /** Shared with a caller that needs the zone too — see `organisationTimezone`. */
-    seen: Map<string, string> = new Map(),
+    /** Shared with a caller that reads the Organisation too — see `organisationRow`. */
+    organisations: OrganisationMemo = new Map(),
   ): Promise<WorkTimeLimitReached | undefined> {
-    const limits = await this.workTimeLimitsFor(organisationId, membership);
+    const limits = await this.workTimeLimitsFor(
+      organisationId,
+      membership,
+      organisations,
+    );
     if (limits.dailyLimitHours === null && limits.weeklyLimitHours === null) {
       return undefined;
     }
 
     const now = new Date();
-    const zone = await this.organisationTimezone(organisationId, seen);
+    const zone = await this.organisationTimezone(organisationId, organisations);
 
     const over = async (
       limitHours: number | null,
@@ -1771,7 +1845,7 @@ export class TimeEntriesService {
     } else if (
       await over(
         limits.weeklyLimitHours,
-        await this.startOfWeekInZone(organisationId, now, zone),
+        await this.startOfWeekInZone(organisationId, now, zone, organisations),
       )
     ) {
       reached = { kind: 'weekly', limitHours: limits.weeklyLimitHours! };
@@ -1815,10 +1889,12 @@ export class TimeEntriesService {
   private async workTimeLimitsFor(
     organisationId: string,
     membership: Membership,
+    organisations: OrganisationMemo,
   ): Promise<WorkTimeLimits> {
-    const organisation = await this.organisations.findOne({
-      where: { id: organisationId },
-    });
+    const organisation = await this.organisationRow(
+      organisationId,
+      organisations,
+    );
     const settings = (organisation?.settings ?? {}) as Partial<WorkTimeLimits>;
     // pg hands `numeric` back as a string. `undefined` has to collapse to
     // null too: `Number(undefined)` is NaN, and a NaN limit compares false
@@ -1866,10 +1942,12 @@ export class TimeEntriesService {
     organisationId: string,
     now: Date,
     zone: string,
+    organisations: OrganisationMemo,
   ): Promise<Date> {
-    const organisation = await this.organisations.findOne({
-      where: { id: organisationId },
-    });
+    const organisation = await this.organisationRow(
+      organisationId,
+      organisations,
+    );
     const weekStartsOn: WeekStart =
       (organisation?.settings as { weekStartsOn?: string } | undefined)
         ?.weekStartsOn === 'sunday'
@@ -1885,27 +1963,40 @@ export class TimeEntriesService {
     return startOfDateKeyInZone(weekStartOfKey(today, weekStartsOn), zone);
   }
 
-  /**
-   * `seen` memoises within one batch. Passed in rather than held on the
-   * service, which is a singleton: a Map here would outlive every request
-   * and keep serving a zone an admin had already changed.
-   */
   private async organisationTimezone(
     organisationId: string,
-    seen: Map<string, string>,
+    organisations: OrganisationMemo,
   ): Promise<string> {
-    const cached = seen.get(organisationId);
-    if (cached) return cached;
-    const organisation = await this.organisations.findOne({
-      where: { id: organisationId },
-    });
+    const organisation = await this.organisationRow(
+      organisationId,
+      organisations,
+    );
     const settings = organisation?.settings as
       { timezone?: string } | undefined;
     // UTC is the value every Organisation was created with, and the right
     // answer when the row has gone.
-    const zone = settings?.timezone ?? 'UTC';
-    seen.set(organisationId, zone);
-    return zone;
+    return settings?.timezone ?? 'UTC';
+  }
+
+  /**
+   * The Organisation row, read once per memo: a poll needs its limits, zone
+   * and week start, and used to read the same row for each. The memo is
+   * passed in rather than held on the service, which is a singleton: a Map
+   * here would outlive every request and keep serving settings an admin had
+   * already changed.
+   */
+  private async organisationRow(
+    organisationId: string,
+    organisations: OrganisationMemo,
+  ): Promise<Organisation | null> {
+    if (organisations.has(organisationId)) {
+      return organisations.get(organisationId)!;
+    }
+    const organisation = await this.organisations.findOne({
+      where: { id: organisationId },
+    });
+    organisations.set(organisationId, organisation);
+    return organisation;
   }
 
   /**
@@ -2408,10 +2499,13 @@ export class TimeEntriesService {
             endedAt: originalEndedAt,
             source: entry.source,
             deviceId: entry.deviceId,
+            // The tapped stop now ends this half (ADR-0042).
+            ...locationColumns('stop', readLocation(entry, 'stop')),
           }),
         );
 
         entry.endedAt = at;
+        Object.assign(entry, locationColumns('stop', null));
         const firstHalf = await manager.save(entry);
 
         await this.movePausesAcrossSplit(
@@ -2514,7 +2608,15 @@ export class TimeEntriesService {
       );
     }
 
-    const piece = (manager: EntityManager, startedAt: Date, endedAt: Date) =>
+    // Whichever piece ends at the original end carries the tapped stop's
+    // location (ADR-0042); a removed piece takes its stamp with it.
+    const stopStamp = readLocation(entry, 'stop');
+    const piece = (
+      manager: EntityManager,
+      startedAt: Date,
+      endedAt: Date,
+      stop: LocationStamp | null = null,
+    ) =>
       manager.save(
         manager.create(TimeEntry, {
           organisationId,
@@ -2526,6 +2628,7 @@ export class TimeEntriesService {
           source: entry.source,
           type: entry.type,
           deviceId: entry.deviceId,
+          ...locationColumns('stop', stop),
         }),
       );
 
@@ -2533,8 +2636,9 @@ export class TimeEntriesService {
       async (manager) => {
         let after: TimeEntry | null = null;
         if (to.getTime() < originalEndedAt.getTime()) {
-          after = await piece(manager, to, originalEndedAt);
+          after = await piece(manager, to, originalEndedAt, stopStamp);
           entry.endedAt = to;
+          Object.assign(entry, locationColumns('stop', null));
           await manager.save(entry);
           await this.movePausesAcrossSplit(
             manager,
@@ -2548,8 +2652,14 @@ export class TimeEntriesService {
         let before: TimeEntry | null = null;
         let middle: TimeEntry = entry;
         if (from.getTime() > originalStartedAt.getTime()) {
-          middle = await piece(manager, from, to);
+          middle = await piece(
+            manager,
+            from,
+            to,
+            after === null ? stopStamp : null,
+          );
           entry.endedAt = from;
+          Object.assign(entry, locationColumns('stop', null));
           before = await manager.save(entry);
           await this.movePausesAcrossSplit(
             manager,
@@ -3021,6 +3131,19 @@ export class TimeEntriesService {
       : null;
     const startedAt = new Date(start);
     const endedAt = new Date(end);
+    // The merged entry keeps a tap's location only where that tap still
+    // bounds it: the start of whichever piece began it, the stop of
+    // whichever ended it (ADR-0042). Never one picked from the middle.
+    const startStamp =
+      candidates
+        .filter((entry) => entry.startedAt.getTime() === start)
+        .map((entry) => readLocation(entry, 'start'))
+        .find((stamp) => stamp !== null) ?? null;
+    const stopStamp =
+      candidates
+        .filter((entry) => entry.endedAt?.getTime() === end)
+        .map((entry) => readLocation(entry, 'stop'))
+        .find((stamp) => stamp !== null) ?? null;
 
     const pruned = await this.dataSource.transaction(async (manager) => {
       await manager.delete(TimeEntryPause, { timeEntryId: In(ids) });
@@ -3037,6 +3160,16 @@ export class TimeEntriesService {
           endedAt,
           projectId: params.projectId,
           taskId: params.taskId,
+          // Untouched unless one of the pieces came from a phone.
+          ...(candidates.some(
+            (entry) =>
+              readLocation(entry, 'start') || readLocation(entry, 'stop'),
+          )
+            ? {
+                ...locationColumns('start', startStamp),
+                ...locationColumns('stop', stopStamp),
+              }
+            : {}),
         },
       );
       for (const gap of gaps) {
@@ -4036,6 +4169,8 @@ export class TimeEntriesService {
       canEdit: canModifyTime,
       canDelete: this.canDeleteEntry(viewerMembership, entry.membershipId),
       pauses: pauseState.spans,
+      startLocation: readLocation(entry, 'start'),
+      stopLocation: readLocation(entry, 'stop'),
     };
   }
 

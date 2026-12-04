@@ -30,6 +30,7 @@ export const PURGED_TABLES_BY_ORGANISATION_ID = [
   'saved_reports',
   'summary_email_sends',
   'timesheet_reasons',
+  'job_sites',
   'work_classifications',
   'activities',
   'invitations',
@@ -125,6 +126,11 @@ export class OrganisationPurgeService {
     await this.storage.deleteByPrefix(prefix);
 
     await this.dataSource.transaction(async (manager) => {
+      // Lifts the pool's statement_timeout for this transaction only. One
+      // DELETE here clears an organisation's whole activity history, which
+      // can outrun it; timing out would roll back and retry every hour,
+      // never finishing.
+      await manager.query(`SET LOCAL statement_timeout = 0`);
       await this.deleteOrganisationData(manager, organisationId);
       await this.purgeAuditLogs(manager, organisationId);
       await manager.query(`DELETE FROM "organisations" WHERE "id" = $1`, [
@@ -197,6 +203,7 @@ export class OrganisationPurgeService {
     await byOrg('saved_reports');
     await byOrg('summary_email_sends');
     await byOrg('timesheet_reasons');
+    await byOrg('job_sites');
     await byOrg('work_classifications');
     await byOrg('activities');
     await byOrg('invitations');

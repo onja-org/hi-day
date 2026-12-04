@@ -39,6 +39,11 @@ async function bootstrap() {
     exposedHeaders: ['X-Next-Cursor'],
   });
 
+  // On SIGTERM, stop taking requests, let running ones and any scheduled
+  // job finish (see CronShutdownService), then close the database pool —
+  // rather than dying mid-transaction on every deploy.
+  app.enableShutdownHooks();
+
   await app.listen(configService.get<number>('PORT', 3001));
 }
 void bootstrap();

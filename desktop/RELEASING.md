@@ -62,11 +62,11 @@ The examples below release **0.3.4**. Replace it with your version everywhere.
   gh workflow disable desktop-build.yml --repo onja-org/hi-day
   ```
 
-> **Windows today:** `main` still uses `better-sqlite3`, a native module that
-> can only be compiled for Windows *on* Windows. Until the `node:sqlite` change
-> is merged, build Windows on a Windows PC (step 4). After it's merged,
-> `build <version> auto` on the Linux PC builds Windows too, inside Docker, and
-> step 4 goes away. The script picks the right one on its own.
+> **Windows:** `build <version> auto` on the Linux PC builds Windows too,
+> inside Docker. Step 4 is only for a version tagged before the `node:sqlite`
+> switch (which still uses `better-sqlite3`, a native module that compiles for
+> Windows only *on* Windows), or when the Docker build fails. The script picks
+> the right one on its own.
 
 ## Steps
 
@@ -96,7 +96,7 @@ desktop/scripts/release.sh prepare 0.3.4
 desktop/scripts/release.sh build 0.3.4 mac
 ```
 
-### 4. Build Windows (Windows PC), only while `main` uses `better-sqlite3`
+### 4. Build Windows (Windows PC), only if the Linux PC couldn't
 
 In **Git Bash** (comes with Git for Windows):
 
@@ -188,7 +188,7 @@ RELEASE_REF=HEAD desktop/scripts/release.sh build 0.3.3 auto --no-upload
 | `package.json at ... says X, not <version>` | The tag is on the wrong commit. Stop and ask before moving a pushed tag. |
 | `is not a draft (it's missing)` | Run `prepare` first. |
 | `is not a draft (it's published)` | That version is out; release the next one. |
-| `still depends on better-sqlite3` / `auto builds Linux only` | Expected on `main` for now: build Windows on a Windows PC (step 4). |
+| `still depends on better-sqlite3` / `auto builds Linux only` | That version predates the `node:sqlite` switch: build Windows on a Windows PC (step 4). |
 | `Worktree path is N chars` / `stack smashing detected` | The Windows installer tool crashes on long paths: `export RELEASE_WORKTREE=~/hiday-release-<version>`. |
 | `Can't talk to Docker` | Start Docker, or add yourself to the group (`sudo usermod -aG docker $USER`, then log out and in). |
 | `firefox-ax-helper is not universal` (Mac) | Update Xcode / command line tools, then re-run `build <version> mac`. |

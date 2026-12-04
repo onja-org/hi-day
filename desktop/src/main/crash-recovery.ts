@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
@@ -76,6 +76,19 @@ export function recordRelaunch(
   }
 }
 
+/**
+ * Forgets every relaunch — for a person who has read that the app keeps
+ * crashing and asked it to try again, which must not be refused by the
+ * very count that stopped it.
+ */
+export function clearRelaunchHistory(userDataDir: string): void {
+  try {
+    rmSync(historyFilePath(userDataDir), { force: true });
+  } catch {
+    // As `recordRelaunch`: the worst case is one fewer relaunch allowed.
+  }
+}
+
 export interface FatalErrorDeps {
   /** A function, so it is read when a crash happens, after any `setPath`. */
   userDataDir: () => string;
@@ -83,6 +96,12 @@ export interface FatalErrorDeps {
   log: (...args: unknown[]) => void;
   relaunch: () => void;
   exit: (code: number) => void;
+  /**
+   * Runs instead of a silent exit once relaunching has stopped helping —
+   * main tells the person and offers to try again. Must end the process
+   * itself, one way or the other.
+   */
+  crashLoop?: () => void;
 }
 
 /**
@@ -114,7 +133,10 @@ export function createFatalErrorHandler(
     const now = deps.now();
     if (!shouldRelaunch(loadRelaunchHistory(userDataDir), now)) {
       deps.log('[fatal] too many relaunches in the last minute — not retrying again.');
-      deps.exit(1);
+      // Exiting in silence left somebody with an app that had vanished for
+      // good and no idea why, or that it could be started again.
+      if (deps.crashLoop) deps.crashLoop();
+      else deps.exit(1);
       return;
     }
     recordRelaunch(userDataDir, now);

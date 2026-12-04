@@ -16,6 +16,7 @@ import { InsightsModule } from './insights/modules/insights.module';
 import { WorkClassificationModule } from './work-classification/modules/work-classification.module';
 import { ReportsModule } from './reports/modules/reports.module';
 import { SavedReportsModule } from './saved-reports/modules/saved-reports.module';
+import { SchedulingModule } from './scheduling/modules/scheduling.module';
 import { SummaryEmailsModule } from './summary-emails/modules/summary-emails.module';
 import { DatabaseModule } from './database/database.module';
 import { DeviceTrackingModule } from './device-tracking/modules/device-tracking.module';
@@ -34,9 +35,11 @@ import { UrlSessionsModule } from './url-sessions/modules/url-sessions.module';
     ConfigModule.forRoot({
       isGlobal: true,
     }),
-    // Powers ScreenshotsService's @Cron retention cleanup (see
-    // docs/adr/0012-...) — the only scheduled job in the app so far.
+    // Runs every @Cron job, e.g. ScreenshotsService's retention cleanup
+    // (see docs/adr/0012-...). SchedulingModule lets a running job finish
+    // on shutdown.
     ScheduleModule.forRoot(),
+    SchedulingModule,
     DatabaseModule,
     AuthModule,
     // Picks the Cloud or the self-hosted shape, and serves GET /config so

@@ -1,0 +1,96 @@
+import ActivityKit
+import AppIntents
+import SwiftUI
+import WidgetKit
+
+/// The running timer on the Lock Screen and in the Dynamic Island, with a
+/// Stop button. The clock counts by itself, so the app never has to update
+/// it while it runs.
+struct TimerLiveActivity: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: TimerActivityAttributes.self) { context in
+            LockScreenTimer(state: context.state)
+                .padding()
+        } dynamicIsland: { context in
+            let state = context.state
+            return DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) {
+                    HStack(spacing: 6) {
+                        ProjectDot(colour: state.colour)
+                        Text(state.label).font(.headline).lineLimit(1)
+                    }
+                }
+                DynamicIslandExpandedRegion(.trailing) {
+                    Text(state.runningSince, style: .timer)
+                        .font(.title3.weight(.semibold))
+                        .monospacedDigit()
+                        .multilineTextAlignment(.trailing)
+                        .frame(maxWidth: 110, alignment: .trailing)
+                }
+                DynamicIslandExpandedRegion(.bottom) {
+                    HStack {
+                        TodayLine(state: state)
+                        Spacer()
+                        StopButton()
+                    }
+                }
+            } compactLeading: {
+                ProjectDot(colour: state.colour)
+            } compactTrailing: {
+                Text(timerInterval: state.runningSince...Date.distantFuture, countsDown: false)
+                    .monospacedDigit()
+                    .frame(maxWidth: 56)
+            } minimal: {
+                Image(systemName: "timer")
+                    .foregroundStyle(ProjectColour.color(named: state.colour))
+            }
+            .keylineTint(ProjectColour.color(named: state.colour))
+        }
+    }
+}
+
+private struct LockScreenTimer: View {
+    let state: TimerActivityAttributes.ContentState
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    ProjectDot(colour: state.colour)
+                    Text(state.label).font(.headline).lineLimit(1)
+                }
+                Text(state.runningSince, style: .timer)
+                    .font(.system(.title, design: .rounded, weight: .semibold))
+                    .monospacedDigit()
+                TodayLine(state: state)
+            }
+            Spacer()
+            StopButton()
+        }
+    }
+}
+
+private struct TodayLine: View {
+    let state: TimerActivityAttributes.ContentState
+
+    var body: some View {
+        if let from = state.todayCountingFrom {
+            HStack(spacing: 4) {
+                Text("Today")
+                Text(from, style: .timer).monospacedDigit()
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct StopButton: View {
+    var body: some View {
+        Button(intent: StopTimerIntent()) {
+            Label("Stop", systemImage: "stop.fill")
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(.red)
+    }
+}

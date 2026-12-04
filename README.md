@@ -82,7 +82,7 @@ The frontend proxies API calls to the backend, so keep the backend running.
 pnpm --filter desktop dev
 ```
 
-This needs the backend running and a display. If tests fail with a `NODE_MODULE_VERSION` error, rebuild the native modules with `pnpm --filter desktop rebuild:node`. See [desktop/README.md](desktop/README.md) for more.
+This needs the backend running and a display. See [desktop/README.md](desktop/README.md) for more.
 
 ### Checks
 

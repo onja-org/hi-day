@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { databasePoolOptions } from './database-pool.config';
 import { Activity } from './entities/activity.entity';
 import { ActivitySample } from './entities/activity-sample.entity';
 import { AppEvent } from './entities/app-event.entity';
@@ -32,6 +33,7 @@ import { TeamMembership } from './entities/team-membership.entity';
 import { TimeEntry } from './entities/time-entry.entity';
 import { TimeEntryPause } from './entities/time-entry-pause.entity';
 import { TimesheetReason } from './entities/timesheet-reason.entity';
+import { JobSite } from './entities/job-site.entity';
 import { WorkClassification } from './entities/work-classification.entity';
 import { UrlSession } from './entities/url-session.entity';
 import { User } from './entities/user.entity';
@@ -43,6 +45,7 @@ import { User } from './entities/user.entity';
       useFactory: (configService: ConfigService) => ({
         type: 'postgres',
         url: configService.getOrThrow<string>('DATABASE_URL'),
+        ...databasePoolOptions(configService),
         entities: [
           Organisation,
           ActivitySample,
@@ -69,6 +72,7 @@ import { User } from './entities/user.entity';
           TimeEntry,
           TimeEntryPause,
           TimesheetReason,
+          JobSite,
           WorkClassification,
           UrlSession,
           AppEvent,

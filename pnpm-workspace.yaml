@@ -5,7 +5,6 @@ packages:
 allowBuilds:
   '@paymoapp/active-window': true
   argon2: true
-  better-sqlite3: true
   core-js: true
   electron: true
   # Pulled in transitively by electron-builder 26's app-builder-lib. Only the
@@ -15,10 +14,11 @@ allowBuilds:
   uiohook-napi: true
   unrs-resolver: true
   # dbus-next's optional native dep, used only for ABSTRACT unix sockets.
-  # The accessibility bus this app talks to is addressed by real path
-  # (unix:path=/run/user/<uid>/at-spi/bus), so dbus-next's pure-JS socket
-  # path handles it and this never loads — left unbuilt rather than adding
-  # a node-gyp compile to every install for a code path we don't use.
+  # at-spi2-core 2.44+ (Ubuntu 22.04 on) addresses the accessibility bus by
+  # real path, which dbus-next opens in plain JS. Older ones (Ubuntu 20.04)
+  # use an abstract socket; desktop reaches those through
+  # resolvers/linux/abstract-bus-relay.ts instead of this, since a node-gyp
+  # compile of usocket's unix-only C++ would fail the Windows build.
   usocket: false
 minimumReleaseAgeExclude:
   - '@next/env@16.3.2'

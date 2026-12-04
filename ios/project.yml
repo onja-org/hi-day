@@ -1,0 +1,124 @@
+# The Xcode project is generated from this file: run `xcodegen` in ios/
+# after pulling. Hiday.xcodeproj is gitignored, so edit this, not the
+# project, when adding settings. New Swift files under Hiday/ are picked
+# up by re-running `xcodegen`.
+name: Hiday
+options:
+  bundleIdPrefix: io.hiday
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # Set to your Apple Developer team ID to run on a real iPhone.
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+targets:
+  Hiday:
+    type: application
+    platform: iOS
+    sources:
+      - path: Hiday
+      # Compiled into the widget extension too.
+      - path: Shared
+    dependencies:
+      - target: HidayWidgets
+    # The App Group is how the widget reads what the timer shows. A real
+    # iPhone needs DEVELOPMENT_TEAM set so Xcode can register it.
+    entitlements:
+      path: Hiday/Hiday.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.io.hiday.app
+    info:
+      path: Hiday/Info.plist
+      properties:
+        CFBundleDisplayName: hiday
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        # Lets a Debug build talk to a backend on the Mac (localhost) or the
+        # local network over plain http. Release builds only reach https.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        # Which server a fresh install signs in to; the sign-in screen can
+        # change it for a self-hosted install.
+        HidayDefaultServerURL: $(HIDAY_DEFAULT_SERVER_URL)
+        # Asked only when the organisation records location (ADR-0042), and
+        # only "While Using the App": a fix is taken at each start and stop,
+        # and job site reminders are delivered by iOS itself.
+        # The running timer on the Lock Screen and in the Dynamic Island.
+        NSSupportsLiveActivities: true
+        NSLocationWhenInUseUsageDescription: Your organisation records where you are when you start or stop the timer, and reminds you when you arrive at or leave a job site. hiday never tracks your location in between.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.hiday.app
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ENABLE_PREVIEWS: YES
+      configs:
+        Debug:
+          HIDAY_DEFAULT_SERVER_URL: http:/$()/localhost:3001
+        Release:
+          HIDAY_DEFAULT_SERVER_URL: https:/$()/api.hiday.io
+  # The home-screen and Lock Screen widget and the Live Activity. Its Start
+  # and Stop buttons run in the app (Shared/TimerIntents.swift).
+  HidayWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: HidayWidgets
+      - path: Shared
+    info:
+      path: HidayWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: hiday
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: HidayWidgets/HidayWidgets.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.io.hiday.app
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.hiday.app.widgets
+        TARGETED_DEVICE_FAMILY: "1"
+        # The intents' extension copy compiles without the app's model.
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) WIDGET_EXTENSION
+        SKIP_INSTALL: YES
+  HidayTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: HidayTests
+    dependencies:
+      - target: Hiday
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: io.hiday.app.tests
+schemes:
+  Hiday:
+    build:
+      targets:
+        Hiday: all
+        HidayTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - HidayTests
+    archive:
+      config: Release

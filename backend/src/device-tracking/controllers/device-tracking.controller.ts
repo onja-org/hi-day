@@ -19,7 +19,7 @@ import { DeviceProjectMemberGuard } from '../../devices/guards/device-project-me
 import { SubmitConsentDto } from '../../disclosure/dto/submit-consent.dto';
 import type { ConsentStatus } from '../../disclosure/services/disclosure.service';
 import { DisclosureService } from '../../disclosure/services/disclosure.service';
-import { TimeEntrySource } from '../../database/entities/time-entry-source.enum';
+import { timerSourceFor } from '../../devices/timer-source';
 import type { ProjectListItem } from '../../projects/services/projects.service';
 import { ProjectsService } from '../../projects/services/projects.service';
 import { ProjectsEnabledGuard } from '../../projects/guards/projects-enabled.guard';
@@ -43,6 +43,10 @@ import type { CaptureSettings } from '../../organisations/capture-settings';
 import type { TrackingReminderSettings } from '../../organisations/tracking-reminders';
 import type { IdlePolicy } from '../../organisations/idle-policy';
 import { OrganisationsService } from '../../organisations/services/organisations.service';
+import {
+  JobSitesService,
+  type JobSiteSummary,
+} from '../../organisations/services/job-sites.service';
 import { SyncUrlSessionsDto } from '../../url-sessions/dto/sync-url-sessions.dto';
 import type { SyncResult } from '../../url-sessions/services/url-sessions.service';
 import { UrlSessionsService } from '../../url-sessions/services/url-sessions.service';
@@ -68,6 +72,7 @@ export class DeviceTrackingController {
     private readonly tasksService: TasksService,
     private readonly timeEntriesService: TimeEntriesService,
     private readonly organisationsService: OrganisationsService,
+    private readonly jobSitesService: JobSitesService,
     private readonly urlSessionsService: UrlSessionsService,
     private readonly appEventsService: AppEventsService,
     private readonly activitySamplesService: ActivitySamplesService,
@@ -107,6 +112,23 @@ export class DeviceTrackingController {
       }
       throw error;
     }
+  }
+
+  /**
+   * The Organisation's Job sites, for a phone's arrival and departure
+   * reminders (ADR-0042) — empty while location tracking is off, so a phone
+   * never watches places it has no business watching.
+   */
+  @Get('job-sites')
+  async jobSites(
+    @Req() request: DeviceAuthenticatedRequest,
+  ): Promise<JobSiteSummary[]> {
+    if (
+      !(await this.jobSitesService.isTrackingLocation(request.organisationId))
+    ) {
+      return [];
+    }
+    return this.jobSitesService.list(request.organisationId);
   }
 
   @Get('idle-policy')
@@ -325,16 +347,23 @@ export class DeviceTrackingController {
       'start',
       request,
       { project: projectId, task: dto.taskId, op: dto.opId, at: dto.startedAt },
-      () =>
+      async () =>
         this.timeEntriesService.start(
           request.organisationId,
           request.userId,
           projectId,
           dto.taskId,
-          TimeEntrySource.AGENT,
+          timerSourceFor(request.devicePlatform),
           request.deviceId,
           dto.startedAt ? new Date(dto.startedAt) : undefined,
-          { operationId: dto.opId, idleSeconds: dto.idleSeconds },
+          {
+            operationId: dto.opId,
+            idleSeconds: dto.idleSeconds,
+            location: await this.jobSitesService.stampFor(
+              request.organisationId,
+              dto.location,
+            ),
+          },
         ),
     );
   }
@@ -348,16 +377,23 @@ export class DeviceTrackingController {
       'start',
       request,
       { task: dto.taskId, op: dto.opId, at: dto.startedAt },
-      () =>
+      async () =>
         this.timeEntriesService.start(
           request.organisationId,
           request.userId,
           null,
           dto.taskId,
-          TimeEntrySource.AGENT,
+          timerSourceFor(request.devicePlatform),
           request.deviceId,
           dto.startedAt ? new Date(dto.startedAt) : undefined,
-          { operationId: dto.opId, idleSeconds: dto.idleSeconds },
+          {
+            operationId: dto.opId,
+            idleSeconds: dto.idleSeconds,
+            location: await this.jobSitesService.stampFor(
+              request.organisationId,
+              dto.location,
+            ),
+          },
         ),
     );
   }
@@ -371,13 +407,20 @@ export class DeviceTrackingController {
       'stop',
       request,
       { entry: dto.entryId, op: dto.opId, at: dto.endedAt },
-      () =>
+      async () =>
         this.timeEntriesService.stop(
           request.organisationId,
           request.userId,
           request.deviceId,
           dto.endedAt ? new Date(dto.endedAt) : undefined,
-          { operationId: dto.opId, entryId: dto.entryId },
+          {
+            operationId: dto.opId,
+            entryId: dto.entryId,
+            location: await this.jobSitesService.stampFor(
+              request.organisationId,
+              dto.location,
+            ),
+          },
         ),
     );
   }
@@ -402,7 +445,7 @@ export class DeviceTrackingController {
           request.userId,
           dto.projectId ?? null,
           dto.taskId,
-          TimeEntrySource.AGENT,
+          timerSourceFor(request.devicePlatform),
           request.deviceId,
           { stopOperationId: dto.stopOpId, startOperationId: dto.startOpId },
         ),

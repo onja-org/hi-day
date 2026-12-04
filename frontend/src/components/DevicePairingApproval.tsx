@@ -6,11 +6,16 @@ import Link from "next/link";
 import { approveDevicePairing } from "@/lib/approveDevicePairing";
 import { devicePlatformLabel } from "@/lib/devicePlatformLabel";
 import { getDevicePairing } from "@/lib/getDevicePairing";
+import type { DevicePlatform } from "@/types/device";
 import { ErrorMessage } from "./ErrorMessage";
 import { OpenDesktopAppButton } from "./OpenDesktopAppButton";
 import { Spinner } from "./Spinner";
 import { SelectField } from "./ui/form/SelectField";
 import { SuccessMessage } from "./SuccessMessage";
+
+function isPhone(platform: DevicePlatform): boolean {
+  return platform === "ios" || platform === "android";
+}
 
 type DevicePairingApprovalProps = {
   code: string;
@@ -59,6 +64,16 @@ export function DevicePairingApproval({ code }: DevicePairingApprovalProps) {
           Open Hi Day and start again from there for a fresh link.
         </p>
         <OpenDesktopAppButton />
+      </div>
+    );
+  }
+
+  // The phone app closes this page itself once it sees the approval, so it
+  // gets no buttons pointing elsewhere.
+  if (approveMutation.data?.ok && pairingQuery.data && isPhone(pairingQuery.data.platform)) {
+    return (
+      <div className="flex w-full max-w-sm flex-col gap-4">
+        <SuccessMessage message="You're logged in. Taking you back to the hiday app…" />
       </div>
     );
   }
