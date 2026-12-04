@@ -1,12 +1,40 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { serverVerdict } from './api-client';
 import type { TimeEntry, TrackingResult } from './api-client';
 import { computeRetryDelayMs } from './offline-queue';
 import type { TimerLogFields } from './timer-log';
 
-const FILE_NAME = 'pending-timer-ops.json';
+/** The queue as plain JSON: with no `QueueSealer`, or none this machine can use. */
+const PLAIN_FILE_NAME = 'pending-timer-ops.json';
+/** The queue encrypted by a `QueueSealer`. */
+const SEALED_FILE_NAME = 'pending-timer-ops.dat';
+/**
+ * Present while this install keeps its queue sealed. A plain file found
+ * then wasn't written by this app, so it is set aside rather than
+ * replayed. Without the marker, the plain file is the queue an older
+ * version left, or one a launch that couldn't seal wrote (see
+ * `forgetSealing`), and moving it across is what keeps those hours.
+ */
+const SEALED_MARKER_NAME = 'pending-timer-ops.sealed';
+
+/**
+ * Encrypts the queue at rest — `safeStorage` in the app (see
+ * `queue-sealer.ts`). The queue holds start and stop times the server
+ * accepts as when somebody worked, so in plain JSON anyone could add
+ * hours with a text editor. Sealed, they would have to get at the OS
+ * keychain first. That isn't proof against someone determined (the same
+ * keychain holds the device token), which is why the server also marks
+ * time it heard about late, but it does stop the casual edit.
+ */
+export interface QueueSealer {
+  /** False on a machine with no keychain to encrypt with: the queue then stays plain, as the session does. */
+  available(): boolean;
+  seal(text: string): Buffer;
+  /** Throws on anything it didn't seal. */
+  open(data: Buffer): string;
+}
 
 /**
  * What a caller gets back when the queue cannot be sent because the
@@ -193,15 +221,88 @@ export class PendingTimerOps {
       random?: () => number;
       /** Defaults to this machine's clock; main passes `ServerClock.nowIso`. */
       serverNow?: () => string;
+      /** Defaults to none: plain JSON, which tests read and write directly. */
+      sealer?: QueueSealer;
     } = {},
   ) {
     this.now = options.now ?? Date.now;
     this.random = options.random ?? Math.random;
     this.stampNow = options.serverNow ?? (() => new Date().toISOString());
+    this.sealer = options.sealer ?? null;
+  }
+
+  private readonly sealer: QueueSealer | null;
+
+  /** Asked each time rather than once: Linux can only say after the app is ready. */
+  private get sealing(): boolean {
+    return this.sealer?.available() ?? false;
   }
 
   private get filePath(): string {
-    return join(this.userDataDir, FILE_NAME);
+    return join(this.userDataDir, this.sealing ? SEALED_FILE_NAME : PLAIN_FILE_NAME);
+  }
+
+  private path(name: string): string {
+    return join(this.userDataDir, name);
+  }
+
+  /**
+   * Moves a file aside rather than deleting it: what it holds may be
+   * somebody's real hours, and support can still look. Never replayed.
+   */
+  private setAside(path: string, why: string): void {
+    const aside = `${path}.set-aside-${this.now()}`;
+    try {
+      renameSync(path, aside);
+    } catch {
+      return;
+    }
+    console.warn(`[pending-timer-ops] ${why}; moved to ${aside}, not replayed`);
+  }
+
+  /**
+   * Once per load while sealing: brings an older version's plain queue
+   * across, or sets aside a plain file that appeared after this install
+   * started sealing.
+   */
+  private adoptPlainFile(): void {
+    const plain = this.path(PLAIN_FILE_NAME);
+    const marker = this.path(SEALED_MARKER_NAME);
+    if (!existsSync(plain)) {
+      if (!existsSync(marker)) writeFileSync(marker, '');
+      return;
+    }
+    if (existsSync(marker)) {
+      this.setAside(plain, 'a plain queue file appeared after the queue was sealed');
+      return;
+    }
+    const ops = this.parse(readFileSync(plain, 'utf-8'));
+    // The sealed file first, so a crash between the two can't lose them.
+    this.save([...this.readSealed(), ...ops]);
+    writeFileSync(marker, '');
+    unlinkSync(plain);
+  }
+
+  private parse(json: string): PendingOp[] {
+    try {
+      const parsed = JSON.parse(json) as unknown;
+      return Array.isArray(parsed) ? (parsed as PendingOp[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private readSealed(): PendingOp[] {
+    const path = this.path(SEALED_FILE_NAME);
+    if (!this.sealer || !existsSync(path)) return [];
+    let json: string;
+    try {
+      json = this.sealer.open(readFileSync(path));
+    } catch {
+      this.setAside(path, 'the sealed queue could not be opened');
+      return [];
+    }
+    return this.parse(json);
   }
 
   /**
@@ -237,11 +338,28 @@ export class PendingTimerOps {
     return owner ? { ...op, owner } : op;
   }
 
+  /**
+   * A launch that can't seal writes plain JSON, so the next one that can
+   * must bring that file across, not set it aside as planted. Linux can do
+   * this between launches (a keyring not yet unlocked at login). Dropping
+   * the marker costs a forger nothing they couldn't get by disabling the
+   * keyring for a launch, which is about as hard as reading the keychain.
+   */
+  private forgetSealing(): void {
+    if (!this.sealer) return;
+    const marker = this.path(SEALED_MARKER_NAME);
+    if (existsSync(marker)) unlinkSync(marker);
+  }
+
   private loadAll(): PendingOp[] {
+    if (this.sealing) {
+      this.adoptPlainFile();
+      return this.readSealed();
+    }
+    this.forgetSealing();
     try {
       if (!existsSync(this.filePath)) return [];
-      const parsed = JSON.parse(readFileSync(this.filePath, 'utf-8')) as unknown;
-      return Array.isArray(parsed) ? (parsed as PendingOp[]) : [];
+      return this.parse(readFileSync(this.filePath, 'utf-8'));
     } catch {
       return [];
     }
@@ -293,7 +411,12 @@ export class PendingTimerOps {
       if (existsSync(this.filePath)) unlinkSync(this.filePath);
       return;
     }
-    writeFileSync(this.filePath, JSON.stringify(ops), 'utf-8');
+    const json = JSON.stringify(ops);
+    if (!this.sealing) this.forgetSealing();
+    writeFileSync(
+      this.filePath,
+      this.sealing && this.sealer ? this.sealer.seal(json) : Buffer.from(json, 'utf-8'),
+    );
   }
 
   /**

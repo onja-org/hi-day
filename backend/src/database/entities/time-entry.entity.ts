@@ -167,6 +167,23 @@ export class TimeEntry {
   lastSeenAt: Date | null;
 
   /**
+   * How long after the time it claims the server first heard of this
+   * entry's time: a Device start dated well in the past, or a stop that
+   * extended an entry the sweeper had closed. `null` when the server heard
+   * in good time. See `TimeEntriesService.lateReportSeconds`.
+   *
+   * Offline tracking is supported (ADR-0025), so a late report is usually
+   * an honest laptop on a train. But a Device's times are client-chosen,
+   * and anyone holding its token can send any start up to 30 days back.
+   * That can't be refused without refusing real offline hours, so it is
+   * shown instead: the timesheet tags these entries for an admin to look
+   * at. Carried onto the pieces of a split, cut or merge so editing an
+   * entry never clears it.
+   */
+  @Column({ type: 'integer', nullable: true })
+  reportedLateSeconds: number | null;
+
+  /**
    * Where the phone was when this entry's timer was started (ADR-0042):
    * only for a Device's start, only while the Organisation has location
    * tracking on, and only when the phone could get a fix. `startJobSiteName`

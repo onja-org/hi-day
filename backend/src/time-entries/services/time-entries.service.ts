@@ -67,6 +67,7 @@ import {
   DEFAULT_WORK_TIME_LIMITS,
 } from '../../organisations/work-time-limits';
 import type { WorkTimeLimits } from '../../organisations/work-time-limits';
+import { DEFAULT_IDLE_POLICY } from '../../organisations/idle-policy';
 import { Organisation } from '../../database/entities/organisation.entity';
 import {
   DEFAULT_TIMESHEET_MODIFY_TIME,
@@ -166,6 +167,16 @@ const MOBILE_DEVICE_PLATFORMS = [DevicePlatform.IOS, DevicePlatform.ANDROID];
  * rather than correct a small error.
  */
 const MAX_DEVICE_BACKDATE_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * The least lateness `TimeEntry.reportedLateSeconds` records. Below it, a
+ * late report is a dropped connection or a slow answer to the idle prompt,
+ * not something an admin needs to look at. Raised to the organisation's
+ * idle threshold when that is longer, because coming back from a short
+ * sleep resumes the timer from the last input, up to that far back, with
+ * the Device online the whole time.
+ */
+const LATE_REPORT_FLOOR_MS = 15 * 60 * 1000;
 
 /** Postgres's unique-violation SQLSTATE, as TypeORM surfaces it. */
 function isUniqueViolation(error: unknown): boolean {
@@ -276,6 +287,8 @@ export interface TimeEntryListItem extends TimeEntrySummary {
   /** Pairs with `type: 'resumed'`, which says *that* it happened where
    * this says how much. */
   idleSeconds: number | null;
+  /** See `TimeEntry.reportedLateSeconds`: null when heard in good time. */
+  reportedLateSeconds: number | null;
   /** null while the entry is still running (endedAt is null). */
   durationSeconds: number | null;
   /** Whether the *viewer* can edit and split this entry — admin only. */
@@ -762,6 +775,15 @@ export class TimeEntriesService {
       requestedStartedAt,
       startedAt,
     );
+    // Kept idle time is already shown as such, so it isn't counted as late:
+    // the agent restarts from where input stopped once the person answers.
+    const reportedLateSeconds =
+      deviceId !== null && requestedStartedAt
+        ? await this.lateReportSeconds(
+            organisationId,
+            Date.now() - startedAt.getTime() - (idleSeconds ?? 0) * 1000,
+          )
+        : null;
     const entry = this.timeEntries.create({
       organisationId,
       membershipId: membership.id,
@@ -779,6 +801,7 @@ export class TimeEntriesService {
       startOperationId: options.operationId ?? null,
       stopOperationId: null,
       lastSeenAt: deviceId === null ? new Date() : null,
+      reportedLateSeconds,
       ...locationColumns('start', options.location ?? null),
     });
     const saved = await this.saveOrReturnReplay(
@@ -897,6 +920,26 @@ export class TimeEntriesService {
     }
     await this.dropInvented(chain.invented, resolvedEndedAt);
     running = chain.target;
+
+    // The sweeper ended it at the last moment the server heard from the
+    // Device. Whatever this stop adds past that, the server is only now
+    // hearing about.
+    if (
+      running.closedAsAbandoned &&
+      running.endedAt &&
+      resolvedEndedAt.getTime() > running.endedAt.getTime()
+    ) {
+      const late = await this.lateReportSeconds(
+        organisationId,
+        now.getTime() - running.endedAt.getTime(),
+      );
+      if (late !== null) {
+        running.reportedLateSeconds = Math.max(
+          running.reportedLateSeconds ?? 0,
+          late,
+        );
+      }
+    }
 
     running.endedAt = resolvedEndedAt;
     running.stopOperationId = options.operationId ?? null;
@@ -2052,6 +2095,12 @@ export class TimeEntriesService {
             source: entry.source,
             deviceId: entry.deviceId,
             lastSeenAt: entry.lastSeenAt,
+            // Only for a day the server heard about late, not one it saw live.
+            reportedLateSeconds:
+              entry.reportedLateSeconds &&
+              boundary.getTime() < entry.createdAt.getTime()
+                ? entry.reportedLateSeconds
+                : null,
           }),
         );
 
@@ -2499,6 +2548,7 @@ export class TimeEntriesService {
             endedAt: originalEndedAt,
             source: entry.source,
             deviceId: entry.deviceId,
+            reportedLateSeconds: entry.reportedLateSeconds,
             // The tapped stop now ends this half (ADR-0042).
             ...locationColumns('stop', readLocation(entry, 'stop')),
           }),
@@ -2628,6 +2678,7 @@ export class TimeEntriesService {
           source: entry.source,
           type: entry.type,
           deviceId: entry.deviceId,
+          reportedLateSeconds: entry.reportedLateSeconds,
           ...locationColumns('stop', stop),
         }),
       );
@@ -3131,6 +3182,11 @@ export class TimeEntriesService {
       : null;
     const startedAt = new Date(start);
     const endedAt = new Date(end);
+    const reportedLate = candidates.flatMap((entry) =>
+      typeof entry.reportedLateSeconds === 'number'
+        ? [entry.reportedLateSeconds]
+        : [],
+    );
     // The merged entry keeps a tap's location only where that tap still
     // bounds it: the start of whichever piece began it, the stop of
     // whichever ended it (ADR-0042). Never one picked from the middle.
@@ -3160,6 +3216,10 @@ export class TimeEntriesService {
           endedAt,
           projectId: params.projectId,
           taskId: params.taskId,
+          // A merge must not clear the tag any of its pieces carried.
+          ...(reportedLate.length
+            ? { reportedLateSeconds: Math.max(...reportedLate) }
+            : {}),
           // Untouched unless one of the pieces came from a phone.
           ...(candidates.some(
             (entry) =>
@@ -3950,6 +4010,30 @@ export class TimeEntriesService {
     }
   }
 
+  /**
+   * `lateMs` in whole seconds when it is past this organisation's
+   * threshold (see `LATE_REPORT_FLOOR_MS`), else null. The organisation is
+   * read only for lateness past the floor, so most calls skip the lookup.
+   */
+  private async lateReportSeconds(
+    organisationId: string,
+    lateMs: number,
+  ): Promise<number | null> {
+    if (lateMs <= LATE_REPORT_FLOOR_MS) return null;
+    const organisation = await this.organisations.findOne({
+      where: { id: organisationId },
+    });
+    const settings = (organisation?.settings ?? {}) as {
+      idleThresholdMinutes?: number;
+    };
+    const idleMs =
+      (settings.idleThresholdMinutes ?? DEFAULT_IDLE_POLICY.thresholdMinutes) *
+      60_000;
+    return lateMs > Math.max(LATE_REPORT_FLOOR_MS, idleMs)
+      ? Math.round(lateMs / 1000)
+      : null;
+  }
+
   private async resolveStartedAt(
     membershipId: string,
     deviceId: string | null,
@@ -4161,6 +4245,7 @@ export class TimeEntriesService {
       inputCounts: activity?.inputCounts ?? null,
       activityRecorded,
       idleSeconds: entry.idleSeconds ?? null,
+      reportedLateSeconds: entry.reportedLateSeconds ?? null,
       durationSeconds: entry.endedAt
         ? Math.round(
             (entry.endedAt.getTime() - entry.startedAt.getTime()) / 1000,

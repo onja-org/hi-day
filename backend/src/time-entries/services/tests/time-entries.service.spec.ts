@@ -1777,6 +1777,95 @@ describe('TimeEntriesService', () => {
       });
     });
 
+    /**
+     * A Device's times are its own to choose, and anyone with its token can
+     * send a start weeks back. Refusing that would refuse real offline
+     * hours, so the entry is tagged for an admin to look at instead.
+     */
+    describe('reported late', () => {
+      async function deviceStart(
+        startedAgoMs: number,
+        options: { idleSeconds?: number; idleThresholdMinutes?: number } = {},
+      ) {
+        const create = jest.fn(
+          (input: Partial<TimeEntry>) => input as TimeEntry,
+        );
+        const organisationsRepo = makeOrganisationsRepo();
+        if (options.idleThresholdMinutes !== undefined) {
+          (organisationsRepo.findOne as jest.Mock).mockResolvedValue({
+            settings: {
+              timezone: 'UTC',
+              projectsEnabled: true,
+              idleThresholdMinutes: options.idleThresholdMinutes,
+            },
+          });
+        }
+        const service = makeService({
+          timeEntriesRepo: makeTimeEntriesRepo({
+            create: create as unknown as Repository<TimeEntry>['create'],
+          }),
+          organisationsRepo,
+        });
+        await service.start(
+          'org-1',
+          'user-1',
+          'project-1',
+          undefined,
+          TimeEntrySource.AGENT,
+          'device-1',
+          new Date(Date.now() - startedAgoMs),
+          { idleSeconds: options.idleSeconds },
+        );
+        return create.mock.calls[0][0].reportedLateSeconds;
+      }
+
+      it('tags a device start the server hears about hours later', async () => {
+        const late = await deviceStart(3 * 60 * 60 * 1000);
+        expect(late).toBeGreaterThanOrEqual(3 * 60 * 60 - 1);
+        expect(late).toBeLessThanOrEqual(3 * 60 * 60 + 1);
+      });
+
+      it('leaves a start a few minutes late untagged — a dropped connection', async () => {
+        expect(await deviceStart(10 * 60 * 1000)).toBeNull();
+      });
+
+      it('does not count kept idle time, which is already shown as idle', async () => {
+        const twoHours = 2 * 60 * 60;
+        expect(
+          await deviceStart(twoHours * 1000, { idleSeconds: twoHours - 60 }),
+        ).toBeNull();
+      });
+
+      it('allows for a short sleep resumed from the last input, up to the idle threshold', async () => {
+        expect(
+          await deviceStart(25 * 60 * 1000, { idleThresholdMinutes: 30 }),
+        ).toBeNull();
+        expect(
+          await deviceStart(45 * 60 * 1000, { idleThresholdMinutes: 30 }),
+        ).toBeGreaterThan(0);
+      });
+
+      it('leaves a start at "now" untagged', async () => {
+        const create = jest.fn(
+          (input: Partial<TimeEntry>) => input as TimeEntry,
+        );
+        const service = makeService({
+          timeEntriesRepo: makeTimeEntriesRepo({
+            create: create as unknown as Repository<TimeEntry>['create'],
+          }),
+        });
+        await service.start(
+          'org-1',
+          'user-1',
+          'project-1',
+          undefined,
+          TimeEntrySource.AGENT,
+          'device-1',
+        );
+        expect(create.mock.calls[0][0].reportedLateSeconds).toBeNull();
+      });
+    });
+
     describe('extending an entry the sweeper closed', () => {
       it('extends it to the stop the device actually made', async () => {
         const swept = sweptEntry(SWEPT_AGO_MS);
@@ -1802,6 +1891,33 @@ describe('TimeEntriesService', () => {
         expect(result.endedAt).toEqual(reallyStoppedAt);
         expect(save).toHaveBeenCalledWith(
           expect.objectContaining({ closedAsAbandoned: false }),
+        );
+      });
+
+      // Everything past the sweeper's end is time the server is only now
+      // hearing about.
+      it('tags the extended entry as reported late, from the last heartbeat', async () => {
+        const swept = sweptEntry(SWEPT_AGO_MS);
+        const save = jest.fn((input: Partial<TimeEntry>) =>
+          Promise.resolve({ id: 'entry-1', ...input } as TimeEntry),
+        );
+        const service = makeService({
+          timeEntriesRepo: makeTimeEntriesRepo({
+            findOne: sweptRepoFindOne(swept),
+            save: save as unknown as Repository<TimeEntry>['save'],
+          }),
+        });
+
+        await service.stop(
+          'org-1',
+          'user-1',
+          'device-1',
+          new Date(Date.now() - 60_000),
+        );
+
+        const saved = save.mock.calls[0][0];
+        expect(saved.reportedLateSeconds).toBeGreaterThanOrEqual(
+          SWEPT_AGO_MS / 1000 - 1,
         );
       });
 
@@ -4001,6 +4117,24 @@ describe('TimeEntriesService', () => {
         taskId: 'task-9',
         source: TimeEntrySource.AGENT,
         deviceId: 'device-1',
+      });
+    });
+
+    // Cutting an entry must not clear what the timesheet says about how
+    // late its time reached the server.
+    it('carries the reported-late tag onto the second half', async () => {
+      const { service, manager } = makeSplitService({
+        entry: { reportedLateSeconds: 3 * 60 * 60 },
+      });
+
+      await service.split('org-1', 'admin-1', 'entry-done', {
+        at: '2026-01-01T10:00:00.000Z',
+      });
+
+      const createCalls = (manager.create as jest.Mock).mock
+        .calls as unknown[][];
+      expect(createCalls[0][1]).toMatchObject({
+        reportedLateSeconds: 3 * 60 * 60,
       });
     });
 
@@ -6392,6 +6526,24 @@ describe('TimeEntriesService', () => {
         addedSeconds: 60 * 60,
         origin: 'add',
       });
+    });
+
+    it('keeps the reported-late tag of an entry merged into', async () => {
+      const { service, update } = setup({
+        ...tracked,
+        reportedLateSeconds: 7200,
+      });
+
+      await service.createManual('org-1', 'user-1', 'project-1', {
+        ...manualOverTracked,
+        merge: true,
+      });
+
+      expect(update).toHaveBeenCalledWith(
+        TimeEntry,
+        { id: 'entry-tracked' },
+        expect.objectContaining({ reportedLateSeconds: 7200 }),
+      );
     });
 
     it('refuses to merge into an entry that is still running', async () => {

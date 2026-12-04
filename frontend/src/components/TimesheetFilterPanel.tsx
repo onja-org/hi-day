@@ -6,6 +6,7 @@ import { XIcon } from "@phosphor-icons/react";
 import clsx from "clsx";
 import { useDismissOnOutside } from "@/hooks/useDismissOnOutside";
 import { useProjectsEnabled } from "@/hooks/useProjectsEnabled";
+import { RECORDED_OFFLINE_LABEL } from "@/lib/recordedOffline";
 import {
   ACTIVITY_LEVEL_THRESHOLDS,
   EMPTY_TIMESHEET_FILTERS,
@@ -188,6 +189,19 @@ export function TimesheetFilterPanel({
             // chip is what returns to every level.
             minActivePercentage: chosen.length === 0 ? null : Number(chosen[0]),
           })
+        }
+      />
+
+      {/* A single choice through the same control as the rest, rather
+          than a lone checkbox that looks like a different kind of filter. */}
+      <MultiSelectFilter
+        label="Reporting"
+        placeholder="All entries"
+        single
+        options={[{ id: "late", name: RECORDED_OFFLINE_LABEL }]}
+        selected={filters.reportedLateOnly ? ["late"] : []}
+        onChange={(chosen) =>
+          onChange({ ...filters, reportedLateOnly: chosen.length > 0 })
         }
       />
 
