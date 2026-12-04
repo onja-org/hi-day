@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">hiday</string>
+    <string name="channel_reminders">Timer reminders</string>
+    <string name="reminder_title">Your timer is still running</string>
+    <string name="reminder_short">Running for %1$d hours. Still working?</string>
+    <string name="reminder_body">%1$s has been running for %2$d hours. Still working? If not, stop it.</string>
+    <string name="channel_running">Running timer</string>
+    <string name="channel_running_description">Shows the timer running on this phone, with Stop.</string>
+    <string name="tracking">Tracking</string>
+    <string name="your_timer">Your timer</string>
+    <string name="stop">Stop</string>
+    <string name="start">Start</string>
+    <string name="widget_name">hiday timer</string>
+    <string name="widget_description">Your hiday timer and today\'s total, with Start and Stop.</string>
+    <string name="widget_today">Today</string>
+    <string name="widget_elsewhere">On another device</string>
+    <string name="widget_open_to_start">Open hiday to start</string>
+    <string name="widget_signed_out">Sign in to hiday to track time.</string>
+</resources>

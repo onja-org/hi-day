@@ -54,3 +54,6 @@ To add one, take the next free number (0037) and a short kebab-case file name th
 | 0041 | [The phone writes every timer tap down before sending it](0041-phone-offline-timer-queue.md) | Accepted |
 | 0042 | [Phones stamp where a timer starts and stops, and job sites only remind](0042-phone-location-stamps-and-job-sites.md) | Accepted |
 | 0043 | [The phone's timer on the Lock Screen and in a widget, with taps that go through the queue](0043-phone-lock-screen-timer-and-widget.md) | Accepted |
+| 0044 | [A native Android app, the iPhone app's design in Kotlin](0044-native-android-app.md) | Accepted |
+| 0045 | [Android's timer outside the app: an ongoing notification, a widget, and reminders on alarms](0045-android-timer-notification-widget-and-alarm-reminders.md) | Accepted |
+| 0046 | [Android stamps where a timer starts and stops, with no job site reminders](0046-android-location-stamps-without-job-site-reminders.md) | Accepted |
