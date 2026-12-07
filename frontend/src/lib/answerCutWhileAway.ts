@@ -5,13 +5,12 @@ import type {
   TimeEntryActionResult,
 } from "@/types/timeEntry";
 
-/** Keep starts the web timer again from where it stopped; Discard from
- * `returnedAt`, when the page came back. */
+/** Keep starts the web timer again from where it stopped; Discard starts a
+ * new one from now. */
 export async function answerCutWhileAway(
   organisationId: string,
   entryId: string,
   answer: CutWhileAwayAnswer,
-  returnedAt: string,
 ): Promise<TimeEntryActionResult> {
   let response: Response;
   try {
@@ -21,9 +20,7 @@ export async function answerCutWhileAway(
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(
-          answer === "discard" ? { answer, returnedAt } : { answer },
-        ),
+        body: JSON.stringify({ answer }),
       },
     );
   } catch {

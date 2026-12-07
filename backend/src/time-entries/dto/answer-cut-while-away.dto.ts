@@ -1,4 +1,4 @@
-import { IsDateString, IsIn, IsOptional } from 'class-validator';
+import { IsIn } from 'class-validator';
 import type { CutWhileAwayAnswer } from '../services/time-entries.service';
 
 const ANSWERS: CutWhileAwayAnswer[] = ['keep', 'discard'];
@@ -7,12 +7,4 @@ const ANSWERS: CutWhileAwayAnswer[] = ['keep', 'discard'];
 export class AnswerCutWhileAwayDto {
   @IsIn(ANSWERS)
   answer!: CutWhileAwayAnswer;
-
-  /**
-   * The `returnedAt` from the first `/current` that showed the question.
-   * Discard starts again from here, so the service requires it there.
-   */
-  @IsOptional()
-  @IsDateString()
-  returnedAt?: string;
 }

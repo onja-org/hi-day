@@ -137,10 +137,18 @@ export function TimesheetEntryRow({
           />
           {offline && (
             <span
-              title={`This time reached the server ${offline.lateBy} after it happened: the desktop app was offline, or an idle prompt was answered late. Worth checking against screenshots and activity.`}
+              title={offline.explanation}
               className="rounded-full bg-cream px-2 py-0.5 text-xs text-primary-dark"
             >
               {offline.label}
+            </span>
+          )}
+          {entry.stoppedLostContact && (
+            <span
+              title="Hi Day stopped this web timer because the page stopped checking in, at its last contact."
+              className="rounded-full bg-cream px-2 py-0.5 text-xs text-primary-dark"
+            >
+              Stopped: lost contact
             </span>
           )}
         </span>

@@ -16,15 +16,10 @@ describe("answerCutWhileAway", () => {
     return fetchMock;
   }
 
-  it("sends Keep without a return time", async () => {
+  it("sends Keep", async () => {
     const fetchMock = stubOk();
 
-    const result = await answerCutWhileAway(
-      "org-1",
-      "te-1",
-      "keep",
-      "2026-11-19T06:10:00.000Z",
-    );
+    const result = await answerCutWhileAway("org-1", "te-1", "keep");
 
     expect(result).toEqual({
       ok: true,
@@ -40,23 +35,15 @@ describe("answerCutWhileAway", () => {
     );
   });
 
-  it("sends Discard with when the page came back", async () => {
+  it("sends Discard with no start time, so the new timer starts now", async () => {
     const fetchMock = stubOk();
 
-    await answerCutWhileAway(
-      "org-1",
-      "te-1",
-      "discard",
-      "2026-11-19T06:10:00.000Z",
-    );
+    await answerCutWhileAway("org-1", "te-1", "discard");
 
     expect(fetchMock).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({
-        body: JSON.stringify({
-          answer: "discard",
-          returnedAt: "2026-11-19T06:10:00.000Z",
-        }),
+        body: JSON.stringify({ answer: "discard" }),
       }),
     );
   });
@@ -70,7 +57,7 @@ describe("answerCutWhileAway", () => {
       }),
     );
 
-    const result = await answerCutWhileAway("org-1", "te-1", "keep", "x");
+    const result = await answerCutWhileAway("org-1", "te-1", "keep");
 
     expect(result).toEqual({ ok: false, message: "Daily limit reached." });
   });
@@ -78,7 +65,7 @@ describe("answerCutWhileAway", () => {
   it("returns a generic error message when the request throws", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("network")));
 
-    const result = await answerCutWhileAway("org-1", "te-1", "keep", "x");
+    const result = await answerCutWhileAway("org-1", "te-1", "keep");
 
     expect(result).toEqual({
       ok: false,

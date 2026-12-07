@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { allowedAppsNotice } from "@/lib/allowedAppsNotice";
+import { isTimerDisconnected } from "@/lib/isTimerDisconnected";
 import { unionActiveSeconds } from "@/lib/unionActiveSeconds";
 import { startTimeEntry } from "@/lib/startTimeEntry";
 import { webTimerConstraint } from "@/lib/webTimerConstraint";
@@ -172,6 +173,20 @@ export function useRunningTimer(organisationId: string) {
       : 0;
   const correctedNowMs = localNowMs + serverOffsetMs;
 
+  // A page that can't reach the server isn't recording, whatever its clock
+  // says, so the clock stops at the last answer instead of counting on.
+  const disconnected =
+    entry !== null &&
+    !isPaused &&
+    isTimerDisconnected(
+      currentQuery.dataUpdatedAt,
+      localNowMs,
+      currentQuery.isError,
+      currentQuery.fetchStatus === "paused",
+    );
+  const clockNowMs =
+    disconnected && serverNow ? new Date(serverNow).getTime() : correctedNowMs;
+
   const dayKey = new Date(localNowMs).toDateString();
   const todayRange = useMemo(() => {
     const from = new Date(dayKey);
@@ -188,7 +203,7 @@ export function useRunningTimer(organisationId: string) {
   const elapsedMs =
     unionActiveSeconds(
       webEntriesToday,
-      entry ? new Date(correctedNowMs) : null,
+      entry ? new Date(clockNowMs) : null,
     ) * 1000;
 
   // The day's total across every Project and device, shown beside the clock.
@@ -197,7 +212,12 @@ export function useRunningTimer(organisationId: string) {
   const workedTodayMs =
     (dashboardQuery.data?.workedTodaySeconds ?? 0) * 1000 +
     (entry && !isPaused && dashboardQuery.dataUpdatedAt
-      ? Math.max(0, localNowMs - dashboardQuery.dataUpdatedAt)
+      ? Math.max(
+          0,
+          (disconnected
+            ? Math.min(localNowMs, currentQuery.dataUpdatedAt)
+            : localNowMs) - dashboardQuery.dataUpdatedAt,
+        )
       : 0);
 
   return {
@@ -208,8 +228,12 @@ export function useRunningTimer(organisationId: string) {
       currentQuery.isLoading ||
       organisationQuery.isLoading ||
       projectsQuery.isLoading,
+    /** The running timer can't reach the server, so it isn't recording. */
+    disconnected,
+    // A failed poll after a good one is `disconnected`, not an error: the
+    // timer is still shown, with its clock stopped.
     isError:
-      currentQuery.isError ||
+      (currentQuery.isError && !currentQuery.data) ||
       organisationQuery.isError ||
       (projectsEnabled && (projectsQuery.isError || !projectsQuery.data)),
     projectsEnabled,

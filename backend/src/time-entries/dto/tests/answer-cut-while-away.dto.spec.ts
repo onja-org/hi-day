@@ -11,13 +11,7 @@ describe('AnswerCutWhileAwayDto', () => {
 
   it.each([
     ['keep', { answer: 'keep' }],
-    [
-      'discard with its return time',
-      {
-        answer: 'discard',
-        returnedAt: '2026-11-19T06:10:00.000Z',
-      },
-    ],
+    ['discard', { answer: 'discard' }],
   ])('accepts %s', async (_label, body) => {
     expect(await errorsFor(body)).toEqual([]);
   });
@@ -26,10 +20,10 @@ describe('AnswerCutWhileAwayDto', () => {
     ['an unknown answer', { answer: 'maybe' }],
     ['no answer', {}],
     [
-      'a return time that is not a date',
+      'a start time, since Discard always starts from now',
       {
         answer: 'discard',
-        returnedAt: 'yesterday',
+        returnedAt: '2026-11-19T06:10:00.000Z',
       },
     ],
   ])('refuses %s', async (_label, body) => {

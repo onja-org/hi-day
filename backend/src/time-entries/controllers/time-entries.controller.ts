@@ -157,7 +157,6 @@ export class TimeEntriesController {
       request.userId,
       timeEntryId,
       dto.answer,
-      dto.returnedAt ? new Date(dto.returnedAt) : undefined,
     );
     return { entry, message: 'Timer started' };
   }

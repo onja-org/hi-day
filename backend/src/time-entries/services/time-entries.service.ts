@@ -292,6 +292,11 @@ export interface TimeEntryListItem extends TimeEntrySummary {
   idleSeconds: number | null;
   /** See `TimeEntry.reportedLateSeconds`: null when heard in good time. */
   reportedLateSeconds: number | null;
+  /**
+   * A web timer Hi Day stopped itself because its page stopped checking in,
+   * at the page's last contact. Lets the timesheet say why it ended.
+   */
+  stoppedLostContact: boolean;
   /** null while the entry is still running (endedAt is null). */
   durationSeconds: number | null;
   /** Whether the *viewer* can edit and split this entry — admin only. */
@@ -364,8 +369,9 @@ export interface CurrentTimeEntry {
   workedSeconds: number;
   /**
    * The web's own timer, cut at its last poll while its tab was quiet.
-   * Offered back so the person can say whether they were working, but only
-   * when nothing of theirs has started since. Web only.
+   * Reported so the page can say so, and under `flag` offered back so the
+   * person can say whether they were working, but only when nothing of
+   * theirs overlaps the time since. Web only.
    */
   cutWhileAway?: CutWhileAway | null;
 }
@@ -384,9 +390,10 @@ export interface CutWhileAway {
    */
   returnedAt: Date;
   /**
-   * Whether Keep and Discard are still offered: only on the day the timer
-   * was cut, in the Organisation's zone. After that the page only says
-   * what happened, so one click can't count a night or a weekend as work.
+   * Whether Keep and Discard are offered: only under `flag`, as on the
+   * desktop, and only on the day the timer was cut, in the Organisation's
+   * zone, so one click can't count a night or a weekend as work. Otherwise
+   * the page only says what happened.
    */
   canKeep: boolean;
 }
@@ -623,11 +630,11 @@ export class TimeEntriesService {
   }
 
   /**
-   * Starts the cut timer again from the cut when the page came back within
-   * the idle threshold. Only a threshold over the 30 min grace can reach
-   * this, since nothing is cut sooner. A refused start (a work limit, an
-   * archived Project, another tab that got there first) leaves the question
-   * for the person instead.
+   * Reopens the cut timer when the page came back within the idle
+   * threshold, as if it never stopped. Only a threshold over the 30 min
+   * grace can reach this, since nothing is cut sooner. A refused reopen (a
+   * work limit, an archived Project, another tab that got there first)
+   * leaves the question for the person instead.
    */
   private async restartWithinIdleThreshold(
     organisationId: string,
@@ -640,15 +647,7 @@ export class TimeEntriesService {
       return false;
     }
     try {
-      await this.start(
-        organisationId,
-        userId,
-        cut.projectId,
-        cut.taskId ?? undefined,
-        TimeEntrySource.WEB,
-        null,
-        cut.endedAt,
-      );
+      await this.reopenCutEntry(organisationId, userId, cut);
       return true;
     } catch (error) {
       if (error instanceof HttpException) return false;
@@ -657,18 +656,112 @@ export class TimeEntriesService {
   }
 
   /**
+   * Keep: the cut entry carries on from where it was cut, running again as
+   * if it never stopped, so the time away counts. It goes through the same
+   * checks a start does. The time away was confirmed by the person, not
+   * seen by Hi Day, so past the late-report floor it is tagged for an admin
+   * the way a desktop's late-reported time is (`reportedLateSeconds`).
+   */
+  private async reopenCutEntry(
+    organisationId: string,
+    userId: string,
+    cut: CutWhileAway,
+  ): Promise<TimeEntrySummary> {
+    const { membership } = await this.validateStart(
+      organisationId,
+      userId,
+      cut.projectId,
+      cut.taskId ?? undefined,
+    );
+    await this.assertAppAllowed(
+      membership,
+      organisationId,
+      TimeEntrySource.WEB,
+    );
+    await this.assertWithinWorkTimeLimits(
+      membership,
+      organisationId,
+      cut.endedAt,
+    );
+    const running = await this.timeEntries.find({
+      where: { membershipId: membership.id, endedAt: IsNull() },
+      relations: { device: true },
+    });
+    if (running.some((entry) => entry.deviceId === null)) {
+      throw new ConflictException('A timer is already running on the web.');
+    }
+    await this.assertWebMatchesDevices(running, null, cut.projectId);
+
+    const now = new Date();
+    const keptSeconds = Math.round(
+      (now.getTime() - cut.endedAt.getTime()) / 1000,
+    );
+    const late = await this.lateReportSeconds(
+      organisationId,
+      now.getTime() - cut.endedAt.getTime(),
+    );
+
+    let reopened: TimeEntry;
+    try {
+      reopened = await this.dataSource.transaction(async (manager) => {
+        // Re-read inside the transaction: another tab may have answered.
+        const fresh = await manager.findOne(TimeEntry, {
+          where: { id: cut.entryId, organisationId },
+        });
+        if (
+          !fresh?.endedAt ||
+          !fresh.closedAsAbandoned ||
+          fresh.endedAt.getTime() !== cut.endedAt.getTime()
+        ) {
+          throw new NotFoundException(
+            'There is no stopped timer to answer for.',
+          );
+        }
+        fresh.endedAt = null;
+        fresh.closedAsAbandoned = false;
+        fresh.lastSeenAt = now;
+        if (late !== null) {
+          fresh.reportedLateSeconds = Math.max(
+            fresh.reportedLateSeconds ?? 0,
+            late,
+          );
+        }
+        const saved = await manager.save(fresh);
+        await this.auditLogService.record(manager, {
+          action: 'time_entry.kept_after_browser_offline',
+          organisationId,
+          actorUserId: userId,
+          metadata: {
+            timeEntryId: saved.id,
+            cutAt: cut.endedAt.toISOString(),
+            keptSeconds,
+          },
+        });
+        return saved;
+      });
+    } catch (error) {
+      // The web's one-timer index: another tab started one in between.
+      if (isUniqueViolation(error)) {
+        throw new ConflictException('A timer is already running on the web.');
+      }
+      throw error;
+    }
+    return await this.toSummary(reopened);
+  }
+
+  /**
    * The person's latest web timer the sweep cut, if they can still take it
-   * back: nothing of theirs started at or after the cut, so reopening it
-   * can't overlap another entry. Only under `flag`: like the desktop's idle
-   * hold, `auto_subtract` and `off` have nothing to ask (ADR-0028).
+   * back: nothing of theirs overlaps the time since the cut, whether it
+   * started after it or was already running through it, so reopening it
+   * can't count a stretch twice. Keep is only offered under `flag`: like
+   * the desktop's idle hold, `auto_subtract` and `off` have nothing to ask,
+   * so the page is only told what happened (ADR-0028).
    */
   private async cutWhileAwayFor(
     organisationId: string,
     membershipId: string,
     policy: IdlePolicy,
   ): Promise<CutWhileAway | null> {
-    if (policy.handling !== 'flag') return null;
-
     const cut = await this.timeEntries.findOne({
       where: {
         organisationId,
@@ -680,14 +773,26 @@ export class TimeEntriesService {
     });
     if (!cut?.endedAt) return null;
 
-    const startedSince = await this.timeEntries.findOne({
-      where: {
-        organisationId,
-        membershipId,
-        startedAt: MoreThanOrEqual(cut.endedAt),
-      },
+    // Anything still running, or that ended after the cut, covers part of
+    // the time away: one that started after it, or one on another Device
+    // that started before it and carried on.
+    const overlapping = await this.timeEntries.findOne({
+      where: [
+        {
+          organisationId,
+          membershipId,
+          id: Not(cut.id),
+          endedAt: IsNull(),
+        },
+        {
+          organisationId,
+          membershipId,
+          id: Not(cut.id),
+          endedAt: MoreThan(cut.endedAt),
+        },
+      ],
     });
-    if (startedSince) return null;
+    if (overlapping) return null;
 
     const now = new Date();
     return {
@@ -698,26 +803,26 @@ export class TimeEntriesService {
       taskId: cut.taskId,
       returnedAt: now,
       canKeep:
+        policy.handling === 'flag' &&
         dateKeyInZone(cut.endedAt, policy.timezone) ===
-        dateKeyInZone(now, policy.timezone),
+          dateKeyInZone(now, policy.timezone),
     };
   }
 
   /**
    * The person's answer to "your timer stopped while Hi Day wasn't open",
-   * by the desktop's idle-hold rules (ADR-0028). Keep starts again from the
-   * cut, so the time away counts. Discard starts again from when the page
-   * came back, so only the time away is dropped. Both go through the normal
-   * `start`, whose audit records how far it was backdated. A refused start
-   * writes nothing, so the question stays. Only the cut `/current` offers
-   * this person can be answered.
+   * by the desktop's idle-hold rules (ADR-0028). Keep reopens the cut entry
+   * so it carries on as if it never stopped, and tags the time away for an
+   * admin. Discard leaves the entry ended at the cut and starts a new one
+   * on the same Project and Task from now, so the time away is dropped. A
+   * refused answer writes nothing, so the question
+   * stays. Only the cut `/current` offers this person can be answered.
    */
   async answerCutWhileAway(
     organisationId: string,
     userId: string,
     timeEntryId: string,
     answer: CutWhileAwayAnswer,
-    returnedAt?: Date,
   ): Promise<TimeEntrySummary> {
     const membership = await this.getActiveMembership(organisationId, userId);
     const offered = await this.cutWhileAwayFor(
@@ -730,22 +835,12 @@ export class TimeEntriesService {
     }
     if (!offered.canKeep) {
       throw new BadRequestException(
-        'That day has ended. Add the time from your timesheet instead.',
+        "That time can't be kept from here. Add it from your timesheet instead.",
       );
     }
 
-    let startAgainAt = offered.endedAt;
-    if (answer === 'discard') {
-      if (
-        !returnedAt ||
-        returnedAt.getTime() < offered.endedAt.getTime() ||
-        returnedAt.getTime() > Date.now()
-      ) {
-        throw new BadRequestException(
-          'The time you came back must be after the timer stopped, and not in the future.',
-        );
-      }
-      startAgainAt = returnedAt;
+    if (answer === 'keep') {
+      return await this.reopenCutEntry(organisationId, userId, offered);
     }
 
     return await this.start(
@@ -755,7 +850,6 @@ export class TimeEntriesService {
       offered.taskId ?? undefined,
       TimeEntrySource.WEB,
       null,
-      startAgainAt,
     );
   }
 
@@ -4480,6 +4574,8 @@ export class TimeEntriesService {
       activityRecorded,
       idleSeconds: entry.idleSeconds ?? null,
       reportedLateSeconds: entry.reportedLateSeconds ?? null,
+      stoppedLostContact:
+        entry.deviceId === null && entry.closedAsAbandoned === true,
       durationSeconds: entry.endedAt
         ? Math.round(
             (entry.endedAt.getTime() - entry.startedAt.getTime()) / 1000,

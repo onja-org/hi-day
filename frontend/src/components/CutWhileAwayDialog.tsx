@@ -29,19 +29,12 @@ export function CutWhileAwayDialog({ away }: CutWhileAwayDialogProps) {
       ),
     );
     return (
-      <Modal
-        title={`Your timer stopped at ${formatTimeOfDay(stoppedAt)}`}
-        onClose={away.onClose}
-      >
+      <Modal title="Your timer stopped" onClose={away.onClose}>
         <p className="text-sm text-slate-900">
-          Hi Day lost contact with this page, so the timer stopped. Were you
-          working since then?
-        </p>
-        <p className="text-sm text-slate-900">
-          Stopped for{" "}
-          <span className="font-data font-semibold">
-            {formatDuration(awayMinutes)}
-          </span>
+          Hi Day lost contact with your timer at{" "}
+          <span className="font-semibold">{formatTimeOfDay(stoppedAt)}</span>{" "}
+          (<span className="font-data">{formatDuration(awayMinutes)}</span>{" "}
+          ago). Were you working during this time?
         </p>
         {away.error && (
           <p role="alert" className="text-sm text-error">
@@ -63,7 +56,7 @@ export function CutWhileAwayDialog({ away }: CutWhileAwayDialogProps) {
             onClick={() => away.onAnswer("keep")}
             className="h-11 cursor-pointer rounded-brand-sm border-2 border-ink bg-primary px-4 font-bold text-white hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            Keep it — I was working
+            Keep it, I was working
           </button>
         </div>
       </Modal>
@@ -80,7 +73,7 @@ export function CutWhileAwayDialog({ away }: CutWhileAwayDialogProps) {
     <Modal title="Your timer stopped" onClose={onClose}>
       <p className="text-sm text-slate-900">
         {question
-          ? `Hi Day lost contact with this page on ${when}, so your timer stopped.`
+          ? `Hi Day lost contact with your timer on ${when}, so it stopped.`
           : `A timer was started somewhere else, so the time after ${when} wasn't kept.`}{" "}
         If you were working after that, add the time from your timesheet.
       </p>

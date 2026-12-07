@@ -39,12 +39,7 @@ export function useCutWhileAway(
 
   const mutation = useMutation({
     mutationFn: (answer: CutWhileAwayAnswer) =>
-      answerCutWhileAway(
-        organisationId,
-        state.question!.entryId,
-        answer,
-        state.question!.returnedAt,
-      ),
+      answerCutWhileAway(organisationId, state.question!.entryId, answer),
     onSuccess: (result) => {
       if (!result.ok) {
         // A refused restart keeps the question open, with why.
