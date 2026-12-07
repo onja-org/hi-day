@@ -7,6 +7,7 @@ import { webTimerConstraint } from "@/lib/webTimerConstraint";
 import { stopTimeEntry } from "@/lib/stopTimeEntry";
 import { switchTimeEntry } from "@/lib/switchTimeEntry";
 import { CURRENT_TIME_ENTRY_QUERY_KEY, useCurrentTimeEntry } from "./useCurrentTimeEntry";
+import { useCutWhileAway } from "./useCutWhileAway";
 import { DASHBOARD_SUMMARY_QUERY_KEY, useDashboardSummary } from "./useDashboardSummary";
 import { useCurrentOrganisation } from "./useCurrentOrganisation";
 import { useProjectsEnabled } from "./useProjectsEnabled";
@@ -114,6 +115,14 @@ export function useRunningTimer(organisationId: string) {
     },
   });
 
+  // A timer the server stopped while this page was quiet (ADR-0028).
+  const away = useCutWhileAway(
+    organisationId,
+    currentQuery.data?.cutWhileAway ?? null,
+    currentQuery.dataUpdatedAt,
+    invalidate,
+  );
+
   const stopMutation = useMutation({
     mutationFn: () => stopTimeEntry(organisationId),
     onSuccess: invalidate,
@@ -192,6 +201,7 @@ export function useRunningTimer(organisationId: string) {
       : 0);
 
   return {
+    away,
     limitReached,
     dismissLimitReached: () => setLimitReached(null),
     isLoading:

@@ -5,6 +5,7 @@ import { CaretDownIcon, PlayIcon } from "@phosphor-icons/react";
 import clsx from "clsx";
 import { useRunningTimer } from "@/hooks/useRunningTimer";
 import { formatElapsed } from "@/lib/formatElapsed";
+import { CutWhileAwayDialog } from "./CutWhileAwayDialog";
 import { HeaderTimerStoppedSummary } from "./HeaderTimerStoppedSummary";
 import { HeaderTimerRunningPanel } from "./HeaderTimerRunningPanel";
 import { Spinner } from "./Spinner";
@@ -54,6 +55,8 @@ export function HeaderTimerWidget({ organisationId }: HeaderTimerWidgetProps) {
 
   return (
     <div ref={containerRef} className="relative">
+      {/* Here because the header is on every logged-in page. */}
+      <CutWhileAwayDialog away={timer.away} />
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}

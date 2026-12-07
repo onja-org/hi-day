@@ -137,6 +137,23 @@ more than the nagging did, the smaller change is to clear the flag once the
 person is back at the keyboard (idle under the presence limit) with the idle
 question already settled.
 
+## The web
+
+The web timer follows the same rules, using the same Organisation idle settings.
+
+**The bug it fixes.** Since 16 Oct 2026 the server has ended a web timer whose page had not polled for 30 minutes (`ABANDONED_TIMER_GRACE_MS`), cutting it at the last poll. That assumed a quiet page meant the person had left. A page also goes quiet while the person is still working: the browser freezes or discards a background tab, the tab is closed, or the network drops. Two people lost tracked time this way, with no sign anything had happened, and an admin had to add some of it back by hand.
+
+**What carries over, and what differs.**
+
+- **Where tracking stops is unchanged.** The web cannot see the keyboard or mouse, so a page that stops polling is its only sign of absence. The timer is still cut at the last poll after 30 minutes of silence. A quiet tab that polls again is now cut straight away (`currentForAccount`), rather than counting the silence until the hourly sweep runs.
+- **The question is asked when the page comes back** (`cutWhileAway` on `GET …/time-entries/current`), on any page and in any browser, because it is worked out on the server rather than kept in the tab. Like the desktop's hold, it stays until it is answered or a timer starts some other way. It is offered only when nothing of the person's started after the cut.
+- **Back within the idle threshold** restarts the timer from the cut, with no question. Nothing is cut before 30 minutes, so this only applies to a threshold over 30 minutes.
+- **Keep** starts a new web entry from the cut. **Discard** starts one from `returnedAt`, the server's time on the first poll that showed the question, which the page sends back with its answer (`POST …/time-entries/:id/away-answer`). Both go through the normal `start`, which records `backdatedSeconds`; there are no new audit actions.
+- **Only on the day it was cut**, in the Organisation's zone. After that the page only says what happened and points to the timesheet. A frozen tab can sit for days, unlike the desktop's idle check, which needs the computer running. Keep would then count a night or a weekend with one click, into hours that feed payroll. Every gap the reporters actually lost started and ended on the same day.
+- **A refused restart keeps the question**, with the reason shown in it.
+- **A timer started some other way settles it**, and the page says the time away wasn't kept. It says nothing if the person had already closed the question on that page.
+- **`auto_subtract` and `off`** ask nothing. The cut stays.
+
 ## Not verified
 
 - Which stop set `timerStoppedByAgent`. The rule that reads it is tested by table; the flag itself is set across main's IPC handlers, the sleep handler and the stopped-for-you alert, where there is no harness — typechecking and the fact that every stop in the agent goes through exactly one of those paths is what stands behind it.

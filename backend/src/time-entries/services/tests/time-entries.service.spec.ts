@@ -4,7 +4,15 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
-import { Between, EntityManager, FindOperator, Not, Repository } from 'typeorm';
+import {
+  Between,
+  EntityManager,
+  FindOperator,
+  type FindOneOptions,
+  type FindOptionsWhere,
+  Not,
+  Repository,
+} from 'typeorm';
 import { AuditLogService } from '../../../audit-log/services/audit-log.service';
 import { CaptureCleanupService } from '../../../captures/services/capture-cleanup.service';
 import type { PrunedCaptures } from '../../../captures/services/capture-cleanup.service';
@@ -22,6 +30,7 @@ import { TimeEntryPause } from '../../../database/entities/time-entry-pause.enti
 import { TimeEntrySource } from '../../../database/entities/time-entry-source.enum';
 import { TimeEntryType } from '../../../database/entities/time-entry-type.enum';
 import { TimeEntriesService } from '../time-entries.service';
+import type { TimeEntrySummary } from '../time-entries.service';
 
 describe('TimeEntriesService', () => {
   function makeTimeEntriesRepo(overrides: Partial<Repository<TimeEntry>> = {}) {
@@ -303,6 +312,27 @@ describe('TimeEntriesService', () => {
     source: TimeEntrySource.WEB,
     deviceId: null,
   } as TimeEntry;
+
+  /** Answers `/current`'s two lookups: the cut entry, then "anything since?". */
+  /** An Organisation whose only setting that matters is its idle policy. */
+  function orgWithIdle(
+    idleHandling: string,
+    idleThresholdMinutes: number,
+    timezone = 'UTC',
+  ) {
+    return {
+      findOne: jest.fn().mockResolvedValue({
+        settings: { timezone, idleHandling, idleThresholdMinutes },
+      }),
+    } as unknown as Repository<Organisation>;
+  }
+
+  function findCutThen(cut: TimeEntry, since: TimeEntry | null) {
+    return jest.fn((options: FindOneOptions<TimeEntry>) => {
+      const where = options.where as FindOptionsWhere<TimeEntry>;
+      return Promise.resolve(where.closedAsAbandoned === true ? cut : since);
+    });
+  }
 
   describe('projects setting', () => {
     it('starts a timer with no project when projects are off', async () => {
@@ -1034,6 +1064,442 @@ describe('TimeEntriesService', () => {
 
         expect(update).not.toHaveBeenCalled();
       });
+
+      /**
+       * The tab came back before the hourly cut ran. Stamping it would count
+       * the quiet stretch nobody confirmed, so it is cut at its last poll
+       * exactly as the cron would have cut it.
+       */
+      it('cuts at the last poll when a quiet tab polls again after the grace period', async () => {
+        const lastSeenAt = new Date(Date.now() - 31 * 60_000);
+        const entry = {
+          ...runningEntry,
+          id: 'on-web',
+          deviceId: null,
+          lastSeenAt,
+        } as TimeEntry;
+        const saved = { ...entry };
+        const manager = {
+          findOne: jest.fn().mockResolvedValue(saved),
+          save: jest.fn((row: TimeEntry) =>
+            Promise.resolve(Object.assign(saved, row)),
+          ),
+          getRepository: jest.fn(() => ({
+            findOne: jest.fn().mockResolvedValue(null),
+            save: jest.fn(),
+          })),
+        };
+        const service = makeService({
+          timeEntriesRepo: makeTimeEntriesRepo({
+            find: jest
+              .fn()
+              .mockResolvedValueOnce([entry])
+              .mockResolvedValue([]),
+          }),
+          dataSource: {
+            transaction: jest.fn((cb: (m: unknown) => unknown) => cb(manager)),
+          },
+        });
+
+        const current = await service.currentForAccount('org-1', 'user-1');
+
+        expect(saved.endedAt).toEqual(lastSeenAt);
+        expect(saved.closedAsAbandoned).toBe(true);
+        expect(current.entry).toBeNull();
+      });
+    });
+
+    describe('cutWhileAway', () => {
+      const cutAt = new Date('2026-11-19T04:30:46.000Z');
+      // The same day as the cut, in UTC (the test Organisation's zone).
+      beforeEach(() => {
+        jest.useFakeTimers({ now: new Date('2026-11-19T06:10:00.000Z') });
+      });
+      afterEach(() => {
+        jest.useRealTimers();
+      });
+
+      const cutEntry = {
+        ...runningEntry,
+        id: 'on-web',
+        organisationId: 'org-1',
+        projectId: 'project-1',
+        taskId: 'task-1',
+        startedAt: new Date('2026-11-19T04:28:41.000Z'),
+        endedAt: cutAt,
+        lastSeenAt: cutAt,
+        deviceId: null,
+        closedAsAbandoned: true,
+      } as TimeEntry;
+
+      /**
+       * Nothing is running and the latest web timer was cut while its tab
+       * was quiet: the page is told, so the person can say whether they
+       * were working instead of finding the time gone.
+       */
+      it('offers the cut timer back when nothing has started since', async () => {
+        const service = makeService({
+          timeEntriesRepo: makeTimeEntriesRepo({
+            find: jest.fn().mockResolvedValue([]),
+            findOne: findCutThen(cutEntry, null),
+          }),
+        });
+
+        const current = await service.currentForAccount('org-1', 'user-1');
+
+        expect(current.entry).toBeNull();
+        expect(current.cutWhileAway).toEqual({
+          entryId: 'on-web',
+          startedAt: cutEntry.startedAt,
+          endedAt: cutAt,
+          projectId: 'project-1',
+          taskId: 'task-1',
+          returnedAt: new Date('2026-11-19T06:10:00.000Z'),
+          canKeep: true,
+        });
+      });
+
+      /**
+       * Once the cut's day is over, Keep would count a night or a weekend
+       * with one click, so the page is only told what happened.
+       */
+      it('no longer offers Keep once the day of the cut has ended', async () => {
+        jest.setSystemTime(new Date('2026-11-20T00:05:00.000Z'));
+        const service = makeService({
+          timeEntriesRepo: makeTimeEntriesRepo({
+            find: jest.fn().mockResolvedValue([]),
+            findOne: findCutThen(cutEntry, null),
+          }),
+        });
+
+        const current = await service.currentForAccount('org-1', 'user-1');
+
+        expect(current.cutWhileAway?.entryId).toBe('on-web');
+        expect(current.cutWhileAway?.canKeep).toBe(false);
+      });
+
+      /** The day is the Organisation's, not the server's. */
+      it("counts the day in the Organisation's zone", async () => {
+        // 21:30 UTC on the 19th is already the 20th in Antananarivo (UTC+3).
+        jest.setSystemTime(new Date('2026-11-19T21:30:00.000Z'));
+        const service = makeService({
+          timeEntriesRepo: makeTimeEntriesRepo({
+            find: jest.fn().mockResolvedValue([]),
+            findOne: findCutThen(cutEntry, null),
+          }),
+          organisationsRepo: orgWithIdle('flag', 20, 'Indian/Antananarivo'),
+        });
+
+        const current = await service.currentForAccount('org-1', 'user-1');
+
+        expect(current.cutWhileAway?.canKeep).toBe(false);
+      });
+
+      /** ADR-0028: `auto_subtract` and `off` have nothing to ask, so the cut stays. */
+      it.each(['auto_subtract', 'off'])(
+        'does not offer it when idle handling is %s',
+        async (idleHandling) => {
+          const service = makeService({
+            timeEntriesRepo: makeTimeEntriesRepo({
+              find: jest.fn().mockResolvedValue([]),
+              findOne: findCutThen(cutEntry, null),
+            }),
+            organisationsRepo: orgWithIdle(idleHandling, 20),
+          });
+
+          const current = await service.currentForAccount('org-1', 'user-1');
+
+          expect(current.cutWhileAway).toBeNull();
+        },
+      );
+
+      describe('back within the idle threshold', () => {
+        /** A cut 40 min ago, under a 60 min threshold. */
+        function recentCut(): TimeEntry {
+          // 40 min before the clock above: the same day.
+          const endedAt = new Date('2026-11-19T05:30:00.000Z');
+          return {
+            ...cutEntry,
+            startedAt: new Date(endedAt.getTime() - 60 * 60_000),
+            endedAt,
+            lastSeenAt: endedAt,
+          };
+        }
+
+        /**
+         * ADR-0028: back before the timeout picks up as if it never stopped.
+         * The timer starts again from the cut, so nothing is lost, and no
+         * question is shown.
+         */
+        it('starts the timer again from the cut, with no question', async () => {
+          const cut = recentCut();
+          const restarted = {
+            ...runningEntry,
+            id: 'restarted',
+            deviceId: null,
+          };
+          const service = makeService({
+            timeEntriesRepo: makeTimeEntriesRepo({
+              find: jest
+                .fn()
+                .mockResolvedValueOnce([])
+                .mockResolvedValue([restarted]),
+              findOne: findCutThen(cut, null),
+            }),
+            organisationsRepo: orgWithIdle('flag', 60),
+          });
+          const start = jest
+            .spyOn(service, 'start')
+            .mockResolvedValue({ id: 'restarted' } as TimeEntrySummary);
+
+          const current = await service.currentForAccount('org-1', 'user-1');
+
+          expect(start).toHaveBeenCalledWith(
+            'org-1',
+            'user-1',
+            'project-1',
+            'task-1',
+            TimeEntrySource.WEB,
+            null,
+            cut.endedAt,
+          );
+          expect(current.entry?.id).toBe('restarted');
+          expect(current.cutWhileAway).toBeNull();
+        });
+
+        /** Past the threshold it's the person's call, as on the desktop. */
+        it('asks instead once the threshold has passed', async () => {
+          const service = makeService({
+            timeEntriesRepo: makeTimeEntriesRepo({
+              find: jest.fn().mockResolvedValue([]),
+              findOne: findCutThen(recentCut(), null),
+            }),
+            organisationsRepo: orgWithIdle('flag', 20),
+          });
+          const start = jest.spyOn(service, 'start');
+
+          const current = await service.currentForAccount('org-1', 'user-1');
+
+          expect(start).not.toHaveBeenCalled();
+          expect(current.cutWhileAway?.entryId).toBe('on-web');
+        });
+
+        /** A refused restart (a work limit, say) leaves the question instead. */
+        it('asks instead when the restart is refused', async () => {
+          const service = makeService({
+            timeEntriesRepo: makeTimeEntriesRepo({
+              find: jest.fn().mockResolvedValue([]),
+              findOne: findCutThen(recentCut(), null),
+            }),
+            organisationsRepo: orgWithIdle('flag', 60),
+          });
+          jest
+            .spyOn(service, 'start')
+            .mockRejectedValue(new ForbiddenException('Daily limit reached.'));
+
+          const current = await service.currentForAccount('org-1', 'user-1');
+
+          expect(current.entry).toBeNull();
+          expect(current.cutWhileAway?.entryId).toBe('on-web');
+        });
+      });
+
+      /** Reopening it would overlap whatever came after, so it isn't offered. */
+      it('does not offer it once anything has started after the cut', async () => {
+        const later = {
+          ...runningEntry,
+          id: 'later',
+          startedAt: new Date('2026-11-19T06:00:00.000Z'),
+        };
+        const service = makeService({
+          timeEntriesRepo: makeTimeEntriesRepo({
+            find: jest.fn().mockResolvedValue([]),
+            findOne: findCutThen(cutEntry, later),
+          }),
+        });
+
+        const current = await service.currentForAccount('org-1', 'user-1');
+
+        expect(current.cutWhileAway).toBeNull();
+      });
+    });
+  });
+
+  describe('answerCutWhileAway', () => {
+    const cutAt = new Date('2026-11-19T04:30:46.000Z');
+    const returnedAt = new Date('2026-11-19T06:10:00.000Z');
+    // Answered later the same day, in UTC (the test Organisation's zone).
+    beforeEach(() => {
+      jest.useFakeTimers({ now: new Date('2026-11-19T06:20:00.000Z') });
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    /** Past the cut's day, Keep and Discard aren't offered, so neither is taken. */
+    it.each(['keep', 'discard'] as const)(
+      'refuses %s once the day of the cut has ended',
+      async (answer) => {
+        jest.setSystemTime(new Date('2026-11-20T08:00:00.000Z'));
+        const { service, start } = serviceOffering();
+
+        await expect(
+          service.answerCutWhileAway(
+            'org-1',
+            'user-1',
+            'on-web',
+            answer,
+            returnedAt,
+          ),
+        ).rejects.toBeInstanceOf(BadRequestException);
+        expect(start).not.toHaveBeenCalled();
+      },
+    );
+
+    function cutEntry(): TimeEntry {
+      return {
+        ...runningEntry,
+        id: 'on-web',
+        organisationId: 'org-1',
+        membershipId: 'm-1',
+        projectId: 'project-1',
+        taskId: 'task-1',
+        startedAt: new Date('2026-11-19T04:28:41.000Z'),
+        endedAt: cutAt,
+        lastSeenAt: cutAt,
+        deviceId: null,
+        closedAsAbandoned: true,
+      };
+    }
+
+    /** `/current` offers this cut: the same two lookups it makes. */
+    function serviceOffering(since: TimeEntry | null = null) {
+      const service = makeService({
+        timeEntriesRepo: makeTimeEntriesRepo({
+          findOne: findCutThen(cutEntry(), since),
+        }),
+      });
+      const start = jest
+        .spyOn(service, 'start')
+        .mockResolvedValue({ id: 'new-entry' } as TimeEntrySummary);
+      return { service, start };
+    }
+
+    /** ADR-0028 Keep: start again from where it stopped, so the time away counts. */
+    it('keeps the time away by starting again from the cut', async () => {
+      const { service, start } = serviceOffering();
+
+      const result = await service.answerCutWhileAway(
+        'org-1',
+        'user-1',
+        'on-web',
+        'keep',
+      );
+
+      expect(start).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        'project-1',
+        'task-1',
+        TimeEntrySource.WEB,
+        null,
+        cutAt,
+      );
+      expect(result?.id).toBe('new-entry');
+    });
+
+    /** ADR-0028 Discard: start from when they came back, not when they answered. */
+    it('discards the time away by starting again from when the page came back', async () => {
+      const { service, start } = serviceOffering();
+
+      await service.answerCutWhileAway(
+        'org-1',
+        'user-1',
+        'on-web',
+        'discard',
+        returnedAt,
+      );
+
+      expect(start).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        'project-1',
+        'task-1',
+        TimeEntrySource.WEB,
+        null,
+        returnedAt,
+      );
+    });
+
+    /** A return before the cut, or in the future, isn't a return. */
+    it.each([
+      ['before the cut', new Date(cutAt.getTime() - 60_000)],
+      ['in the future', new Date(Date.now() + 60_000)],
+      ['missing', undefined],
+    ])('refuses a discard whose return time is %s', async (_label, when) => {
+      const { service, start } = serviceOffering();
+
+      await expect(
+        service.answerCutWhileAway(
+          'org-1',
+          'user-1',
+          'on-web',
+          'discard',
+          when,
+        ),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(start).not.toHaveBeenCalled();
+    });
+
+    /** Under `auto_subtract` nothing is offered, so there's nothing to answer. */
+    it('refuses an answer when idle handling is not flag', async () => {
+      const service = makeService({
+        timeEntriesRepo: makeTimeEntriesRepo({
+          findOne: findCutThen(cutEntry(), null),
+        }),
+        organisationsRepo: orgWithIdle('auto_subtract', 20),
+      });
+      const start = jest.spyOn(service, 'start');
+
+      await expect(
+        service.answerCutWhileAway('org-1', 'user-1', 'on-web', 'keep'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(start).not.toHaveBeenCalled();
+    });
+
+    /** Only the cut `/current` offered this person, so never a colleague's. */
+    it('refuses an entry it did not offer', async () => {
+      const { service, start } = serviceOffering();
+
+      await expect(
+        service.answerCutWhileAway('org-1', 'user-1', 'not-offered', 'keep'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(start).not.toHaveBeenCalled();
+    });
+
+    /** A timer started since settled it, and so did a second tab's answer. */
+    it('refuses once anything has started after the cut', async () => {
+      const { service, start } = serviceOffering({
+        ...runningEntry,
+        id: 'later',
+        startedAt: returnedAt,
+      });
+
+      await expect(
+        service.answerCutWhileAway('org-1', 'user-1', 'on-web', 'keep'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(start).not.toHaveBeenCalled();
+    });
+
+    /** ADR-0028: a refused restart keeps the question open. */
+    it('passes a refused start back, and keeps the question', async () => {
+      const { service, start } = serviceOffering();
+      start.mockRejectedValue(new ForbiddenException('Daily limit reached.'));
+
+      await expect(
+        service.answerCutWhileAway('org-1', 'user-1', 'on-web', 'keep'),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      // Nothing was written, so /current still offers the same cut.
     });
   });
 

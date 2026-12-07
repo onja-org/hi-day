@@ -116,7 +116,29 @@ export type CurrentTimeEntry = {
   now: string;
   /** Present on the one poll that ends a timer for crossing a limit. */
   limitReached?: { kind: "daily" | "weekly"; limitHours: number };
+  /** The web timer the server stopped while this page was quiet, until the
+   * person answers or a timer starts some other way. Optional so a backend
+   * that predates it reads as "nothing to ask". */
+  cutWhileAway?: CutWhileAway | null;
 };
+
+/** "Your timer stopped while Hi Day lost contact with this page" (ADR-0028). */
+export type CutWhileAway = {
+  entryId: string;
+  startedAt: string;
+  /** Where the timer was stopped: the page's last contact. */
+  endedAt: string;
+  projectId: string | null;
+  taskId: string | null;
+  /** The server's clock as it asked. Discard starts again from the first one
+   * the page saw, so it's sent back with the answer. */
+  returnedAt: string;
+  /** Keep and Discard are offered only on the day the timer stopped; after
+   * that the page only says what happened. */
+  canKeep: boolean;
+};
+
+export type CutWhileAwayAnswer = "keep" | "discard";
 
 export type GetCurrentTimeEntryResult =
   | { ok: true; data: CurrentTimeEntry }
