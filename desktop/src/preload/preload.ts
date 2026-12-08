@@ -69,6 +69,8 @@ export interface TrackedEntry {
 export interface QuitProgress {
   remaining: number;
   secondsLeft: number;
+  /** Time is up: what remains stays on this computer for the next launch. */
+  leftForNextLaunch?: boolean;
 }
 
 /** A timer found still running at startup, after the app stopped unexpectedly. */
@@ -379,6 +381,13 @@ const api = {
       ipcRenderer.invoke("window:timerNotice", body) as Promise<void>,
     show: (): Promise<void> =>
       ipcRenderer.invoke("window:show") as Promise<void>,
+    /**
+     * Ask for attention for a prompt already shown in the window: a
+     * notification if the person is busy elsewhere, the window brought
+     * forward only if they have stepped away.
+     */
+    surface: (copy: { title: string; body: string }): Promise<void> =>
+      ipcRenderer.invoke("window:surface", copy) as Promise<void>,
     // Hides to the tray; tracking keeps running.
     close: (): Promise<void> =>
       ipcRenderer.invoke("window:close") as Promise<void>,

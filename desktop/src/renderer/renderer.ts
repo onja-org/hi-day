@@ -781,10 +781,14 @@ function showTrackingError(message: string): void {
   trackingError.hidden = false;
   // The compact bar has no room for it — open the full window instead.
   setCompact(false);
-  // And bring that window forward: a refusal can only arrive while it is
-  // hidden if the action came from outside it, and an error nobody can
-  // see is an error nobody reads.
-  void window.api.windowControls.show();
+  // And make sure it is seen: a refusal can only arrive while the window is
+  // hidden if the action came from outside it, and an error nobody can see
+  // is an error nobody reads. A notification for someone busy elsewhere;
+  // the window comes forward only if they have stepped away.
+  void window.api.windowControls.surface({
+    title: "Hi Day couldn't do that",
+    body: message,
+  });
 }
 
 async function callTracking<T>(
@@ -927,10 +931,23 @@ const timerBlockedResume = document.getElementById(
   "timer-blocked-resume",
 ) as HTMLButtonElement;
 
-function showTimerBlocked(message: string, offerResume = false): void {
+/**
+ * `getAttention` is false where the caller reaches the person another way
+ * (`showTimerStoppedByLimit` goes through main's stop alert).
+ */
+function showTimerBlocked(
+  message: string,
+  offerResume = false,
+  getAttention = true,
+): void {
   setMode("full", true);
   // Resizing alone leaves a hidden window hidden — see `showTrackingError`.
-  void window.api.windowControls.show();
+  if (getAttention) {
+    void window.api.windowControls.surface({
+      title: timerBlockedTitle.textContent ?? "Hi Day",
+      body: message,
+    });
+  }
   timerBlockedMessage.textContent = message;
   timerBlockedResume.hidden = !offerResume;
   timerBlocked.hidden = false;
@@ -970,7 +987,7 @@ function showTimerStoppedByLimit(limit: {
     `you tracked is saved. You can track again ${resets}.`;
 
   timerBlockedTitle.textContent = "Your timer has stopped";
-  showTimerBlocked(body);
+  showTimerBlocked(body, false, false);
   void window.api.trackingAlert(body);
 }
 
@@ -1257,8 +1274,13 @@ function showIdleBanner(hold: IdleHold): void {
   updateIdleStats(hold);
   idlePrompt.hidden = false;
   // Needs an answer, so it can't wait behind the compact bar or in the tray.
+  // It waits in the window: someone already back at work elsewhere gets a
+  // notification rather than having the window take their focus.
   setCompact(false);
-  void window.api.windowControls.show();
+  void window.api.windowControls.surface({
+    title: "Were you working?",
+    body: "Hi Day noticed you were away. Open it to keep or discard that time.",
+  });
 }
 
 function hideIdleBanner(): void {
@@ -1271,15 +1293,16 @@ function hideIdleBanner(): void {
 /**
  * Auto-subtract stopped the timer while nobody was watching — after a long
  * sleep the person is often still at the lock screen when this runs. So it
- * stays until dismissed or the timer runs again, and brings the window
- * forward in full: the passing eight-second line, in a window that may be
- * in the tray, left a stopped timer with no explanation.
+ * stays until dismissed or the timer runs again, shown in full: the passing
+ * eight-second line, in a window that may be in the tray, left a stopped
+ * timer with no explanation. Someone back at the keyboard elsewhere gets a
+ * notification; the window comes forward for someone still away.
  */
 function showTimerStoppedNotice(message: string): void {
   stoppedNoticeMessage.textContent = message;
   stoppedNotice.hidden = false;
   setCompact(false);
-  void window.api.windowControls.show();
+  void window.api.windowControls.surface({ title: "Timer stopped", body: message });
 }
 
 function showIdleNotice(message: string): void {
@@ -1915,7 +1938,10 @@ function showProjectsChangeBanner(enabled: boolean): void {
   // The banner lives in the tracking view, which the smaller sizes hide.
   setMode("full", true);
   projectsChangeBanner.hidden = false;
-  void window.api.windowControls.show();
+  void window.api.windowControls.surface({
+    title: projectsChangeTitle.textContent,
+    body: projectsChangeMessage.textContent,
+  });
 }
 
 projectsChangeOkButton.addEventListener("click", () => {
@@ -2654,6 +2680,10 @@ const syncDrainingTitleUploading = document.getElementById(
 const syncDrainingTitleClosing = document.getElementById(
   "sync-draining-title-closing",
 )!;
+const syncDrainingTitleLeft = document.getElementById(
+  "sync-draining-title-left",
+)!;
+const syncDrainingLeft = document.getElementById("sync-draining-left")!;
 const syncDrainingClose = document.getElementById(
   "sync-draining-close",
 ) as HTMLButtonElement;
@@ -2670,7 +2700,7 @@ const syncDrainingClose = document.getElementById(
  * goes up on the next launch.
  */
 function showSyncDraining(
-  progress: { remaining: number; secondsLeft: number } | null,
+  progress: { remaining: number; secondsLeft: number; leftForNextLaunch?: boolean } | null,
 ): void {
   if (progress === null) {
     syncDrainingDialog.hidden = true;
@@ -2678,15 +2708,22 @@ function showSyncDraining(
   }
 
   const { remaining, secondsLeft } = progress;
-  const uploading = remaining > 0;
+  // Time is up with records still here: they wait on this computer for the
+  // next launch, and the person has to know to open Hi Day again.
+  const left = progress.leftForNextLaunch === true && remaining > 0;
+  const uploading = remaining > 0 && !left;
   syncDrainingTitleUploading.hidden = !uploading;
-  syncDrainingTitleClosing.hidden = uploading;
+  syncDrainingTitleClosing.hidden = remaining > 0;
+  syncDrainingTitleLeft.hidden = !left;
   syncDrainingBody.hidden = !uploading;
-  syncDrainingSaving.hidden = uploading;
-  syncDrainingCount.hidden = !uploading;
-  syncDrainingCount.textContent = uploading
-    ? `Remaining records: ${remaining}`
-    : "";
+  syncDrainingSaving.hidden = remaining > 0;
+  syncDrainingLeft.hidden = !left;
+  syncDrainingCount.hidden = remaining === 0;
+  syncDrainingCount.textContent = left
+    ? `${remaining} ${remaining === 1 ? "record is" : "records are"} still waiting to upload.`
+    : uploading
+      ? `Remaining records: ${remaining}`
+      : "";
   // Only while something is actually being waited on. With nothing to
   // send the dialog is gone in a moment, and counting down to it would
   // be theatre.
@@ -2723,6 +2760,7 @@ const syncBacklogBanner = document.getElementById("sync-backlog")!;
  * banners: this one asks the person to do something.
  */
 const syncBacklogDialog = document.getElementById("sync-backlog-dialog")!;
+const syncBacklogBody = document.getElementById("sync-backlog-body")!;
 const syncBacklogClose = document.getElementById(
   "sync-backlog-close",
 ) as HTMLButtonElement;
@@ -2736,26 +2774,52 @@ const syncBacklogClose = document.getElementById(
  */
 let syncBacklogRaised = false;
 
+/** The warning's text, held until the person is looking at the window. */
+let syncBacklogPending: string | null = null;
+
+function openSyncBacklogDialog(message: string): void {
+  syncBacklogPending = null;
+  syncBacklogRaised = true;
+  syncBacklogBody.textContent = message;
+  // The smaller views have no room for a dialog, and growing from a
+  // corner runs it off screen — same treatment as the other two.
+  setMode("full", true);
+  syncBacklogDialog.hidden = false;
+  syncBacklogClose.focus();
+}
+
+/**
+ * Main sends this only once the timer has stopped with data still waiting
+ * (never while it runs), and the count as it changes.
+ *
+ * Shown in the window only: it never brings the window forward itself.
+ * Doing that made Hi Day take over the screen every time an unreliable
+ * connection dropped. Getting someone's attention while the window is out
+ * of sight is main's job, through the same rules as update notices. The
+ * dialog waits until the window is being looked at.
+ */
 function showSyncBacklog(message: string | null): void {
   syncBacklogBanner.textContent = message ?? "";
   syncBacklogBanner.hidden = !message;
 
   if (!message) {
     syncBacklogRaised = false;
+    syncBacklogPending = null;
     syncBacklogDialog.hidden = true;
     return;
   }
-  if (syncBacklogRaised) return;
-  syncBacklogRaised = true;
-  // The smaller views have no room for a dialog, and growing from a
-  // corner runs it off screen — same treatment as the other two.
-  setMode("full", true);
-  syncBacklogDialog.hidden = false;
-  syncBacklogClose.focus();
-  // Raise the window: a warning behind other windows is one nobody reads,
-  // which is the whole reason this is a dialog and not only a banner.
-  void window.api.windowControls.show();
+  if (syncBacklogRaised) {
+    // Already up: keep the count it shows current.
+    syncBacklogBody.textContent = message;
+    return;
+  }
+  if (document.hasFocus()) openSyncBacklogDialog(message);
+  else syncBacklogPending = message;
 }
+
+window.addEventListener("focus", () => {
+  if (syncBacklogPending !== null) openSyncBacklogDialog(syncBacklogPending);
+});
 
 syncBacklogClose.addEventListener("click", () => {
   // Dismisses the interruption only. The banner stays until the data
