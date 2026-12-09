@@ -133,7 +133,10 @@ relaunch or an update restart is the same machine on the same day. Both
 matter: most people suspend rather than shut down, so the morning lid-open
 is a new day on yesterday's power-on, while a machine rebooted at lunchtime
 is a new power-on on the same day. The day is local midnight, the same
-boundary the timer display counts from.
+boundary the timer display counts from. A day a timer has already run on
+is not an occasion, whoever started it: a restart later that day is an
+interruption, not a morning. A boot id that cannot be read is not taken
+for a new power-on either.
 
 Because a suspended machine never relaunches anything, the renderer asks
 again **on wake** as well as at setup — that is the only moment a new day
@@ -706,6 +709,24 @@ timer is started some other way while the question waits — the tray, the
 web, another device — the question is settled by that start, and the notice
 line says how many idle minutes went uncounted rather than letting them
 disappear quietly.
+
+With idle handling **off** there is no timeout, so the crash-recovery
+floor stands in for it: a sleep under two minutes carries on as one entry,
+and a longer one ends the entry at the sleep itself and says so on waking
+("Your timer stopped at 10:05 when the computer went to sleep.").
+
+**A stop Hi Day makes itself always says why** (`src/renderer/app-stop.ts`).
+An update restart leaves the entry open, the way a crash does, and crash
+recovery decides at relaunch: back within two minutes it carries on, up
+to an hour it asks in the update's words, and past that it ends the entry
+where Hi Day was last seen and says so. A shutdown or restart of the
+computer still stops the timer, and the next launch says why. So does a
+crash relaunched more than an hour later, which ends the entry where Hi Day
+was last seen ("…when Hi Day closed unexpectedly"), and a sleep before any
+idle policy has been loaded, which stops the timer at the sleep.
+`logs/timer.log` records launches, quits with their reason, and each
+auto-start decision, so a report of a timer that stopped and started by
+itself can be traced.
 
 If Keep or Discard is refused, the reason is shown inside the question
 itself — a dialog over it would bury it, and the red line above the timer

@@ -25,7 +25,7 @@ const FAST_POLL_MS = 50;
 function rendererScript(pollMs: number, idlePollMs: number): string {
   // The renderer is a module in the app but is eval'd as a plain script
   // here, so its local imports are inlined rather than resolved.
-  const imported = ['reminder-message.ts', 'refused-time-notice.ts', 'idle-hold.ts']
+  const imported = ['reminder-message.ts', 'refused-time-notice.ts', 'idle-hold.ts', 'app-stop.ts']
     .map((file) => readFileSync(join(RENDERER_DIR, file), 'utf8').replace(/^export /gm, ''))
     .join('\n');
   const source =
@@ -33,7 +33,8 @@ function rendererScript(pollMs: number, idlePollMs: number): string {
     readFileSync(join(RENDERER_DIR, 'renderer.ts'), 'utf8')
       .replace(/^import .*from "\.\/reminder-message\.js";$/m, '')
       .replace(/^import .*from "\.\/refused-time-notice\.js";$/m, '')
-      .replace(/^import \{[^}]*\} from "\.\/idle-hold\.js";$/m, '');
+      .replace(/^import \{[^}]*\} from "\.\/idle-hold\.js";$/m, '')
+      .replace(/^import .*from "\.\/app-stop\.js";$/m, '');
   const fastSource = source
     .replace(
       'const STATUS_POLL_INTERVAL_MS = 15_000;',
@@ -104,6 +105,8 @@ interface Scenario {
   autoStartDue?: boolean;
   /** Screenshots on, on Wayland, where the grant behind them is per screen setup. */
   waylandScreenshots?: boolean;
+  /** A stop main made itself as it went away last time, still to be explained. */
+  appStopNotice?: { reason: 'update' | 'shutdown' | 'crash'; at: string };
 }
 
 function launch(scenario: Scenario) {
@@ -168,6 +171,7 @@ function launch(scenario: Scenario) {
   const screensChangedListeners: (() => void)[] = [];
   let heldIdle = scenario.storedHold ?? null;
   const wakeListeners: (() => void)[] = [];
+  const appStoppedListeners: ((notice: { reason: 'sleep'; at: string }) => void)[] = [];
   const entry = {
     id: 'e1',
     projectId: PROJECT.id as string | null,
@@ -347,6 +351,10 @@ function launch(scenario: Scenario) {
       // its own tests.
       syncBacklog: () => Promise.resolve(null),
       recoveredTimer: () => Promise.resolve(null),
+      appStopNotice: () => Promise.resolve(scenario.appStopNotice ?? null),
+      onAppStopped: (listener: (notice: { reason: 'sleep'; at: string }) => void) => {
+        appStoppedListeners.push(listener);
+      },
       answerRecoveredTimer: () => Promise.resolve(),
       entriesBetween: () => ok(completed),
       // The server's overlap-aware totals; these scenarios never overlap, so
@@ -509,6 +517,11 @@ function launch(scenario: Scenario) {
         heldIdle = { ...heldIdle, returnedAt: new Date(now()).toISOString() };
       }
       wakeListeners.forEach((listener) => listener());
+    },
+    /** Main stopping the timer itself with no hold to settle, then saying so. */
+    appStopped: (notice: { reason: 'sleep'; at: string }) => {
+      running = null;
+      appStoppedListeners.forEach((listener) => listener(notice));
     },
     /** A new day, or a new power-on: main would answer yes once more. */
     rearmAutoStart: () => {
@@ -1847,6 +1860,80 @@ describe('the notice that auto-subtract stopped the timer', () => {
     await waitFor(() => app.isRunning());
 
     expect(app.stoppedNotice()).toBeNull();
+    app.close();
+  });
+});
+
+// Every stop Hi Day makes without the person pressing Stop says why, in
+// plain words. These used to be silent: the timer just read 00:00.
+describe('saying why Hi Day stopped the timer itself', () => {
+  it('says the computer went to sleep when idle handling is off, rather than asking about idle time', async () => {
+    const app = launch({
+      failingProjectLoads: 0,
+      idlePolicy: { handling: 'off', thresholdMinutes: 20 },
+    });
+    await startTimer(app);
+    const startsBefore = app.calls.start;
+    app.holdForSleep({
+      projectId: PROJECT.id,
+      taskId: null,
+      idleStartedAt: new Date(Date.now() - 10 * MINUTE_MS).toISOString(),
+      returnedAt: null,
+      reason: 'sleep',
+    });
+
+    app.wake();
+    await waitFor(() => app.stoppedNotice() !== null);
+
+    expect(app.stoppedNotice()).toMatch(/^Your timer stopped at .+ when the computer went to sleep\.$/);
+    expect(app.idlePromptVisible()).toBe(false);
+    expect(app.heldIdle()).toBeNull();
+    expect(app.calls.start).toBe(startsBefore);
+    app.close();
+  });
+
+  it('says at launch that Hi Day closed unexpectedly, when it ended the timer after a long gap', async () => {
+    const app = launch({
+      failingProjectLoads: 0,
+      appStopNotice: {
+        reason: 'crash',
+        at: new Date(Date.now() - 90 * MINUTE_MS).toISOString(),
+      },
+    });
+    await waitFor(() => app.stoppedNotice() !== null);
+
+    expect(app.stoppedNotice()).toMatch(
+      /^Your timer stopped at .+ when Hi Day closed unexpectedly\.$/,
+    );
+    app.close();
+  });
+
+  it('says the computer went to sleep when main stopped the timer with no idle policy to go by', async () => {
+    // No policy cached yet, so main ends the entry as the machine sleeps
+    // and keeps no hold: waking has nothing to settle, only this to say.
+    const app = launch({ failingProjectLoads: 0 });
+    await startTimer(app);
+
+    app.appStopped({ reason: 'sleep', at: new Date(Date.now() - 10 * MINUTE_MS).toISOString() });
+    await waitFor(() => app.stoppedNotice() !== null);
+
+    expect(app.stoppedNotice()).toMatch(/^Your timer stopped at .+ when the computer went to sleep\.$/);
+    app.close();
+  });
+
+  it('says at launch that the computer shut down with the timer running', async () => {
+    const app = launch({
+      failingProjectLoads: 0,
+      appStopNotice: {
+        reason: 'shutdown',
+        at: new Date(Date.now() - 30 * MINUTE_MS).toISOString(),
+      },
+    });
+    await waitFor(() => app.stoppedNotice() !== null);
+
+    expect(app.stoppedNotice()).toMatch(
+      /^Your timer stopped at .+ when the computer shut down or restarted\.$/,
+    );
     app.close();
   });
 });
