@@ -1191,6 +1191,84 @@ describe('TimeEntriesService', () => {
       expect((result.endedAt as Date).getTime()).toBe(startedAt.getTime() + 1);
     });
 
+    // An idle stop is dated where input stopped, which for a timer the
+    // agent started by itself can be before the entry began; and a start
+    // the server moved forward can pass a stop already queued. Refusing
+    // either left the person told their time "could not be saved".
+    it("ends a Device's stop dated before its entry started at the start instead of refusing it", async () => {
+      const startedAt = new Date(Date.now() - 10 * 60_000);
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({
+          ...runningEntry,
+          deviceId: 'device-1',
+          startedAt,
+        }),
+      });
+      const { auditLogService, record } = makeAuditLogService();
+      const service = makeService({ timeEntriesRepo, auditLogService });
+
+      const result = await service.stop(
+        'org-1',
+        'user-1',
+        'device-1',
+        new Date(startedAt.getTime() - 20 * 60_000),
+        { entryId: runningEntry.id },
+      );
+
+      expect((result.endedAt as Date).getTime()).toBe(startedAt.getTime() + 1);
+      const call = record.mock.calls[0] as [
+        unknown,
+        { metadata: Record<string, unknown> },
+      ];
+      expect(call[1].metadata.beforeStartSeconds).toBe(1200);
+    });
+
+    it("ends a Device's stop dated exactly at its start at the start instead of refusing it", async () => {
+      const startedAt = new Date(Date.now() - 10 * 60_000);
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({
+          ...runningEntry,
+          deviceId: 'device-1',
+          startedAt,
+        }),
+      });
+      const service = makeService({ timeEntriesRepo });
+
+      const result = await service.stop(
+        'org-1',
+        'user-1',
+        'device-1',
+        new Date(startedAt.getTime()),
+        { entryId: runningEntry.id },
+      );
+
+      expect((result.endedAt as Date).getTime()).toBe(startedAt.getTime() + 1);
+    });
+
+    // An agent from before stops named their entry: its stop may be a stale
+    // one whose start was lost, and ending what runs now would stop a timer
+    // somebody is using.
+    it("still refuses a Device's stop dated before the start when it names no entry", async () => {
+      const startedAt = new Date(Date.now() - 10 * 60_000);
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({
+          ...runningEntry,
+          deviceId: 'device-1',
+          startedAt,
+        }),
+      });
+      const service = makeService({ timeEntriesRepo });
+
+      await expect(
+        service.stop(
+          'org-1',
+          'user-1',
+          'device-1',
+          new Date(startedAt.getTime() - 20 * 60_000),
+        ),
+      ).rejects.toBeInstanceOf(ConflictException);
+    });
+
     it("keeps a Device's stop dated in the past where it was", async () => {
       const timeEntriesRepo = makeTimeEntriesRepo({
         findOne: jest.fn().mockResolvedValue({

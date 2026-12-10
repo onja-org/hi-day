@@ -2,6 +2,7 @@ import {
   awaySeconds,
   decideOnReturn,
   discardStartedAt,
+  idleStoppedAt,
   keepStartedAt,
 } from "./idle-hold.js";
 import { reminderMessage } from "./reminder-message.js";
@@ -1096,6 +1097,9 @@ function setRunning(entry: TimeEntry | null): void {
   runningStateVersion++;
   // Running again, whoever started it: the stop it explained is over.
   if (entry && !entry.endedAt && !entry.pausedAt) stoppedNotice.hidden = true;
+  // No longer running, however it stopped: "You're now tracking time" is
+  // out of date, and it sat over the idle question that took its place.
+  if (!entry || entry.endedAt || entry.pausedAt) autoStartNotice.hidden = true;
   const previous = runningEntry;
   if ((entry?.id ?? null) !== (previous?.id ?? null)) {
     // The ended entry's time stays as this device counted it, so stopping
@@ -1323,9 +1327,14 @@ async function checkIdle(): Promise<void> {
   // coming back carries on as if nobody had left.
   if (idleSeconds < thresholdSeconds) return;
 
-  const idleStartedAtIso = new Date(
-    Date.now() + serverOffsetMs - idleSeconds * 1000,
-  ).toISOString();
+  // Stopped while the idle reading was on its way: nothing left to end.
+  if (!runningEntry) return;
+  // Never before the running entry began — see `idleStoppedAt`.
+  const idleStartedAtIso = idleStoppedAt(
+    Date.now() + serverOffsetMs,
+    idleSeconds,
+    runningEntry.startedAt,
+  );
 
   if (idlePolicy.handling === "auto_subtract") {
     if (idleHandled) return;
