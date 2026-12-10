@@ -1860,6 +1860,9 @@ describe('the not-tracking reminder after a stop Hi Day made', () => {
     await waitFor(() => app.reminderVisible());
     app.clickReminderKeep();
     await waitFor(() => app.isRunning());
+    // The click goes on to refresh the totals; closing under it would
+    // leave that work running against a torn-down window.
+    await settle(FAST_POLL_MS * 2);
 
     expect(app.calls.startedAt.at(-1)).toBe(stoppedAt);
     expect(app.calls.startedWith.at(-1)).toBe(PROJECT.id);
