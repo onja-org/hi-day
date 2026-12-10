@@ -2,13 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { supportsSilentAutoUpdate, withoutStaleUpdate } from '../auto-updater';
 
 describe('supportsSilentAutoUpdate', () => {
-  it('is true on Windows and Linux', () => {
+  it('is true on Windows, Linux and macOS', () => {
     expect(supportsSilentAutoUpdate('win32')).toBe(true);
     expect(supportsSilentAutoUpdate('linux')).toBe(true);
+    expect(supportsSilentAutoUpdate('darwin')).toBe(true);
   });
 
-  it('is false on macOS until the app is code-signed', () => {
-    expect(supportsSilentAutoUpdate('darwin')).toBe(false);
+  it('is false on platforms there are no installers for', () => {
+    expect(supportsSilentAutoUpdate('freebsd')).toBe(false);
   });
 });
 

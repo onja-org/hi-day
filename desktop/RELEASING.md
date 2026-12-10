@@ -49,7 +49,7 @@ The examples below release **0.3.4**. Replace it with your version everywhere.
 | Machine | Builds | Needs |
 | --- | --- | --- |
 | Linux PC | Linux (and Windows, see below) | Node 22.13+, pnpm 11.1.3, Docker (your user in the `docker` group), `gh` |
-| Mac (Intel or Apple Silicon) | macOS, both chip types | Node 22.13+, pnpm 11.1.3, Xcode command line tools (`xcode-select --install`), `gh` |
+| Mac (Intel or Apple Silicon) | macOS, both chip types | Node 22.13+, pnpm 11.1.3, Xcode command line tools (`xcode-select --install`), `gh`, the Developer ID certificate and notary profile (see **Mac signing and notarization**) |
 | Windows PC | Windows, for now (see below) | Node 22.13+, pnpm 11.1.3, .NET 8 SDK, Git for Windows (Git Bash), `gh`; Visual Studio Build Tools ("Desktop development with C++") if `better-sqlite3` has to compile |
 
 - Whoever uploads needs **write access to `onja-org/hi-day-releases`**: log in
@@ -61,6 +61,64 @@ The examples below release **0.3.4**. Replace it with your version everywhere.
   ```bash
   gh workflow disable desktop-build.yml --repo onja-org/hi-day
   ```
+
+### Mac signing and notarization
+
+Mac releases are signed with Onja's **Developer ID Application** certificate
+and notarized by Apple, so they open with no Gatekeeper warning and update
+themselves. `build <version> mac` refuses to start without both, and after
+building it checks every app it made (signature, hardened runtime, stapled
+notarization ticket, Gatekeeper's verdict) before uploading anything.
+
+Once per Apple developer account (the **Account Holder** has to do the
+certificate):
+
+1. **Certificate.** In [Certificates, Identifiers &
+   Profiles](https://developer.apple.com/account/resources/certificates/list),
+   create a **Developer ID Application** certificate (G2 Sub-CA). Easiest
+   from the Mac itself: Xcode → Settings → Accounts → Manage Certificates →
+   **+** → Developer ID Application. That puts it, with its private key, in
+   the login keychain.
+2. **Notary API key.** In [App Store Connect → Users and Access →
+   Integrations → Team Keys](https://appstoreconnect.apple.com/access/integrations/api),
+   create a key with the **Developer** role. Download the `AuthKey_XXXX.p8`
+   (it can only be downloaded once) and note its **Key ID** and the
+   **Issuer ID** above the list.
+
+Once per build Mac:
+
+```bash
+# Only if the certificate was made on another Mac: export it there from
+# Keychain Access as a .p12 (certificate + private key), then here:
+security import DeveloperID.p12 -k ~/Library/Keychains/login.keychain-db -T /usr/bin/codesign
+
+# Stores the API key in the keychain under the name release.sh uses.
+xcrun notarytool store-credentials hiday-notary \
+  --key ~/Downloads/AuthKey_XXXX.p8 --key-id XXXX --issuer <issuer id>
+
+security find-identity -v -p codesigning           # shows "Developer ID Application: ..."
+xcrun notarytool history --keychain-profile hiday-notary   # lists submissions (none yet is fine)
+```
+
+Then delete the downloaded `.p8` and any `.p12`, or keep them in the team's
+password manager. **Never commit them or paste them anywhere.** Anyone with
+them can sign software as Onja.
+
+To check the setup without releasing, build the current commit and check it:
+
+```bash
+RELEASE_REF=HEAD desktop/scripts/release.sh build <version in package.json> mac --no-upload
+```
+
+Then copy `desktop/release/hiday-mac-<arm64|x64>.dmg` to a Mac that has never
+run Hi Day (AirDrop or a download, so it is quarantined like a real one) and
+open it: it should open with only the usual "downloaded from the Internet"
+confirmation.
+
+A Mac without the certificate can still build for testing:
+`... build <version> mac --no-upload --adhoc` (or `pnpm --filter desktop
+dist:mac:adhoc`). Those builds can't be released, and they don't update
+themselves.
 
 > **Windows:** `build <version> auto` on the Linux PC builds Windows too,
 > inside Docker. Step 4 is only for a version tagged before the `node:sqlite`
@@ -192,6 +250,10 @@ RELEASE_REF=HEAD desktop/scripts/release.sh build 0.3.3 auto --no-upload
 | `Worktree path is N chars` / `stack smashing detected` | The Windows installer tool crashes on long paths: `export RELEASE_WORKTREE=~/hiday-release-<version>`. |
 | `Can't talk to Docker` | Start Docker, or add yourself to the group (`sudo usermod -aG docker $USER`, then log out and in). |
 | `firefox-ax-helper is not universal` (Mac) | Update Xcode / command line tools, then re-run `build <version> mac`. |
+| `No 'Developer ID Application' certificate` / `N Developer ID Application certificates` (Mac) | Install it (see **Mac signing and notarization**). With several, `export CSC_NAME='Developer ID Application: <name> (<team id>)'`. |
+| `Can't notarize: keychain profile 'hiday-notary'...` (Mac) | Run the `notarytool store-credentials` command above. If the key was revoked, make a new one. |
+| `Not signed with Developer ID` / `without the hardened runtime` / `without a secure timestamp` (Mac) | Look for `skipped macOS application code signing` in the build log; it says why. Fix that and re-run the same `build`. |
+| `No notarization ticket` / `Gatekeeper doesn't accept` (Mac) | Look for `skipped macOS notarization` in the build log. If Apple rejected it, `xcrun notarytool log <submission id> --keychain-profile hiday-notary` lists each offending file. |
 | An upload failed halfway | Re-run the same `build` (or the Windows `gh release upload`) command. |
 | A published release is broken | `gh release edit desktop-v<version> --repo onja-org/hi-day-releases --draft=true` hides it, and the previous release becomes latest again. People who already updated stay on it, so fix forward with a new version. |
 | No Mac or Windows PC available | Don't publish. The draft stays hidden until the files are in. |

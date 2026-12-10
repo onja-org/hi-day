@@ -47,19 +47,20 @@ export function withoutStaleUpdate(
 }
 
 /**
- * electron-updater's silent download-and-install flow needs a validly
- * signed app to apply the update at all on macOS (Squirrel.Mac refuses to
- * replace an unsigned bundle) — this app isn't code-signed yet (see
- * README's Known limitations), so macOS never even attempts it and keeps
- * using the existing manual "View update" banner (update-checker.ts)
- * instead. Linux only supports this while actually running from the
- * AppImage build (electron-updater has no self-update path for a `.deb`
- * install) — that distinction isn't knowable ahead of the first real
- * `checkForUpdates()` call, so it surfaces as an ordinary error there,
- * handled the same as any other "can't self-update here" case.
+ * electron-updater's silent download-and-install flow runs on all three
+ * desktop platforms. On macOS it only *applies* the update because release
+ * builds are Developer ID signed and notarized: Squirrel.Mac refuses an
+ * update whose signature doesn't match the running app's. An ad-hoc test
+ * build (`dist:mac:adhoc`) therefore fails at that step, which lands in the
+ * `error` handler below and falls back to the manual "View update" banner
+ * (update-checker.ts), the same as any other "can't self-update here" case.
+ * Linux only supports this while actually running from the AppImage build
+ * (electron-updater has no self-update path for a `.deb` install) — that
+ * distinction isn't knowable ahead of the first real `checkForUpdates()`
+ * call, so it surfaces as an ordinary error there too.
  */
 export function supportsSilentAutoUpdate(platform: NodeJS.Platform): boolean {
-  return platform === 'win32' || platform === 'linux';
+  return platform === 'win32' || platform === 'linux' || platform === 'darwin';
 }
 
 /**
@@ -122,8 +123,8 @@ export function startAutoUpdater(logger: (line: string) => void): void {
   });
 
   autoUpdater.on('error', (error) => {
-    // Covers both a genuinely unsupported install (unsigned macOS slipping
-    // through, a non-AppImage Linux install) and an ordinary transient
+    // Covers both a genuinely unsupported install (an ad-hoc signed macOS
+    // test build, a non-AppImage Linux install) and an ordinary transient
     // failure (offline, GitHub unreachable) — either way there is nothing
     // actionable to show the person here; the renderer's existing manual
     // banner (checkForUpdate) is the fallback for both.
