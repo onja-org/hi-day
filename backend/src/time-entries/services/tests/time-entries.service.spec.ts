@@ -1038,6 +1038,64 @@ describe('TimeEntriesService', () => {
   });
 
   describe('stop', () => {
+    // "Why did my timer stop?" used to need the person asked. The Device
+    // now says why it ended an entry, and the timesheet shows it.
+    it('records why the Device ended the entry', async () => {
+      const save = jest.fn((entry: TimeEntry) => Promise.resolve(entry));
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({ ...runningEntry }),
+        save,
+      });
+      const service = makeService({ timeEntriesRepo });
+
+      await service.stop('org-1', 'user-1', 'device-1', undefined, {
+        stopReason: 'idle',
+      });
+
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({ stopReason: 'idle' }),
+      );
+    });
+
+    it('records no reason when the person stopped it', async () => {
+      const save = jest.fn((entry: TimeEntry) => Promise.resolve(entry));
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({ ...runningEntry }),
+        save,
+      });
+      const service = makeService({ timeEntriesRepo });
+
+      await service.stop('org-1', 'user-1', 'device-1');
+
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({ stopReason: null }),
+      );
+    });
+
+    it('stops all the same on a reason it does not know, keeping none', async () => {
+      const save = jest.fn((entry: TimeEntry) => Promise.resolve(entry));
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({ ...runningEntry }),
+        save,
+      });
+      const service = makeService({ timeEntriesRepo });
+
+      const result = await service.stop(
+        'org-1',
+        'user-1',
+        'device-1',
+        undefined,
+        {
+          stopReason: 'something-newer',
+        },
+      );
+
+      expect(result.endedAt).not.toBeNull();
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({ stopReason: null }),
+      );
+    });
+
     it('keeps where the phone was when it stopped (ADR-0042)', async () => {
       const save = jest.fn((entry: TimeEntry) => Promise.resolve(entry));
       const timeEntriesRepo = makeTimeEntriesRepo({
@@ -2222,6 +2280,35 @@ describe('TimeEntriesService', () => {
       expect(update).toHaveBeenCalledTimes(2);
     });
 
+    it('records that the allowed-apps setting ended the entry', async () => {
+      const { dataSource, update } = makeDataSource();
+      const service = makeService({
+        timeEntriesRepo: makeTimeEntriesRepo({
+          find: jest.fn().mockResolvedValue([
+            {
+              id: 'entry-1',
+              source: TimeEntrySource.WEB,
+              membership: { allowedApps: null },
+            },
+          ]),
+        }),
+        organisationsRepo: {
+          findOne: jest.fn().mockResolvedValue({
+            settings: { allowedApps: 'desktop_only' },
+          }),
+        } as unknown as Repository<Organisation>,
+        dataSource,
+      });
+
+      await service.stopEntriesDisallowedByApps('org-1');
+
+      expect(update).toHaveBeenCalledWith(
+        TimeEntry,
+        expect.anything(),
+        expect.objectContaining({ stopReason: 'app_not_allowed' }),
+      );
+    });
+
     it('leaves a running agent timer alone under the same setting', async () => {
       const { dataSource, update } = makeDataSource();
       const service = makeService({
@@ -2424,6 +2511,23 @@ describe('TimeEntriesService', () => {
       expect(current.limitReached).toEqual({ kind: 'daily', limitHours: 1 });
       // Open pauses closed, then the entries ended.
       expect(update).toHaveBeenCalledTimes(2);
+    });
+
+    it('records that the limit ended the entry, and which one', async () => {
+      const { dataSource, update } = makeDataSource();
+      const service = makeService({
+        organisationsRepo: makeOrgRepo({ dailyLimitHours: 1 }),
+        timeEntriesRepo: makePollRepo(twoHoursToday),
+        dataSource,
+      });
+
+      await service.currentForAccount('org-1', 'user-1');
+
+      expect(update).toHaveBeenCalledWith(
+        TimeEntry,
+        expect.anything(),
+        expect.objectContaining({ stopReason: 'daily_limit' }),
+      );
     });
 
     // The web and the agent each poll every fifteen seconds; the limits,
@@ -4632,6 +4736,23 @@ describe('TimeEntriesService', () => {
   });
 
   describe('pause', () => {
+    it('records why the Device paused it, as a stop does', async () => {
+      const save = jest.fn((entry: unknown) => Promise.resolve(entry));
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({ ...runningEntry }),
+        save,
+      });
+      const service = makeService({ timeEntriesRepo });
+
+      await service.pause('org-1', 'user-1', 'device-1', {
+        stopReason: 'shutdown',
+      });
+
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({ stopReason: 'shutdown' }),
+      );
+    });
+
     // A Time entry is one unbroken span now: pausing ends it, and pressing
     // play starts another. The hole-in-an-entry model made Duration
     // disagree with the Start-End shown beside it.
@@ -5387,6 +5508,34 @@ describe('TimeEntriesService', () => {
       });
       return service.list('org-1', 'user-1');
     }
+
+    it('lists why the Device ended an entry', async () => {
+      const result = await listWith([], {
+        stopReason: 'sleep',
+      });
+
+      expect(result[0].stopReason).toBe('sleep');
+    });
+
+    it('lists an entry the server closed for want of contact as such', async () => {
+      // The sweeper ends an entry whose Device went quiet; nobody sent a
+      // stop, so this is the only way that reason reaches the timesheet.
+      const result = await listWith([], {
+        stopReason: null,
+        closedAsAbandoned: true,
+      });
+
+      expect(result[0].stopReason).toBe('no_contact');
+    });
+
+    it('lists no reason for an entry the person stopped', async () => {
+      const result = await listWith([], {
+        stopReason: null,
+        closedAsAbandoned: false,
+      });
+
+      expect(result[0].stopReason).toBeNull();
+    });
 
     it('averages the samples covering an entry', async () => {
       const result = await listWith(

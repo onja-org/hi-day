@@ -13,6 +13,12 @@ export interface ReminderFacts {
   workingHoursPerDay: number;
   /** Everything tracked today, across every project. */
   trackedTodaySeconds: number;
+  /**
+   * Why the timer stopped, when Hi Day rather than the person stopped it
+   * (`stopReasonMessage`). Leads the reminder: "you are not tracking"
+   * with no reason is what left people sure the app stops by itself.
+   */
+  stoppedBecause?: string;
 }
 
 function describeDuration(minutes: number): string {
@@ -27,6 +33,7 @@ function describeDuration(minutes: number): string {
 
 export function reminderMessage(facts: ReminderFacts): string {
   const lines: string[] = [];
+  if (facts.stoppedBecause) lines.push(facts.stoppedBecause);
 
   if (facts.trackedTodaySeconds > 0) {
     lines.push(

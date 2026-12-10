@@ -6,6 +6,7 @@ import { formatElapsed } from "@/lib/formatElapsed";
 import { activityCoverageLabel } from "@/lib/activityCoverageLabel";
 import { idleShareLabel } from "@/lib/idleShareLabel";
 import { recordedOffline } from "@/lib/recordedOffline";
+import { StoppedByHiDayTag } from "./StoppedByHiDayTag";
 import type { TimeEntryListItem } from "@/types/timeEntry";
 import { entryProjectColour, entryTitle } from "@/lib/entryProjectDisplay";
 import { EntryLocationLine } from "./EntryLocationLine";
@@ -143,6 +144,7 @@ export function TimesheetEntryRow({
               {offline.label}
             </span>
           )}
+          <StoppedByHiDayTag entry={entry} />
         </span>
       </td>
       <td className="px-3 py-3 text-right">

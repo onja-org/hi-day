@@ -5,6 +5,7 @@ import {
   keepStartedAt,
 } from "./idle-hold.js";
 import { reminderMessage } from "./reminder-message.js";
+import { offersKeepFromReminder, stopReasonMessage } from "./stop-reason.js";
 import { refusedTimeNotice } from "./refused-time-notice.js";
 
 export {};
@@ -617,6 +618,15 @@ const reminderBannerMessage = document.getElementById(
   "reminder-banner-message",
 )!;
 const reminderStartButton = document.getElementById("reminder-start-button")!;
+const reminderKeepButton = document.getElementById(
+  "reminder-keep-button",
+) as HTMLButtonElement;
+/** The idle stop "I was working, keep that time" would take back, while offered. */
+let reminderKeepStop: {
+  at: string;
+  projectId: string | null;
+  taskId: string | null;
+} | null = null;
 const reminderDismissButton = document.getElementById(
   "reminder-dismiss-button",
 )!;
@@ -971,7 +981,10 @@ function showTimerStoppedByLimit(limit: {
 
   timerBlockedTitle.textContent = "Your timer has stopped";
   showTimerBlocked(body);
-  void window.api.trackingAlert(body);
+  void window.api.trackingAlert(
+    body,
+    limit.kind === "daily" ? "daily_limit" : "weekly_limit",
+  );
 }
 
 function clearTrackingError(): void {
@@ -1331,7 +1344,7 @@ async function checkIdle(): Promise<void> {
     if (idleHandled) return;
     idleHandled = true;
     const result = await callTracking(() =>
-      window.api.tracking.stop(idleStartedAtIso),
+      window.api.tracking.stop(idleStartedAtIso, "idle"),
     );
     if (result.ok) {
       setRunning(null);
@@ -1368,7 +1381,7 @@ async function holdAtTimeout(idleStartedAt: string): Promise<void> {
   await window.api.idle.setHold(hold);
   idleHold = hold;
 
-  const result = await callTracking(() => window.api.tracking.stop(idleStartedAt));
+  const result = await callTracking(() => window.api.tracking.stop(idleStartedAt, "idle"));
   if (!result.ok) {
     idleHold = null;
     await window.api.idle.clearHold();
@@ -2602,7 +2615,45 @@ async function runInitTracking(): Promise<void> {
  */
 function hideTrackingReminder(): void {
   reminderBanner.hidden = true;
+  reminderKeepStop = null;
 }
+
+/**
+ * When a stop happened, as the person reads the time. The day too when it
+ * was not today: a stop last night can be what a morning reminder is about.
+ */
+function stopTimeLabel(atIso: string): string {
+  const at = new Date(atIso);
+  const time = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (at.toDateString() === new Date().toDateString()) return time;
+  return `${time} on ${at.toLocaleDateString([], { weekday: "long" })}`;
+}
+
+/**
+ * "I was working, keep that time": starts again from where the idle stop
+ * ended the entry, on the same work, with the whole gap sent as idle time
+ * kept — the same flag an idle Keep sets, which admins see on the entry.
+ */
+reminderKeepButton.addEventListener("click", () => {
+  const stop = reminderKeepStop;
+  hideTrackingReminder();
+  if (!stop) return;
+  const idleSeconds = Math.max(
+    0,
+    Math.round((Date.now() + serverOffsetMs - Date.parse(stop.at)) / 1000),
+  );
+  void (async () => {
+    const result = await callTracking(() =>
+      window.api.tracking.start(stop.projectId, stop.taskId, stop.at, idleSeconds),
+    );
+    if (!result.ok) {
+      handleTrackingFailure(result);
+      return;
+    }
+    setRunning(result.data);
+    await refreshStatus(true);
+  })();
+});
 
 reminderDismissButton.addEventListener("click", hideTrackingReminder);
 reminderStartButton.addEventListener("click", () => {
@@ -2631,10 +2682,17 @@ window.api.windowControls.onTrackingReminder((reminder) => {
   // The banner lives in the tracking view, which the smaller sizes
   // hide; centred, because growing from a corner runs off screen.
   setMode("full", true);
+  // Why the timer stopped, when Hi Day stopped it, before anything else.
+  const lastStop = reminder.lastStop ?? null;
   reminderBannerMessage.textContent = reminderMessage({
     ...reminder,
     trackedTodaySeconds: todayTotalSeconds(),
+    ...(lastStop
+      ? { stoppedBecause: stopReasonMessage(lastStop, stopTimeLabel(lastStop.at)) }
+      : {}),
   });
+  reminderKeepStop = lastStop && offersKeepFromReminder(lastStop) ? lastStop : null;
+  reminderKeepButton.hidden = reminderKeepStop === null;
   reminderBanner.hidden = false;
   // Again now the resize is done: main raises before any of this runs,
   // and going full drops the always-on-top the smaller views hold.
