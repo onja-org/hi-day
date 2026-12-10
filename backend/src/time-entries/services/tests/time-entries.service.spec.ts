@@ -1369,6 +1369,27 @@ describe('TimeEntriesService', () => {
       const MIDNIGHT = new Date('2026-11-10T00:00:00.000Z');
       const REALLY_STOPPED = new Date('2026-11-09T21:41:00.000Z');
 
+      // "Now" is the morning after that night. Left to the real clock, the
+      // night fell past the server's 30-day backdating limit a month on,
+      // and these failed for a reason that has nothing to do with them.
+      // Only Date is faked; timers stay real.
+      beforeEach(() => {
+        jest.useFakeTimers({
+          now: new Date('2026-11-10T08:00:00.000Z'),
+          doNotFake: [
+            'nextTick',
+            'setImmediate',
+            'clearImmediate',
+            'setTimeout',
+            'clearTimeout',
+            'setInterval',
+            'clearInterval',
+            'queueMicrotask',
+          ],
+        });
+      });
+      afterEach(() => jest.useRealTimers());
+
       /** What the day-boundary split leaves behind: a closed half and an open one. */
       function splitOvernight() {
         const evening = {
