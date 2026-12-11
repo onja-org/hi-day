@@ -2,8 +2,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  BACKLOG_MESSAGE,
   BACKLOG_WARNING_AFTER_MS,
+  backlogMessage,
   shouldWarnAboutBacklog,
 } from '../sync-backlog';
 
@@ -23,21 +23,33 @@ describe('warning that tracked data has not been uploaded', () => {
       // Working offline is the design, not a fault. Claiming data may be
       // unsynced when all of it is teaches people to ignore the banner.
       expect(
-        shouldWarnAboutBacklog({ hasUnsent: false, silentForMs: 60 * MINUTE }),
+        shouldWarnAboutBacklog({
+          hasUnsent: false,
+          silentForMs: 60 * MINUTE,
+          timerRunning: false,
+        }),
       ).toBe(false);
     });
 
     it('says nothing about a queue while the server is still answering', () => {
       // Items wait their turn by design — they are drained on a timer, and
       // a batch mid-flight is not a backlog.
-      expect(shouldWarnAboutBacklog({ hasUnsent: true, silentForMs: 0 })).toBe(
-        false,
-      );
+      expect(
+        shouldWarnAboutBacklog({
+          hasUnsent: true,
+          silentForMs: 0,
+          timerRunning: false,
+        }),
+      ).toBe(false);
     });
 
     it('rides out a short outage without alarming anybody', () => {
       expect(
-        shouldWarnAboutBacklog({ hasUnsent: true, silentForMs: 2 * MINUTE }),
+        shouldWarnAboutBacklog({
+          hasUnsent: true,
+          silentForMs: 2 * MINUTE,
+          timerRunning: false,
+        }),
       ).toBe(false);
     });
 
@@ -46,7 +58,11 @@ describe('warning that tracked data has not been uploaded', () => {
       // guess. Unreachable in practice: pairing is itself a successful
       // request, so data cannot be waiting before one has happened.
       expect(
-        shouldWarnAboutBacklog({ hasUnsent: true, silentForMs: null }),
+        shouldWarnAboutBacklog({
+          hasUnsent: true,
+          silentForMs: null,
+          timerRunning: false,
+        }),
       ).toBe(false);
     });
   });
@@ -54,7 +70,11 @@ describe('warning that tracked data has not been uploaded', () => {
   describe('when it speaks up', () => {
     it('warns once data has been waiting through a real outage', () => {
       expect(
-        shouldWarnAboutBacklog({ hasUnsent: true, silentForMs: 6 * MINUTE }),
+        shouldWarnAboutBacklog({
+          hasUnsent: true,
+          silentForMs: 6 * MINUTE,
+          timerRunning: false,
+        }),
       ).toBe(true);
     });
 
@@ -63,6 +83,7 @@ describe('warning that tracked data has not been uploaded', () => {
         shouldWarnAboutBacklog({
           hasUnsent: true,
           silentForMs: BACKLOG_WARNING_AFTER_MS,
+          timerRunning: false,
         }),
       ).toBe(true);
     });
@@ -82,16 +103,69 @@ describe('warning that tracked data has not been uploaded', () => {
     });
   });
 
+  // Unsent data while the timer runs is nothing the person has to act on:
+  // it is saved on this computer and goes up by itself. On an unreliable
+  // connection, warning then made Hi Day take over the screen every time
+  // the connection dropped. So it waits for the timer to stop.
+  describe('only once the timer has stopped', () => {
+    it('stays quiet while the timer runs, however long the outage', () => {
+      expect(
+        shouldWarnAboutBacklog({
+          hasUnsent: true,
+          silentForMs: 8 * 60 * MINUTE,
+          timerRunning: true,
+        }),
+      ).toBe(false);
+    });
+
+    it('warns once the timer has stopped with data still waiting', () => {
+      expect(
+        shouldWarnAboutBacklog({
+          hasUnsent: true,
+          silentForMs: 6 * MINUTE,
+          timerRunning: false,
+        }),
+      ).toBe(true);
+    });
+
+    it('says nothing at the stop when everything has already gone up', () => {
+      expect(
+        shouldWarnAboutBacklog({
+          hasUnsent: false,
+          silentForMs: 6 * MINUTE,
+          timerRunning: false,
+        }),
+      ).toBe(false);
+    });
+  });
+
+  describe('what it says once the timer has stopped', () => {
+    it('says how much is waiting', () => {
+      expect(backlogMessage(12)).toMatch(/\b12\b/);
+    });
+
+    it('says nothing is lost and that it uploads once back online', () => {
+      const message = backlogMessage(12);
+      expect(message).toMatch(/nothing is lost/i);
+      expect(message).toMatch(/upload/i);
+      expect(message).toMatch(/online/i);
+    });
+
+    it('does not tell the person to restart Hi Day', () => {
+      // The data goes up by itself; restarting changes nothing.
+      expect(backlogMessage(12)).not.toMatch(/restart/i);
+    });
+  });
+
   // "Your data may not be synced" alone reads as "your hours are gone".
   describe('what it says', () => {
     it('promises the data is not lost', () => {
-      expect(BACKLOG_MESSAGE).toMatch(/nothing is lost/i);
-      expect(BACKLOG_MESSAGE).toMatch(/saved on this computer/i);
+      expect(backlogMessage(3)).toMatch(/nothing is lost/i);
+      expect(backlogMessage(3)).toMatch(/saved on this computer/i);
     });
 
-    it('names both things the person can try', () => {
-      expect(BACKLOG_MESSAGE).toMatch(/connection/i);
-      expect(BACKLOG_MESSAGE).toMatch(/restart/i);
+    it('reads properly for a single record', () => {
+      expect(backlogMessage(1)).toMatch(/^1 record of your tracked time and activity is waiting/);
     });
   });
 });
@@ -112,14 +186,18 @@ describe('the uploading-data dialog', () => {
     )
     .replace(/\s+/g, ' ');
 
-  it('says the data may not have reached the server', () => {
-    expect(dialog).toMatch(/issues uploading the data/i);
-    expect(dialog).toMatch(/may not have been fully synchronized/i);
+  it('says the data has not gone up yet, and that nothing is lost', () => {
+    expect(dialog).toMatch(/hasn't been uploaded yet/i);
+    expect(dialog).toMatch(/nothing is lost/i);
   });
 
-  it('names both things the person can try', () => {
-    expect(dialog).toMatch(/internet connection/i);
-    expect(dialog).toMatch(/restart/i);
+  it('says it uploads once back online', () => {
+    expect(dialog).toMatch(/upload once you're back online/i);
+  });
+
+  it('does not tell the person to restart Hi Day', () => {
+    // The data goes up by itself once the connection is back.
+    expect(dialog).not.toMatch(/restart/i);
   });
 
   it('is a dialog, announced as one', () => {
@@ -186,6 +264,13 @@ describe('the quit-time uploading dialog', () => {
     // It updates while focus sits on the Close button, so a screen
     // reader has to be told the number moved.
     expect(dialog).toContain('aria-live="polite"');
+  });
+
+  // Whatever the upload attempt could not send stays on this computer; the
+  // person has to know to open Hi Day again for it to go up.
+  it('says what is left is saved and uploads the next time Hi Day is opened', () => {
+    expect(dialog).toMatch(/saved on this computer/i);
+    expect(dialog).toMatch(/next time you open Hi Day/i);
   });
 
   it('always offers a way out', () => {

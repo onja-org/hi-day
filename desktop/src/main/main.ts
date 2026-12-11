@@ -40,7 +40,7 @@ import { readTimerStatus } from "./timer-status";
 import { sessionOwner } from "./session-owner";
 import { OfflineCache } from "./offline-cache";
 import { keepActionFor, recoveryActionFor } from "./recovered-timer";
-import { BACKLOG_MESSAGE, shouldWarnAboutBacklog } from "./sync-backlog";
+import { backlogMessage, shouldWarnAboutBacklog } from "./sync-backlog";
 
 /**
  * Runs a tray or menu action nobody awaits, logging a failure instead of
@@ -373,6 +373,11 @@ const QUIT_PROGRESS_MIN_VISIBLE_MS = 450;
  * queued records go up on the next launch.
  */
 const QUIT_DRAIN_LIMIT_MS = intervalFromEnv('WM_QUIT_DRAIN_LIMIT_MS', 5_000);
+/**
+ * How long a quit waits on Close once it has said what is left for the next
+ * launch. Long enough to read; bounded so an unattended quit still ends.
+ */
+const QUIT_LEFT_NOTICE_MAX_MS = 30_000;
 
 /** The gate's copy lives in `registerIpcHandlers`; the menu needs its own. */
 let trayTimerRunning = false;
@@ -1475,10 +1480,22 @@ async function registerIpcHandlers(): Promise<void> {
     }
     return powerMonitor.getSystemIdleTime();
   };
-  // The one place that knows how to put the window in front of someone;
-  // callers pass a reason and never touch a window themselves.
-  installSurfaceHandler(async (request) => {
-    const copy = surfaceCopy(request);
+  /**
+   * The one place that knows how to get someone's attention, so nothing
+   * takes over the screen while they work: nothing if they are already
+   * looking at Hi Day, a clickable notification if they have been active
+   * in the last minute, and only otherwise the window brought forward.
+   * Update notices, the stop alert and the renderer's prompts
+   * (`window:surface`) all come through here.
+   *
+   * `announceInWindow` adds the message to the window when it is raised —
+   * for callers with nothing of their own on screen. The renderer's prompts
+   * already show themselves in the window.
+   */
+  const getAttention = async (
+    copy: { title: string; body: string },
+    announceInWindow: boolean,
+  ): Promise<void> => {
     const action = decideSurface(
       {
         exists: mainWindow !== null && !mainWindow.isDestroyed(),
@@ -1503,7 +1520,7 @@ async function registerIpcHandlers(): Promise<void> {
     showMainWindow();
     // The renderer owns which view is drawn, so asking it to go full keeps
     // the two in step, and it renders the message in-window.
-    mainWindow?.webContents.send("window:surfaced", copy);
+    if (announceInWindow) mainWindow?.webContents.send("window:surfaced", copy);
 
     try {
       if (process.platform === "darwin") {
@@ -1520,7 +1537,12 @@ async function registerIpcHandlers(): Promise<void> {
     } catch (error) {
       console.log(`[surface-window] attention failed: ${String(error)}`);
     }
-  }, (line) => console.log(line));
+  };
+  // Callers pass a reason and never touch a window themselves.
+  installSurfaceHandler(
+    (request) => getAttention(surfaceCopy(request), true),
+    (line) => console.log(line),
+  );
 
   // Keystroke, click and movement counts — a global input hook, unlike the
   // percentage, so where one can't run (Wayland, no macOS permission, a
@@ -1810,19 +1832,11 @@ async function registerIpcHandlers(): Promise<void> {
 
   function alertTrackingStopped(body: string): void {
     // Only ever raised for a timer stopped *for* the person — a work time
-    // limit, an app the organisation does not allow.
+    // limit, an app the organisation does not allow. The renderer shows it
+    // in the window; reaching someone working elsewhere is a notification,
+    // not the window taking over their screen.
     timerStoppedByAgent = true;
-    if (Notification.isSupported()) {
-      // Replaces rather than stacks: two of these say the same thing.
-      trackingNotification?.close();
-      trackingNotification = new Notification({
-        title: "Time tracking stopped",
-        body,
-      });
-      trackingNotification.show();
-    }
-
-    raiseWindowInsistently();
+    void getAttention({ title: "Time tracking stopped", body }, false);
   }
 
   /** Ticks far more often than the interval, so a reminder lands close to
@@ -2016,11 +2030,19 @@ async function registerIpcHandlers(): Promise<void> {
     }
   }
 
+  /**
+   * Set once the upload-warning check exists (it is defined further down,
+   * and the gate can report before then).
+   */
+  let afterTimerStateChange = (): void => {};
   const timerStatusGate = new TimerStatusGate(
     authStore,
     apiClient,
     (running) => {
       timerRunning = running;
+      // A stop is when waiting data is worth mentioning, so check now
+      // rather than on the next 15s tick; a start clears the warning.
+      afterTimerStateChange();
       if (running) rememberTimerRan(app.getPath("userData"), localDay());
       // The tray's label follows the timer, whoever started it — the web
       // console and another device both reach this through the gate.
@@ -2308,6 +2330,18 @@ async function registerIpcHandlers(): Promise<void> {
       rememberAppStop(reason, new Date(serverClock.nowMs()).toISOString(), null);
     }
     alertTrackingStopped(typeof body === "string" ? body : "");
+  });
+
+  /**
+   * A prompt the renderer has put up in the window (idle Keep/Discard, a
+   * blocked or stopped timer, a refused tray action, Projects switched).
+   * It asks for attention instead of raising the window itself, so someone
+   * busy in another app gets a notification rather than losing their focus.
+   */
+  ipcMain.handle("window:surface", (_event, copy: unknown): void => {
+    const { title, body } = (copy ?? {}) as { title?: unknown; body?: unknown };
+    if (typeof title !== "string" || typeof body !== "string") return;
+    void getAttention({ title, body }, false);
   });
 
   /**
@@ -2792,6 +2826,28 @@ async function registerIpcHandlers(): Promise<void> {
         // Short, so the deadline buys as many real attempts as it can.
         await new Promise((resolve) => setTimeout(resolve, 250));
       }
+
+      // Time is up with records still here. They are safe on disk and go up
+      // on the next launch, which the person has to know to make happen —
+      // so say so and wait for Close, instead of vanishing mid-count.
+      // Bounded, so a quit nobody is watching (an update restart) still ends.
+      if (!closed && unsentRecordCount() > 0) {
+        clearInterval(ticker);
+        mainWindow?.webContents.send("sync:draining", {
+          remaining: unsentRecordCount(),
+          secondsLeft: 0,
+          leftForNextLaunch: true,
+        });
+        await new Promise<void>((resolve) => {
+          const done = (): void => {
+            clearTimeout(timeout);
+            ipcMain.removeListener("sync:drainClosed", done);
+            resolve();
+          };
+          const timeout = setTimeout(done, QUIT_LEFT_NOTICE_MAX_MS);
+          ipcMain.on("sync:drainClosed", done);
+        });
+      }
     } finally {
       clearInterval(ticker);
       ipcMain.removeListener("sync:drainClosed", onClose);
@@ -2808,15 +2864,16 @@ async function registerIpcHandlers(): Promise<void> {
     }
   };
 
-  /** What the renderer was last told about data waiting to go up. */
-  let backlogAnnounced = false;
+  /** What the renderer was last told about data waiting to go up, or null. */
+  let backlogAnnounced: string | null = null;
 
   /**
-   * Tells the person when tracked data has stopped going up. The queue
-   * makes an outage cost nothing, which is also why it can fail quietly.
-   * The calm "Can't reach Hi Day — retrying" line reads as transient,
-   * and this is not. On the same 15s tick as the op replay, announced
-   * only on the change in both directions.
+   * Tells the person when tracked data has stopped going up — but only
+   * once the timer has stopped (see `shouldWarnAboutBacklog`). While it
+   * runs, the calm "Can't reach Hi Day — retrying" line is all there is.
+   * On the same 15s tick as the op replay, and straight away when the
+   * timer stops; announced on a change, including a change in the count.
+   * Shown in the app only: it never brings the window forward.
    */
   const checkSyncBacklog = (): void => {
     const warn =
@@ -2827,17 +2884,18 @@ async function registerIpcHandlers(): Promise<void> {
           offlineQueue.hasUnsent() ||
           urlCaptureService?.hasUnsent() === true,
         silentForMs: offlineCache.silentForMs(),
+        timerRunning,
       });
-    if (warn === backlogAnnounced) return;
-    backlogAnnounced = warn;
-    mainWindow?.webContents.send("sync:backlog", warn ? BACKLOG_MESSAGE : null);
+    const message = warn ? backlogMessage(unsentRecordCount()) : null;
+    if (message === backlogAnnounced) return;
+    backlogAnnounced = message;
+    mainWindow?.webContents.send("sync:backlog", message);
   };
+  afterTimerStateChange = checkSyncBacklog;
 
   // Asked at startup and after a renderer crash, since the event above
   // only fires on a change.
-  ipcMain.handle("sync:backlogState", (): string | null =>
-    backlogAnnounced ? BACKLOG_MESSAGE : null,
-  );
+  ipcMain.handle("sync:backlogState", (): string | null => backlogAnnounced);
 
   /**
    * When the organisation's day began. The server counts every day from

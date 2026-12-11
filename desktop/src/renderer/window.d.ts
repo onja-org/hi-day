@@ -257,6 +257,7 @@ declare global {
     windowControls: {
         minimise: () => Promise<void>;
         show: () => Promise<void>;
+        surface: (copy: { title: string; body: string }) => Promise<void>;
         timerNotice: (body: string) => Promise<void>;
         close: () => Promise<void>;
         setMode: (
@@ -274,7 +275,7 @@ declare global {
         ) => void;
         onSyncDraining: (
           listener: (
-            progress: { remaining: number; secondsLeft: number } | null,
+            progress: { remaining: number; secondsLeft: number; leftForNextLaunch?: boolean } | null,
           ) => void,
         ) => void;
         closeSyncDraining: () => void;

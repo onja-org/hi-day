@@ -546,6 +546,7 @@
         <h2 id="sync-draining-title" class="close-prompt-title">
           <span id="sync-draining-title-uploading">Uploading data</span>
           <span id="sync-draining-title-closing" hidden>Closing Hi Day</span>
+          <span id="sync-draining-title-left" hidden>Saved for next time</span>
         </h2>
         <p id="sync-draining-body" class="close-prompt-message">
           There is data that has not been sent to the server. Please wait
@@ -555,6 +556,10 @@
           Saving your tracked time. This will only take a moment.
         </p>
         <p id="sync-draining-count" class="close-prompt-message" aria-live="polite"></p>
+        <p id="sync-draining-left" class="close-prompt-message" hidden>
+          They are saved on this computer and will upload the next time you
+          open Hi Day. Open it again when you're online.
+        </p>
         <p id="sync-draining-countdown" class="close-prompt-message" hidden></p>
         <div class="close-prompt-actions">
           <button
@@ -583,12 +588,12 @@
           aria-hidden="true"
         />
         <h2 id="sync-backlog-title" class="close-prompt-title">
-          Uploading data
+          Waiting to upload
         </h2>
         <p id="sync-backlog-body" class="close-prompt-message">
-          We are having issues uploading the data, so it may not have been
-          fully synchronized with the server. Please check your internet
-          connection and try to restart the Desktop app.
+          Some of your tracked time and activity hasn't been uploaded yet.
+          Nothing is lost — it is saved on this computer and will upload once
+          you're back online.
         </p>
         <div class="close-prompt-actions">
           <button

@@ -163,6 +163,8 @@ function launch(scenario: Scenario) {
     timerNotices: [] as string[],
     /** How many times the renderer asked main to bring the window forward. */
     shows: 0,
+    /** Prompts the renderer asked main to get attention for (notify if busy, raise if away). */
+    surfaces: [] as { title: string; body: string }[],
     /** The backdated start each start asked for, in order — undefined for "now". */
     startedAt: [] as (string | undefined)[],
     /** Idle seconds sent with each start: a Keep's way of flagging the gap for admins. */
@@ -200,6 +202,7 @@ function launch(scenario: Scenario) {
   const trayToggleListeners: (() => void)[] = [];
   const trayTrackProjectListeners: ((projectId: string) => void)[] = [];
   const traySignOutListeners: (() => void)[] = [];
+  const syncBacklogListeners: ((message: string | null) => void)[] = [];
   const completed: {
     id: string;
     projectId: string | null;
@@ -456,6 +459,10 @@ function launch(scenario: Scenario) {
         calls.shows += 1;
         return Promise.resolve();
       },
+      surface: (copy: { title: string; body: string }) => {
+        calls.surfaces.push(copy);
+        return Promise.resolve();
+      },
       timerNotice: (body: string) => {
         calls.timerNotices.push(body);
         return Promise.resolve();
@@ -468,7 +475,9 @@ function launch(scenario: Scenario) {
       onScreensChanged: (listener: () => void) => {
         screensChangedListeners.push(listener);
       },
-      onSyncBacklog: () => {},
+      onSyncBacklog: (listener: (message: string | null) => void) => {
+        syncBacklogListeners.push(listener);
+      },
       // The quit drain has its own tests; nothing is uploading here.
       onSyncDraining: () => {},
       closeSyncDraining: () => {},
@@ -522,6 +531,14 @@ function launch(scenario: Scenario) {
     calls,
     server,
     timerSeconds,
+    /** Main's upload warning: its text, or null once everything has gone up. */
+    syncBacklog: (message: string | null) =>
+      syncBacklogListeners.forEach((listener) => listener(message)),
+    syncBacklogDialogVisible: () => !document.getElementById('sync-backlog-dialog')!.hidden,
+    syncBacklogBannerText: () => {
+      const banner = document.getElementById('sync-backlog')!;
+      return banner.hidden ? null : banner.textContent;
+    },
     /** Main's idle reading from now on. */
     setIdleSeconds: (seconds: number) => {
       idle.seconds = seconds;
@@ -1007,10 +1024,14 @@ describe('renderer tracking setup recovers from a failed first load', () => {
     await waitFor(() => app.calls.status > 0 && app.playReady());
     app.shrinkToSmallest();
 
+    const raisedBefore = app.calls.shows;
+
     app.reportLimitReached({ kind: 'daily', limitHours: 8 });
     await waitFor(() => app.limitDialogVisible());
 
     expect(app.limitDialogVisible()).toBe(true);
+    // Shown in the window; never forced in front of someone's work.
+    expect(app.calls.shows).toBe(raisedBefore);
     app.close();
   });
 
@@ -1256,6 +1277,21 @@ describe('renderer takes the tray menu', () => {
     app.close();
   });
 
+  // On an unreliable connection the warning came back every time the
+  // connection dropped, and each time it took over the screen. It is shown
+  // in the window; anything beyond that goes through main's surfacing rules.
+  it('shows the upload warning in the window without bringing it forward', async () => {
+    const app = launch({ failingProjectLoads: 0 });
+    await waitForSetup(app);
+    const raisedBefore = app.calls.shows;
+
+    app.syncBacklog('12 records are waiting to upload.');
+
+    expect(app.syncBacklogBannerText()).toBe('12 records are waiting to upload.');
+    expect(app.calls.shows).toBe(raisedBefore);
+    app.close();
+  });
+
   it('names no Project where the organisation has none', async () => {
     const app = launch({ failingProjectLoads: 0, projectsEnabled: false });
     await waitFor(() => app.calls.status > 0 && app.playReady());
@@ -1267,7 +1303,7 @@ describe('renderer takes the tray menu', () => {
     app.close();
   });
 
-  it('claims nothing and comes forward when the tray start is refused', async () => {
+  it('claims nothing and asks for attention when the tray start is refused', async () => {
     const app = launch({ failingProjectLoads: 0 });
     await waitForSetup(app);
     const raisedBefore = app.calls.shows;
@@ -1277,8 +1313,10 @@ describe('renderer takes the tray menu', () => {
     await waitFor(() => app.trackingError() !== null);
 
     expect(app.calls.timerNotices).toEqual([]);
-    // A refusal in a window nobody can see is a refusal nobody reads.
-    expect(app.calls.shows).toBeGreaterThan(raisedBefore);
+    // A refusal in a window nobody can see is a refusal nobody reads — but
+    // someone busy elsewhere gets a notification, not their screen taken.
+    expect(app.calls.shows).toBe(raisedBefore);
+    expect(app.calls.surfaces.at(-1)?.body).toBe(app.trackingError());
     expect(app.isRunning()).toBe(false);
     app.close();
   });
@@ -1474,6 +1512,21 @@ describe('renderer idle timeout', () => {
 
     expect(app.calls.startedAt.at(-1)).toBe(returnedAt);
     expect(secondsOf(returnedAt) - secondsOf(app.calls.stoppedAt[0])).toBeGreaterThanOrEqual(25 * 60 - 12);
+    app.close();
+  });
+
+  it('asks Keep or Discard without taking over the screen', async () => {
+    const app = launch({ failingProjectLoads: 0, idlePolicy: flag20 });
+    await startTimer(app);
+    const raisedBefore = app.calls.shows;
+
+    app.setIdleSeconds(20 * 60);
+    await waitFor(() => app.idlePromptVisible());
+
+    // Waits in the window; main turns this into a notification for someone
+    // already back at work elsewhere, and a raise only for someone away.
+    expect(app.calls.shows).toBe(raisedBefore);
+    expect(app.calls.surfaces.at(-1)?.title).toBe('Were you working?');
     app.close();
   });
 
@@ -1954,7 +2007,7 @@ describe('the notice that auto-subtract stopped the timer', () => {
   const autoSubtract20 = { handling: 'auto_subtract' as const, thresholdMinutes: 20 };
   const sleptAt = (minutesAgo: number) => new Date(Date.now() - minutesAgo * MINUTE_MS).toISOString();
 
-  it('stays up after a long sleep, and brings the window forward', async () => {
+  it('stays up after a long sleep, and asks for attention', async () => {
     const app = launch({ failingProjectLoads: 0, idlePolicy: autoSubtract20 });
     await startTimer(app);
     app.holdForSleep({ projectId: PROJECT.id, taskId: null, idleStartedAt: sleptAt(45), returnedAt: null, reason: 'sleep' });
@@ -1964,7 +2017,8 @@ describe('the notice that auto-subtract stopped the timer', () => {
     await waitFor(() => app.stoppedNotice() !== null);
 
     expect(app.stoppedNotice()).toMatch(/Timer stopped after 4[56] min away; the idle time was not counted\./);
-    expect(app.calls.shows).toBeGreaterThan(raisedBefore);
+    expect(app.calls.shows).toBe(raisedBefore);
+    expect(app.calls.surfaces.at(-1)?.title).toBe('Timer stopped');
     expect(app.idleNotice()).toBeNull();
     app.close();
   });
