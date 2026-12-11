@@ -13,7 +13,8 @@
 #   release.sh publish  <version> [--yes]      refuse unless all 15 are there
 #   release.sh verify   <version>              published latest*.yml show <version>
 #
-# `build` takes --no-upload (build only, e.g. to test a platform). `auto` means
+# `build` takes --no-upload (build only, e.g. to test a platform), and on a Mac
+# --adhoc (with --no-upload): ad-hoc signed, no certificate needed. `auto` means
 # linux (+ win when it can be cross-built) on Linux, mac on macOS, and win on
 # Windows, run from Git Bash (what Claude Code uses there). Every command is
 # safe to re-run.
@@ -286,13 +287,91 @@ build_win() {
   upload "${WIN_FILES[@]}"
 }
 
+# Default notarytool keychain profile, created once per build Mac with
+# `xcrun notarytool store-credentials` (see RELEASING.md). Any of the other
+# credential sets electron-builder reads still wins when it is exported.
+NOTARY_PROFILE="hiday-notary"
+
+# electron-builder skips signing when it finds no Developer ID certificate,
+# and skips notarization when it finds no credentials, with only a warning
+# for either, and the result is a build Gatekeeper blocks. So both are
+# checked before 10 minutes of building, not after.
+check_mac_signing() {
+  local ids
+  # Counted by hash: the same certificate in two keychains is listed twice.
+  ids="$(security find-identity -v -p codesigning 2>/dev/null | awk '/"Developer ID Application: /{print $2}' | sort -u | wc -l | tr -d ' ')"
+  [ "$ids" -ge 1 ] || die "No 'Developer ID Application' certificate in your keychain. Install it (see RELEASING.md, one-time setup), or add --adhoc --no-upload for a test build without the certificate."
+  [ "$ids" -eq 1 ] || [ -n "${CSC_NAME:-}" ] || die "$ids Developer ID Application certificates in your keychain. Pick one: export CSC_NAME='Developer ID Application: <name> (<team id>)'"
+
+  if [ -n "${APPLE_API_KEY:-}${APPLE_ID:-}" ]; then
+    ok "Notarizing with the APPLE_API_KEY / APPLE_ID credentials in your environment."
+    return
+  fi
+  export APPLE_KEYCHAIN_PROFILE="${APPLE_KEYCHAIN_PROFILE:-$NOTARY_PROFILE}"
+  xcrun notarytool history --keychain-profile "$APPLE_KEYCHAIN_PROFILE" >/dev/null 2>&1 \
+    || die "Can't notarize: keychain profile '$APPLE_KEYCHAIN_PROFILE' is missing or Apple rejects it. Create it (see RELEASING.md, one-time setup):
+  xcrun notarytool store-credentials $NOTARY_PROFILE --key <AuthKey_XXXX.p8> --key-id <key id> --issuer <issuer id>"
+  ok "Notarizing with keychain profile '$APPLE_KEYCHAIN_PROFILE'."
+}
+
+# Prints "Developer ID", "ad-hoc" or "unsigned" for one Mach-O file or bundle,
+# failing if a Developer ID signature lacks the hardened runtime or a secure
+# timestamp: notarization rejects the app for either.
+check_signed_binary() {
+  local f="$1" info
+  info="$(codesign -dv --verbose=4 "$f" 2>&1)" || die "Not signed: ${f#"$WORKTREE/"}"
+  grep -q '^Authority=Developer ID Application: ' <<<"$info" || die "Not signed with Developer ID: ${f#"$WORKTREE/"}"
+  grep -q '^CodeDirectory.*flags=.*runtime' <<<"$info" || die "Signed without the hardened runtime: ${f#"$WORKTREE/"}"
+  grep -q '^Timestamp=' <<<"$info" || die "Signed without a secure timestamp: ${f#"$WORKTREE/"}"
+}
+
+# What users actually download: each .app signed, notarized with the ticket
+# stapled, accepted by Gatekeeper, every native binary inside it signed the
+# same way, and the copy inside each .dmg the stapled one.
+check_mac_release() {
+  local release="$WORKTREE/desktop/release" app dir
+  for dir in mac mac-arm64; do
+    app="$release/$dir/Hi Day.app"
+    [ -d "$app" ] || die "Missing $dir/Hi Day.app"
+    step "Checking $dir/Hi Day.app"
+    codesign --verify --deep --strict "$app" || die "codesign --verify failed for $dir/Hi Day.app"
+    check_signed_binary "$app"
+    while IFS= read -r -d '' f; do
+      if file -b "$f" | grep -q '^Mach-O'; then check_signed_binary "$f"; fi
+    done < <(find "$app/Contents/Resources" -type f -print0)
+    xcrun stapler validate "$app" >/dev/null || die "No notarization ticket stapled to $dir/Hi Day.app"
+    spctl -a -t exec -vv "$app" 2>&1 | grep -q 'source=Notarized Developer ID' \
+      || die "Gatekeeper doesn't accept $dir/Hi Day.app: $(spctl -a -t exec -vv "$app" 2>&1 | tr '\n' ' ')"
+    ok "$dir/Hi Day.app is Developer ID signed, notarized and stapled; native binaries signed too."
+  done
+
+  local dmg mount
+  for dmg in "$release"/hiday-mac-*.dmg; do
+    mount="$(mktemp -d)"
+    hdiutil attach -nobrowse -readonly -quiet -mountpoint "$mount" "$dmg" || die "Can't open $(basename "$dmg")"
+    local stapled=0
+    xcrun stapler validate "$mount/Hi Day.app" >/dev/null && stapled=1
+    hdiutil detach -quiet "$mount" && rmdir "$mount"
+    [ "$stapled" = 1 ] || die "The app inside $(basename "$dmg") has no notarization ticket."
+    ok "$(basename "$dmg") carries the stapled app."
+  done
+}
+
 build_mac() {
   [ "$(uname -s)" = "Darwin" ] || die "macOS installers must be built on a Mac."
   xcrun --sdk macosx --show-sdk-path >/dev/null 2>&1 || die "Xcode command line tools missing. Run: xcode-select --install"
-  step "Building macOS installers (x64 + arm64)"
   rm -rf "$WORKTREE/desktop/release"
+  if [ "$ADHOC" = 1 ]; then
+    step "Building ad-hoc signed macOS installers (x64 + arm64), not for release"
+    (cd "$WORKTREE" && pnpm --filter desktop dist:mac:adhoc)
+    check_outputs latest-mac.yml "${MAC_FILES[@]}"
+    return
+  fi
+  check_mac_signing
+  step "Building, signing and notarizing macOS installers (x64 + arm64; notarizing takes a few minutes per chip)"
   (cd "$WORKTREE" && pnpm --filter desktop dist:mac)
   check_outputs latest-mac.yml "${MAC_FILES[@]}"
+  check_mac_release
   upload "${MAC_FILES[@]}"
 }
 
@@ -419,7 +498,7 @@ cmd_verify() {
 
 [ $# -ge 2 ] || usage
 COMMAND="$1"; VERSION="$2"; shift 2
-PLATFORM=""; NO_UPLOAD=0; YES=0
+PLATFORM=""; NO_UPLOAD=0; YES=0; ADHOC=0
 if [ "$COMMAND" = build ]; then
   [ $# -ge 1 ] || die "build needs a platform: linux, win, mac or auto."
   PLATFORM="$1"; shift
@@ -427,6 +506,7 @@ fi
 for arg in "$@"; do
   case "$arg" in
     --no-upload) NO_UPLOAD=1 ;;
+    --adhoc) ADHOC=1 ;;
     --yes) YES=1 ;;
     -h|--help) usage 0 ;;
     *) die "Unknown option $arg" ;;
@@ -437,6 +517,9 @@ check_version_arg
 TAG="desktop-v$VERSION"
 REF="${RELEASE_REF:-$TAG}"
 [ "$REF" = "$TAG" ] || [ "$NO_UPLOAD" = 1 ] || die "RELEASE_REF is for test builds only; add --no-upload."
+# An ad-hoc build is exactly what Gatekeeper blocks and Squirrel.Mac can't
+# update to, so it never goes near a release.
+[ "$ADHOC" = 0 ] || [ "$NO_UPLOAD" = 1 ] || die "--adhoc builds can't be released; add --no-upload."
 WORKTREE="${RELEASE_WORKTREE:-$(dirname "$REPO_ROOT")/hiday-release-$VERSION}"
 
 case "$COMMAND" in

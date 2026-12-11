@@ -3428,10 +3428,10 @@ async function registerIpcHandlers(): Promise<void> {
     startSync();
   }
   // Manual fallback: on a platform startAutoUpdater can't silently update
-  // (macOS is unsigned — see auto-updater.ts) this just checks GitHub and
+  // (an ad-hoc macOS test build, a .deb install) this just checks GitHub and
   // lets the person open the releases page themselves when there's
   // something newer. Also covers a transient auto-update failure on
-  // win/linux, since the renderer falls back to this whenever
+  // any platform, since the renderer falls back to this whenever
   // update:autoStatus isn't reporting an active download.
   ipcMain.handle(
     "update:status",

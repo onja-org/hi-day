@@ -98,19 +98,36 @@ mac:
     - target: zip
       arch: [x64, arm64]
   category: public.app-category.productivity
-  # Still no real Developer ID certificate (see README's "Known
-  # limitations"), so "-" ad-hoc signs instead: a signature with no
-  # publisher behind it. `null` skipped signing entirely, and an unsigned
-  # build doesn't open at all on Apple Silicon — packaging edits the
-  # bundle, invalidating the signature Electron's binaries ship with, and
-  # macOS calls the app "damaged" with no way to open it anyway. Ad-hoc
-  # signed, it opens after the one-time Gatekeeper step in the README's
-  # "Opening a test build on macOS". Hardened runtime stays on: the
-  # entitlements' disable-library-validation is what lets an ad-hoc app
-  # load Electron's frameworks and the native addons. Swap this for the
-  # real identity when Step 27's signing/notarization lands.
-  identity: "-"
+  # Signed with the "Developer ID Application" certificate in the build
+  # Mac's login keychain: no `identity` here, so electron-builder finds it on
+  # its own (CSC_NAME picks one if there are several). Notarization runs
+  # whenever notarytool credentials are in the environment —
+  # APPLE_KEYCHAIN_PROFILE, or APPLE_API_KEY/_ID/_ISSUER, or
+  # APPLE_ID/APPLE_APP_SPECIFIC_PASSWORD/APPLE_TEAM_ID — and electron-builder
+  # only *warns* and skips it when they're missing, as it does when there is
+  # no certificate. So scripts/release.sh refuses to build a release without
+  # both and checks the result (signature, notarization ticket, Gatekeeper)
+  # before anything is uploaded. Without a certificate, use
+  # `pnpm dist:mac:adhoc` (package.json): "-" ad-hoc signs instead, which
+  # opens on Apple Silicon after the README's "Opening a test build on
+  # macOS" step, where a fully unsigned build would be called "damaged".
+  #
+  # @electron/osx-sign signs every Mach-O file in the bundle, the native
+  # addons and the firefox-ax-helper side-car included, each with the
+  # hardened runtime and a secure timestamp — notarization rejects the whole
+  # app if any one of them is missing either. The entitlements'
+  # disable-library-validation is what lets the app load those addons.
+  #
+  # Moving from ad-hoc to Developer ID changes the app's code identity, so
+  # macOS forgets the Accessibility / Screen Recording / Automation grants
+  # given to an ad-hoc build: testers grant them again once.
   hardenedRuntime: true
+  # Electron 43's own floor (see README's system requirements); written as
+  # LSMinimumSystemVersion so macOS 11 says "needs a newer macOS" rather than
+  # crashing on launch. electron-updater can't gate updates on it (it compares
+  # against the Darwin kernel version), so a future Electron bump that raises
+  # the floor must be a deliberate release decision.
+  minimumSystemVersion: "12.0"
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
   extendInfo:
@@ -220,12 +237,11 @@ deb:
 # RELEASES_REPO_TOKEN), which now also needs to pick up the .yml/.blockmap
 # files alongside the installers, not just the installers themselves.
 #
-# Still only really exercised on Windows/Linux today — macOS auto-update
-# needs a valid code signature to apply at all (see README's Known
-# limitations and auto-updater.ts's supportsSilentAutoUpdate), so this repo
-# being unsigned means mac keeps using the manual "View update" banner. The
-# `zip` mac target above is kept regardless, since Squirrel.Mac needs it
-# (not the dmg) once signing lands.
+# macOS installs update from the `zip` target (Squirrel.Mac can't use the
+# dmg), and only because the build is Developer ID signed: Squirrel.Mac
+# refuses an update whose signature doesn't match the running app's. Ad-hoc
+# builds from before signing can't make that jump, so their users install
+# the first signed release by hand.
 publish:
   provider: github
   owner: onja-org

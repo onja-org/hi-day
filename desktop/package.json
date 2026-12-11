@@ -22,7 +22,8 @@
     "build:resolver:mac": "bash native/darwin/firefox-ax-helper-swift/build.sh",
     "dist:linux": "pnpm build && electron-builder --linux --publish never",
     "dist:win": "pnpm build && pnpm build:resolver:win && electron-builder --win --publish never",
-    "dist:mac": "pnpm build && native/darwin/firefox-ax-helper-swift/build.sh && electron-builder --mac --publish never"
+    "dist:mac": "pnpm build && native/darwin/firefox-ax-helper-swift/build.sh && electron-builder --mac --publish never",
+    "dist:mac:adhoc": "pnpm build && native/darwin/firefox-ax-helper-swift/build.sh && electron-builder --mac --publish never -c.mac.identity=- -c.mac.notarize=false"
   },
   "dependencies": {
     "@paymoapp/active-window": "^2.2.0",

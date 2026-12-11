@@ -250,7 +250,7 @@ function showUpdateBanner(
   updateBannerEl.hidden = false;
 }
 
-/** The manual fallback: unsigned macOS, a non-AppImage Linux install, or a transient auto-update failure all land here. */
+/** The manual fallback: an ad-hoc macOS test build, a non-AppImage Linux install, or a transient auto-update failure all land here. */
 async function checkForUpdate(): Promise<void> {
   const result = await window.api.update.status();
   if (!result.updateAvailable) {
