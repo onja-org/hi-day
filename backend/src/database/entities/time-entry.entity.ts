@@ -184,6 +184,15 @@ export class TimeEntry {
   reportedLateSeconds: number | null;
 
   /**
+   * Why Hi Day ended this entry, when the person did not: idle, sleep, a
+   * work-time limit… (see `STOP_REASONS`). Null when the person stopped
+   * it. Follows the entry's end through a split, cut or merge, so only the
+   * piece that really ended that way carries it.
+   */
+  @Column({ type: 'varchar', length: 40, nullable: true })
+  stopReason: string | null;
+
+  /**
    * Where the phone was when this entry's timer was started (ADR-0042):
    * only for a Device's start, only while the Organisation has location
    * tracking on, and only when the phone could get a fix. `startJobSiteName`

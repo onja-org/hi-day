@@ -23,11 +23,8 @@ export function appsUrlsDimensions(projectsEnabled: boolean): typeof APPS_URLS_D
   return projectsEnabled ? APPS_URLS_DIMENSIONS : APPS_URLS_DIMENSIONS.filter((option) => option.value !== "project");
 }
 
-/** The longest range fetched: each day is a request for apps and one for URLs. */
+/** The longest range the report covers, whatever the team's size; the backend holds the same limit. */
 export const APPS_URLS_MAX_DAYS = 31;
-
-/** Most member-days fetched at once on the All tab, which asks for every member's every day. */
-export const APPS_URLS_MAX_MEMBER_DAYS = 200;
 
 /** The grouping names the first column, so its own detail column is left out of the rest. */
 export function appsUrlsColumns(grouping: AppsUrlsGrouping, projectsEnabled = true): ReportTableColumn[] {

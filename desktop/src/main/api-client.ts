@@ -5,6 +5,7 @@ import type { ActivitySample } from './activity-sampler';
 import type { UrlSession } from './url-capture/session-types';
 import type { SyncResponseBody } from './url-capture/sync-contract';
 import type { TitleUnavailableReason } from './window-sample';
+import type { StopReason } from './last-stop';
 
 export interface HeartbeatCaptureReport {
   appCapture: CaptureHealth | null;
@@ -559,11 +560,14 @@ export class ApiClient {
     opId?: string,
     /** The entry this stop is about — see `StopTimeEntryDto.entryId`. */
     entryId?: string,
+    /** Why Hi Day ended it, for the timesheet — see `StopReason`. */
+    reason?: StopReason,
   ): Promise<TrackingResult<TimeEntry>> {
     return this.deviceRequest('POST', '/device/time-entries/stop', deviceToken, {
       ...(endedAt ? { endedAt } : {}),
       ...(opId ? { opId } : {}),
       ...(entryId ? { entryId } : {}),
+      ...(reason ? { reason } : {}),
     });
   }
 
@@ -580,13 +584,18 @@ export class ApiClient {
     return result;
   }
 
-  pauseTimer(deviceToken: string, opId?: string): Promise<TrackingResult<TimeEntry>> {
+  pauseTimer(
+    deviceToken: string,
+    opId?: string,
+    reason?: StopReason,
+  ): Promise<TrackingResult<TimeEntry>> {
     // A pause ends the entry, so it carries an operation id exactly as a
     // stop does. Without one, a pause that landed with its response lost
     // replayed into a 404 and was reported as hours that could not be
     // saved — the one path that writes its record *before* asking.
     return this.deviceRequest('POST', '/device/time-entries/pause', deviceToken, {
       ...(opId ? { opId } : {}),
+      ...(reason ? { reason } : {}),
     });
   }
 

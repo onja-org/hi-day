@@ -78,6 +78,14 @@ export interface RecoveredTimer {
   startedAt: string;
   lastSeenAt: string;
   silentForMs: number;
+  /** Set when the gap was Hi Day restarting to install an update, not a crash. */
+  reason: "update" | null;
+}
+
+/** A stop Hi Day made itself, said once at the next launch — see main's `appStopNotice`. */
+export interface AppStopNotice {
+  reason: "update" | "shutdown" | "crash";
+  at: string;
 }
 
 /** One queued operation the server refused when it was finally replayed. */
@@ -218,6 +226,14 @@ interface TrackingReminder {
   untrackedMinutes: number;
   signedOut: boolean;
   workingHoursPerDay: number;
+  /** The last stop Hi Day made itself, if the person has not acted since. */
+  lastStop?: {
+    reason: string;
+    at: string;
+    idleMinutes?: number;
+    projectId: string | null;
+    taskId: string | null;
+  } | null;
 }
 
 const api = {
@@ -279,8 +295,9 @@ const api = {
       ipcRenderer.invoke("tracking:switch", projectId, taskId) as Promise<
         TrackingResult<TimeEntry>
       >,
-    stop: (endedAt?: string): Promise<TrackingResult<TimeEntry>> =>
-      ipcRenderer.invoke("tracking:stop", endedAt) as Promise<
+    /** `reason` is "idle" when the idle timeout ended it — see main's `StopReason`. */
+    stop: (endedAt?: string, reason?: "idle"): Promise<TrackingResult<TimeEntry>> =>
+      ipcRenderer.invoke("tracking:stop", endedAt, reason) as Promise<
         TrackingResult<TimeEntry>
       >,
     status: (): Promise<TrackingResult<CurrentTimer>> =>
@@ -307,6 +324,14 @@ const api = {
       ipcRenderer.invoke("capture:pausedState") as Promise<boolean>,
     recoveredTimer: (): Promise<RecoveredTimer | null> =>
       ipcRenderer.invoke("tracking:recoveredTimer") as Promise<RecoveredTimer | null>,
+    appStopNotice: (): Promise<AppStopNotice | null> =>
+      ipcRenderer.invoke("tracking:appStopNotice") as Promise<AppStopNotice | null>,
+    /** A sleep ended the timer with no hold to settle; main says so on waking. */
+    onAppStopped: (listener: (notice: { reason: "sleep"; at: string }) => void): void => {
+      ipcRenderer.on("tracking:appStopped", (_event, notice: { reason: "sleep"; at: string }) =>
+        listener(notice),
+      );
+    },
     /** `keep` leaves it running; otherwise it ends at the last sign of life. */
     answerRecoveredTimer: (keep: boolean): Promise<void> =>
       ipcRenderer.invoke("tracking:answerRecoveredTimer", keep) as Promise<void>,
@@ -370,8 +395,9 @@ const api = {
       ipcRenderer.send("urlCapture:timerStateChanged", running);
     },
   },
-  trackingAlert: (body: string): Promise<void> =>
-    ipcRenderer.invoke("tracking:alert", body) as Promise<void>,
+  /** `reason` names a work-time limit, so the reminder after can say why. */
+  trackingAlert: (body: string, reason?: string): Promise<void> =>
+    ipcRenderer.invoke("tracking:alert", body, reason) as Promise<void>,
 
   windowControls: {
     minimise: (): Promise<void> =>

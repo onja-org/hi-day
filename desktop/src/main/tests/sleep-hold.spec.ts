@@ -40,8 +40,20 @@ describe('sleepHoldOnWake', () => {
 
   it('stops when there is no policy left to measure against, so the prompt can ask', () => {
     expect(sleepHoldOnWake(RUNNING_HOLD, null, minutesAfter(1))).toBe('stop');
+  });
+
+  // With idle handling off there is no timeout to wait for, and a sleep
+  // used to end the entry the moment the lid closed — so a lid closed for a
+  // minute split the timesheet and restarted the timer. A brief sleep is an
+  // interruption, not a stop: the same rule as a brief crash.
+  it('carries on after a brief sleep when idle handling is off', () => {
     const off = { handling: 'off' as const, thresholdMinutes: 20 };
-    expect(sleepHoldOnWake(RUNNING_HOLD, off, minutesAfter(1))).toBe('stop');
+    expect(sleepHoldOnWake(RUNNING_HOLD, off, minutesAfter(1))).toBe('carry-on');
+  });
+
+  it('stops after a longer sleep when idle handling is off', () => {
+    const off = { handling: 'off' as const, thresholdMinutes: 20 };
+    expect(sleepHoldOnWake(RUNNING_HOLD, off, minutesAfter(5))).toBe('stop');
   });
 
   it('leaves alone a hold whose timer was already stopped', () => {

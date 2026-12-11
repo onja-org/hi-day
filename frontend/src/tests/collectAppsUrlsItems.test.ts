@@ -1,59 +1,25 @@
 import { describe, expect, it } from "vitest";
 import { collectAppsUrlsItems } from "@/lib/collectAppsUrlsItems";
-import type { AppsUrlsMemberDay } from "@/types/appsUrlsReport";
-import type { AppActivityDay } from "@/types/appActivity";
-import type { UrlActivityDay } from "@/types/urlSession";
+import type { AppsUrlsReportItem } from "@/types/appsUrlsReport";
 
-const ana = { key: "me", membershipId: undefined, name: "Ana" };
 const projects = [{ id: "p1", name: "Website" }];
 
-const appDays: AppsUrlsMemberDay<AppActivityDay>[] = [
-  {
-    member: ana,
-    day: {
-    date: "2026-10-05",
-    totalSecondsSpent: 90,
-    buckets: [
-      {
-        hourStart: "2026-10-05T09:00:00.000Z",
-        items: [
-          { projectId: "p1", appName: "Figma", secondsSpent: 60, sessionCount: 1 },
-          { projectId: null, appName: "Slack", secondsSpent: 30, sessionCount: 1 },
-        ],
-      },
-    ],
-    },
-  },
-];
-
-const urlDays: AppsUrlsMemberDay<UrlActivityDay>[] = [
-  {
-    member: ana,
-    day: {
-    date: "2026-10-06",
-    totalActiveMs: 5000,
-    buckets: [
-      {
-        hourStart: "2026-10-06T09:00:00.000Z",
-        pages: [
-          { projectId: "p1", url: "https://github.com/a", host: "github.com", urlUnknown: false, browser: "chrome", title: null, activeMs: 5000, sessionCount: 1 },
-        ],
-      },
-    ],
-    },
-  },
+const reportItems: AppsUrlsReportItem[] = [
+  { dateKey: "2026-10-05", membershipId: "m1", memberName: "Ana", projectId: "p1", kind: "app", label: "Figma", seconds: 60 },
+  { dateKey: "2026-10-05", membershipId: "m1", memberName: "Ana", projectId: null, kind: "app", label: "Slack", seconds: 30 },
+  { dateKey: "2026-10-06", membershipId: "m2", memberName: "Ben", projectId: "p1", kind: "site", label: "github.com", seconds: 5 },
 ];
 
 describe("collectAppsUrlsItems", () => {
-  it("flattens apps then sites, naming projects and converting site ms to seconds", () => {
-    expect(collectAppsUrlsItems(appDays, urlDays, projects)).toEqual([
-      { dateKey: "2026-10-05", projectId: "p1", projectName: "Website", label: "Figma", kind: "app", seconds: 60, memberId: "me", memberName: "Ana" },
-      { dateKey: "2026-10-05", projectId: null, projectName: "No project", label: "Slack", kind: "app", seconds: 30, memberId: "me", memberName: "Ana" },
-      { dateKey: "2026-10-06", projectId: "p1", projectName: "Website", label: "github.com", kind: "site", seconds: 5, memberId: "me", memberName: "Ana" },
+  it("keeps each row, naming its project and keying it by member", () => {
+    expect(collectAppsUrlsItems(reportItems, projects)).toEqual([
+      { dateKey: "2026-10-05", projectId: "p1", projectName: "Website", label: "Figma", kind: "app", seconds: 60, memberId: "m1", memberName: "Ana" },
+      { dateKey: "2026-10-05", projectId: null, projectName: "No project", label: "Slack", kind: "app", seconds: 30, memberId: "m1", memberName: "Ana" },
+      { dateKey: "2026-10-06", projectId: "p1", projectName: "Website", label: "github.com", kind: "site", seconds: 5, memberId: "m2", memberName: "Ben" },
     ]);
   });
 
-  it("returns nothing for empty days", () => {
-    expect(collectAppsUrlsItems([], [], projects)).toEqual([]);
+  it("returns nothing for an empty report", () => {
+    expect(collectAppsUrlsItems([], projects)).toEqual([]);
   });
 });

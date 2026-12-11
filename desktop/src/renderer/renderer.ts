@@ -2,9 +2,12 @@ import {
   awaySeconds,
   decideOnReturn,
   discardStartedAt,
+  idleStoppedAt,
   keepStartedAt,
 } from "./idle-hold.js";
 import { reminderMessage } from "./reminder-message.js";
+import { appStopMessage, recoveredTimerCopy } from "./app-stop.js";
+import { offersKeepFromReminder, stopReasonMessage } from "./stop-reason.js";
 import { refusedTimeNotice } from "./refused-time-notice.js";
 
 export {};
@@ -617,6 +620,15 @@ const reminderBannerMessage = document.getElementById(
   "reminder-banner-message",
 )!;
 const reminderStartButton = document.getElementById("reminder-start-button")!;
+const reminderKeepButton = document.getElementById(
+  "reminder-keep-button",
+) as HTMLButtonElement;
+/** The idle stop "I was working, keep that time" would take back, while offered. */
+let reminderKeepStop: {
+  at: string;
+  projectId: string | null;
+  taskId: string | null;
+} | null = null;
 const reminderDismissButton = document.getElementById(
   "reminder-dismiss-button",
 )!;
@@ -988,7 +1000,10 @@ function showTimerStoppedByLimit(limit: {
 
   timerBlockedTitle.textContent = "Your timer has stopped";
   showTimerBlocked(body, false, false);
-  void window.api.trackingAlert(body);
+  void window.api.trackingAlert(
+    body,
+    limit.kind === "daily" ? "daily_limit" : "weekly_limit",
+  );
 }
 
 function clearTrackingError(): void {
@@ -1113,6 +1128,9 @@ function setRunning(entry: TimeEntry | null): void {
   runningStateVersion++;
   // Running again, whoever started it: the stop it explained is over.
   if (entry && !entry.endedAt && !entry.pausedAt) stoppedNotice.hidden = true;
+  // No longer running, however it stopped: "You're now tracking time" is
+  // out of date, and it sat over the idle question that took its place.
+  if (!entry || entry.endedAt || entry.pausedAt) autoStartNotice.hidden = true;
   const previous = runningEntry;
   if ((entry?.id ?? null) !== (previous?.id ?? null)) {
     // The ended entry's time stays as this device counted it, so stopping
@@ -1291,6 +1309,30 @@ function hideIdleBanner(): void {
 }
 
 /**
+ * When a stop happened, as the person reads the time. The day too when it
+ * was not today: a shutdown last night is said the next morning, and a
+ * stop last night can be what a morning reminder is about.
+ */
+function stopTimeLabel(atIso: string): string {
+  const at = new Date(atIso);
+  const time = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (at.toDateString() === new Date().toDateString()) return time;
+  return `${time} on ${at.toLocaleDateString([], { weekday: "long" })}`;
+}
+
+window.api.tracking.onAppStopped((notice) => {
+  setRunning(null);
+  showTimerStoppedNotice(appStopMessage(notice.reason, stopTimeLabel(notice.at)));
+});
+
+/** Why Hi Day stopped the timer as it went away last time, if it did. */
+async function showAppStopNotice(): Promise<void> {
+  const notice = await window.api.tracking.appStopNotice().catch(() => null);
+  if (!notice) return;
+  showTimerStoppedNotice(appStopMessage(notice.reason, stopTimeLabel(notice.at)));
+}
+
+/**
  * Auto-subtract stopped the timer while nobody was watching — after a long
  * sleep the person is often still at the lock screen when this runs. So it
  * stays until dismissed or the timer runs again, shown in full: the passing
@@ -1346,15 +1388,20 @@ async function checkIdle(): Promise<void> {
   // coming back carries on as if nobody had left.
   if (idleSeconds < thresholdSeconds) return;
 
-  const idleStartedAtIso = new Date(
-    Date.now() + serverOffsetMs - idleSeconds * 1000,
-  ).toISOString();
+  // Stopped while the idle reading was on its way: nothing left to end.
+  if (!runningEntry) return;
+  // Never before the running entry began — see `idleStoppedAt`.
+  const idleStartedAtIso = idleStoppedAt(
+    Date.now() + serverOffsetMs,
+    idleSeconds,
+    runningEntry.startedAt,
+  );
 
   if (idlePolicy.handling === "auto_subtract") {
     if (idleHandled) return;
     idleHandled = true;
     const result = await callTracking(() =>
-      window.api.tracking.stop(idleStartedAtIso),
+      window.api.tracking.stop(idleStartedAtIso, "idle"),
     );
     if (result.ok) {
       setRunning(null);
@@ -1391,7 +1438,7 @@ async function holdAtTimeout(idleStartedAt: string): Promise<void> {
   await window.api.idle.setHold(hold);
   idleHold = hold;
 
-  const result = await callTracking(() => window.api.tracking.stop(idleStartedAt));
+  const result = await callTracking(() => window.api.tracking.stop(idleStartedAt, "idle"));
   if (!result.ok) {
     idleHold = null;
     await window.api.idle.clearHold();
@@ -1458,6 +1505,13 @@ async function settleIdleHoldOnce(): Promise<void> {
     : ((await window.api.idle.markReturned(new Date().toISOString())) ?? stored);
 
   if (!idlePolicy) await loadIdlePolicy();
+  // With idle handling off there is no idle time to keep or discard: main
+  // ended the entry at the sleep itself, and all that is left is to say so.
+  if (idlePolicy?.handling === "off" && hold.reason === "sleep") {
+    await window.api.idle.clearHold();
+    showTimerStoppedNotice(appStopMessage("sleep", stopTimeLabel(hold.idleStartedAt)));
+    return;
+  }
   // With no policy to measure against, asking is the one choice that loses nothing.
   const decision = idlePolicy
     ? decideOnReturn(hold, idlePolicy, Date.now())
@@ -2594,6 +2648,10 @@ async function runInitTracking(): Promise<void> {
   // question nobody has answered.
   await settleIdleHold();
 
+  // A stop Hi Day made itself as it went away last time — an update
+  // restart or a shutdown — said before anything else can start a timer.
+  await showAppStopNotice();
+
   // Turning the machine on starts the timer, for someone who asked for
   // that in Preferences. After the question above, which comes first.
   await autoStartTimerIfDue();
@@ -2628,7 +2686,34 @@ async function runInitTracking(): Promise<void> {
  */
 function hideTrackingReminder(): void {
   reminderBanner.hidden = true;
+  reminderKeepStop = null;
 }
+
+/**
+ * "I was working, keep that time": starts again from where the idle stop
+ * ended the entry, on the same work, with the whole gap sent as idle time
+ * kept — the same flag an idle Keep sets, which admins see on the entry.
+ */
+reminderKeepButton.addEventListener("click", () => {
+  const stop = reminderKeepStop;
+  hideTrackingReminder();
+  if (!stop) return;
+  const idleSeconds = Math.max(
+    0,
+    Math.round((Date.now() + serverOffsetMs - Date.parse(stop.at)) / 1000),
+  );
+  void (async () => {
+    const result = await callTracking(() =>
+      window.api.tracking.start(stop.projectId, stop.taskId, stop.at, idleSeconds),
+    );
+    if (!result.ok) {
+      handleTrackingFailure(result);
+      return;
+    }
+    setRunning(result.data);
+    await refreshStatus(true);
+  })();
+});
 
 reminderDismissButton.addEventListener("click", hideTrackingReminder);
 reminderStartButton.addEventListener("click", () => {
@@ -2657,10 +2742,20 @@ window.api.windowControls.onTrackingReminder((reminder) => {
   // The banner lives in the tracking view, which the smaller sizes
   // hide; centred, because growing from a corner runs off screen.
   setMode("full", true);
+  // Why the timer stopped, when Hi Day stopped it, before anything else.
+  const lastStop = reminder.lastStop ?? null;
+  // The reminder now says why; the stopped banner saying it too would
+  // put the same sentence on screen twice.
+  if (lastStop) stoppedNotice.hidden = true;
   reminderBannerMessage.textContent = reminderMessage({
     ...reminder,
     trackedTodaySeconds: todayTotalSeconds(),
+    ...(lastStop
+      ? { stoppedBecause: stopReasonMessage(lastStop, stopTimeLabel(lastStop.at)) }
+      : {}),
   });
+  reminderKeepStop = lastStop && offersKeepFromReminder(lastStop) ? lastStop : null;
+  reminderKeepButton.hidden = reminderKeepStop === null;
   reminderBanner.hidden = false;
   // Again now the resize is done: main raises before any of this runs,
   // and going full drops the always-on-top the smaller views hold.
@@ -2869,6 +2964,7 @@ const recoveredTimerPrompt = document.getElementById("recovered-timer")!;
 const recoveredTimerMessage = document.getElementById(
   "recovered-timer-message",
 )!;
+const recoveredTimerTitle = document.getElementById("recovered-timer-title")!;
 const recoveredTimerKeep = document.getElementById(
   "recovered-timer-keep",
 ) as HTMLButtonElement;
@@ -2891,9 +2987,9 @@ async function askAboutRecoveredTimer(): Promise<void> {
   });
   const minutes = Math.max(1, Math.round(recovered.silentForMs / 60_000));
   setMode("full", true);
-  recoveredTimerMessage.textContent =
-    `Your timer was still running when Hi Day stopped, at ${at}. ` +
-    `Were you still working for the ${minutes} minute${minutes === 1 ? "" : "s"} since then?`;
+  const copy = recoveredTimerCopy(recovered.reason, at, minutes);
+  recoveredTimerTitle.textContent = copy.title;
+  recoveredTimerMessage.textContent = copy.message;
   recoveredTimerPrompt.hidden = false;
   recoveredTimerKeep.focus();
 }
