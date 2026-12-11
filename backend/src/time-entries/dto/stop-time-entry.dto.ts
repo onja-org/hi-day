@@ -42,4 +42,13 @@ export class StopTimeEntryDto {
    */
   @Allow()
   location?: unknown;
+
+  /**
+   * Why the Device ended the entry, when the person did not (see
+   * `STOP_REASONS`). Deliberately not validated, as `location` is not: a
+   * reason this server does not know must never get a stop refused and
+   * somebody's hours lost. Read with `cleanStopReason`.
+   */
+  @Allow()
+  reason?: unknown;
 }

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { serverVerdict } from './api-client';
+import type { StopReason } from './last-stop';
 import type { TimeEntry, TrackingResult } from './api-client';
 import { computeRetryDelayMs } from './offline-queue';
 import type { TimerLogFields } from './timer-log';
@@ -59,11 +60,18 @@ function serverEntryId(entry: TimeEntry): string | undefined {
  * offline, which has none yet — by the local id its queued start carries,
  * swapped for the server's once that start lands (see `flushOnce`).
  */
-function stopOf(current: TimeEntry, at: string, opId: string): PendingOp {
+function stopOf(
+  current: TimeEntry,
+  at: string,
+  opId: string,
+  reason?: StopReason,
+): PendingOp {
   const entryId = serverEntryId(current);
+  // Only when there is one, so a person's own stop reads as it always did.
+  const why = reason ? { reason } : {};
   return entryId
-    ? { type: 'stop', at, opId, entryId }
-    : { type: 'stop', at, opId, localEntryId: current.id };
+    ? { type: 'stop', at, opId, entryId, ...why }
+    : { type: 'stop', at, opId, localEntryId: current.id, ...why };
 }
 
 export type PendingOp =
@@ -79,6 +87,8 @@ export type PendingOp =
        * has not named it yet: the `localEntryId` of the queued start.
        */
       localEntryId?: string;
+      /** Why Hi Day ended it, kept so the replay still says so. */
+      reason?: StopReason;
     }
   | {
       type: 'start';
@@ -119,12 +129,17 @@ export interface FlushResult {
 }
 
 export interface PendingTimerClient {
-  pauseTimer(deviceToken: string, opId?: string): Promise<TrackingResult<TimeEntry>>;
+  pauseTimer(
+    deviceToken: string,
+    opId?: string,
+    reason?: StopReason,
+  ): Promise<TrackingResult<TimeEntry>>;
   stopTimer(
     deviceToken: string,
     endedAt?: string,
     opId?: string,
     entryId?: string,
+    reason?: StopReason,
   ): Promise<TrackingResult<TimeEntry>>;
   startTimer(
     deviceToken: string,
@@ -572,7 +587,7 @@ export class PendingTimerOps {
         }
         const result =
           op.type === 'stop'
-            ? await this.sendStop(client, deviceToken, op.at, opId, op.entryId)
+            ? await this.sendStop(client, deviceToken, op.at, opId, op.entryId, op.reason)
             : await this.sendStart(
                 client,
                 deviceToken,
@@ -745,12 +760,19 @@ export class PendingTimerOps {
     at: string | undefined,
     opId: string | undefined,
     entryId: string | undefined,
+    reason?: StopReason,
   ): Promise<TrackingResult<TimeEntry>> {
-    const result = await client.stopTimer(deviceToken, at, opId, entryId);
+    // The reason only when there is one, so a person's stop is sent as
+    // it always was.
+    const send = (named: string | undefined) =>
+      reason
+        ? client.stopTimer(deviceToken, at, opId, named, reason)
+        : client.stopTimer(deviceToken, at, opId, named);
+    const result = await send(entryId);
     if (entryId === undefined || result.ok || result.status !== 400) {
       return result;
     }
-    return await client.stopTimer(deviceToken, at, opId, undefined);
+    return await send(undefined);
   }
 
   /**
@@ -794,19 +816,23 @@ export class PendingTimerOps {
     deviceToken: string,
     client: PendingTimerClient,
     endedAt?: string,
+    /** Why Hi Day is ending it — see `StopReason`. */
+    reason?: StopReason,
   ): Promise<TrackingResult<TimeEntry>> {
     const at = endedAt ?? this.stampNow();
     const opId = randomUUID();
-    const answer = await this.settleFirst(deviceToken, client, () => this.queueStop(at, opId));
+    const answer = await this.settleFirst(deviceToken, client, () =>
+      this.queueStop(at, opId, reason),
+    );
     if (answer) return answer;
     // Named, as a queued stop is: the server may have closed it already —
     // after the device went quiet, say — and "whatever is running" would
     // then miss it and report the hours as lost.
     const current = this.running.read();
     const entryId = current ? serverEntryId(current) : undefined;
-    const result = await this.sendStop(client, deviceToken, endedAt, opId, entryId);
+    const result = await this.sendStop(client, deviceToken, endedAt, opId, entryId, reason);
     if (result.ok) this.setRunning(null);
-    return serverVerdict(result) === 'undecided' ? this.queueStop(at, opId) : result;
+    return serverVerdict(result) === 'undecided' ? this.queueStop(at, opId, reason) : result;
   }
 
   /**
@@ -830,6 +856,8 @@ export class PendingTimerOps {
      * carries a time.
      */
     endedAt?: string,
+    /** Why Hi Day is ending it — see `StopReason`. */
+    reason?: StopReason,
   ): Promise<TrackingResult<TimeEntry>> {
     const current = this.running.read();
     // Nothing is known to be running here, but the server may still hold
@@ -842,7 +870,7 @@ export class PendingTimerOps {
     const waiting = this.load();
     this.save([
       ...waiting,
-      this.stamp(stopOf(current, at, opId)),
+      this.stamp(stopOf(current, at, opId, reason)),
     ]);
     this.setRunning(null);
     const ended: TimeEntry = { ...current, endedAt: at };
@@ -857,8 +885,10 @@ export class PendingTimerOps {
     // Named for the same reason as a queued stop: a machine waking from a
     // long sleep finds its entry already closed by the server.
     const result = endedAt
-      ? await this.sendStop(client, deviceToken, endedAt, opId, serverEntryId(current))
-      : await client.pauseTimer(deviceToken, opId);
+      ? await this.sendStop(client, deviceToken, endedAt, opId, serverEntryId(current), reason)
+      : reason
+        ? await client.pauseTimer(deviceToken, opId, reason)
+        : await client.pauseTimer(deviceToken, opId);
     if (!result.ok) return { ok: true, data: ended, fromCache: true };
     // It landed, so the record written ahead of it has nothing left to do.
     this.save(this.load().filter((op) => op.opId !== opId));
@@ -871,12 +901,16 @@ export class PendingTimerOps {
    * main counts a queued action as a reply and resets the clock that
    * decides how stale the cache is.
    */
-  private queueStop(at: string, opId = randomUUID()): TrackingResult<TimeEntry> {
+  private queueStop(
+    at: string,
+    opId = randomUUID(),
+    reason?: StopReason,
+  ): TrackingResult<TimeEntry> {
     const current = this.running.read();
     if (!current) return { ok: false, message: 'No timer is currently running.' };
     this.save([
       ...this.load(),
-      this.stamp(stopOf(current, at, opId)),
+      this.stamp(stopOf(current, at, opId, reason)),
     ]);
     const entry = { ...current, endedAt: at };
     this.setRunning(null);

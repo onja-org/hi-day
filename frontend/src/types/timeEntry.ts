@@ -84,6 +84,13 @@ export type TimeEntryListItem = TimeEntry & {
    */
   reportedLateSeconds?: number | null;
   /**
+   * Why Hi Day ended this entry when the person did not — "idle", "sleep",
+   * "daily_limit", "no_contact"… — or null when the person stopped it.
+   * Optional so a response from a backend that predates it reads as
+   * "stopped by the person".
+   */
+  stopReason?: string | null;
+  /**
    * Whether activity is recorded for this entry's member right now. Lets a
    * null `activePercentage` say *why* it is blank — "Activity not recorded"
    * rather than a bare dash — without claiming 0%. Optional so a response

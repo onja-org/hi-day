@@ -430,6 +430,64 @@ describe('PendingTimerOps', () => {
       ]);
     });
 
+    // The server keeps why the entry ended, so an admin can read it off
+    // the timesheet. It must survive the record being queued, since the
+    // reason is most often a sleep or a shutdown — exactly when the
+    // network goes.
+    it('sends why with a durable stop, and keeps it on the queued record', async () => {
+      const ops = new PendingTimerOps(dir, diskBackedStore());
+      ops.remember(entry);
+      let queuedWhenAsked: unknown;
+      const stopTimer = vi.fn(() => {
+        queuedWhenAsked = new PendingTimerOps(dir).load();
+        return Promise.resolve(ok);
+      });
+
+      await ops.pauseDurably('t', client({ stopTimer }), '2026-10-23T09:00:00.000Z', 'sleep');
+
+      expect(stopTimer).toHaveBeenCalledWith(
+        't',
+        '2026-10-23T09:00:00.000Z',
+        expect.any(String),
+        'e1',
+        'sleep',
+      );
+      expect(queuedWhenAsked).toEqual([
+        expect.objectContaining({ type: 'stop', reason: 'sleep' }),
+      ]);
+    });
+
+    it('sends why with a durable pause too', async () => {
+      const ops = new PendingTimerOps(dir, diskBackedStore());
+      ops.remember(entry);
+      const pauseTimer = vi.fn(() => Promise.resolve(ok));
+
+      await ops.pauseDurably('t', client({ pauseTimer }), undefined, 'shutdown');
+
+      expect(pauseTimer).toHaveBeenCalledWith('t', expect.any(String), 'shutdown');
+    });
+
+    it('replays a queued stop with its reason once the server is back', async () => {
+      const ops = new PendingTimerOps(dir, diskBackedStore());
+      ops.remember(entry);
+      await ops.pauseDurably('t', client(), undefined, 'shutdown');
+      const stopTimer = vi.fn(() => Promise.resolve(ok));
+
+      await ops.flush('t', client({ stopTimer, pauseTimer: vi.fn(() => Promise.resolve(ok)) }));
+
+      expect(stopTimer.mock.calls.at(-1)?.at(-1)).toBe('shutdown');
+    });
+
+    it('sends why with an idle stop', async () => {
+      const ops = new PendingTimerOps(dir, diskBackedStore());
+      ops.remember(entry);
+      const stopTimer = vi.fn(() => Promise.resolve(ok));
+
+      await ops.stopAt('t', client({ stopTimer }), '2026-10-23T09:00:00.000Z', 'idle');
+
+      expect(stopTimer.mock.calls.at(-1)?.at(-1)).toBe('idle');
+    });
+
     it('leaves nothing behind once the server has taken it', async () => {
       const ops = new PendingTimerOps(dir, diskBackedStore());
       ops.remember(entry);

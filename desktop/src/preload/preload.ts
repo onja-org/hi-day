@@ -216,6 +216,14 @@ interface TrackingReminder {
   untrackedMinutes: number;
   signedOut: boolean;
   workingHoursPerDay: number;
+  /** The last stop Hi Day made itself, if the person has not acted since. */
+  lastStop?: {
+    reason: string;
+    at: string;
+    idleMinutes?: number;
+    projectId: string | null;
+    taskId: string | null;
+  } | null;
 }
 
 const api = {
@@ -277,8 +285,9 @@ const api = {
       ipcRenderer.invoke("tracking:switch", projectId, taskId) as Promise<
         TrackingResult<TimeEntry>
       >,
-    stop: (endedAt?: string): Promise<TrackingResult<TimeEntry>> =>
-      ipcRenderer.invoke("tracking:stop", endedAt) as Promise<
+    /** `reason` is "idle" when the idle timeout ended it — see main's `StopReason`. */
+    stop: (endedAt?: string, reason?: "idle"): Promise<TrackingResult<TimeEntry>> =>
+      ipcRenderer.invoke("tracking:stop", endedAt, reason) as Promise<
         TrackingResult<TimeEntry>
       >,
     status: (): Promise<TrackingResult<CurrentTimer>> =>
@@ -368,8 +377,9 @@ const api = {
       ipcRenderer.send("urlCapture:timerStateChanged", running);
     },
   },
-  trackingAlert: (body: string): Promise<void> =>
-    ipcRenderer.invoke("tracking:alert", body) as Promise<void>,
+  /** `reason` names a work-time limit, so the reminder after can say why. */
+  trackingAlert: (body: string, reason?: string): Promise<void> =>
+    ipcRenderer.invoke("tracking:alert", body, reason) as Promise<void>,
 
   windowControls: {
     minimise: (): Promise<void> =>
