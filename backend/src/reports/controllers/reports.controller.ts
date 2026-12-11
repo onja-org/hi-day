@@ -14,7 +14,10 @@ import { JwtAuthGuard } from '../../auth/jwt-auth.guard';
 import { RequireRole } from '../../common/decorators/require-role.decorator';
 import { RoleGuard } from '../../common/guards/role.guard';
 import { MembershipRole } from '../../database/entities/membership-role.enum';
+import { AppsUrlsReportQueryDto } from '../dto/apps-urls-report-query.dto';
 import { SendReportDto } from '../dto/send-report.dto';
+import type { AppsUrlsReportItem } from '../services/apps-urls-report.service';
+import { AppsUrlsReportService } from '../services/apps-urls-report.service';
 import type {
   ManualTimeEditRow,
   ManualTimeEditsScope,
@@ -39,7 +42,27 @@ export class ReportsController {
   constructor(
     private readonly reportsService: ReportsService,
     private readonly manualTimeEditsService: ManualTimeEditsService,
+    private readonly appsUrlsReportService: AppsUrlsReportService,
   ) {}
+
+  // The whole range and every member asked for, in one request.
+  @Get('apps-urls')
+  appsUrls(
+    @Query() query: AppsUrlsReportQueryDto,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<AppsUrlsReportItem[]> {
+    return this.appsUrlsReportService.build(
+      request.organisationId!,
+      request.userId,
+      {
+        from: query.from,
+        to: query.to,
+        scope: query.scope ?? 'me',
+        memberIds: query.memberIds ?? [],
+        teamIds: query.teamIds ?? [],
+      },
+    );
+  }
 
   // `from`/`to` are ISO instants, resolved by the frontend in the report's
   // timezone, like the time-entries listing.
