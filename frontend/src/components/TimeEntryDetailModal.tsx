@@ -5,6 +5,7 @@ import { useCurrentOrganisation } from "@/hooks/useCurrentOrganisation";
 import { formatClockTime } from "@/lib/formatClockTime";
 import { formatElapsed } from "@/lib/formatElapsed";
 import { recordedOffline } from "@/lib/recordedOffline";
+import { StoppedByHiDayTag } from "./StoppedByHiDayTag";
 import {
   entryEditBlockedReason,
   entrySplitBlockedReason,
@@ -121,6 +122,7 @@ export function TimeEntryDetailModal({
               {offline.label}
             </span>
           )}
+          <StoppedByHiDayTag entry={entry} />
         </p>
         {offline && (
           <p className="text-xs text-slate-900/60">

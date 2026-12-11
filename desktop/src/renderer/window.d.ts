@@ -3,6 +3,8 @@
 // definition rather than a partial one per file. `export {}` makes this a
 // module, which is why everything sits inside `declare global`.
 
+import type { StopReason } from "./stop-reason";
+
 export {};
 
 declare global {
@@ -209,7 +211,7 @@ declare global {
           idleSeconds?: number,
         ) => Promise<TrackingResult<TimeEntry>>;
         switchTo: (projectId: string | null, taskId: string | null) => Promise<TrackingResult<TimeEntry>>;
-        stop: (endedAt?: string) => Promise<TrackingResult<TimeEntry>>;
+        stop: (endedAt?: string, reason?: "idle") => Promise<TrackingResult<TimeEntry>>;
         status: () => Promise<TrackingResult<CurrentTimer>>;
         pause: () => Promise<TrackingResult<TimeEntry>>;
         resume: () => Promise<TrackingResult<TimeEntry>>;
@@ -251,7 +253,7 @@ declare global {
       urlCapture: {
         timerStateChanged: (running: boolean) => void;
       };
-      trackingAlert: (body: string) => Promise<void>;
+      trackingAlert: (body: string, reason?: string) => Promise<void>;
     windowControls: {
         minimise: () => Promise<void>;
         show: () => Promise<void>;
@@ -288,6 +290,13 @@ declare global {
             untrackedMinutes: number;
             signedOut: boolean;
             workingHoursPerDay: number;
+            lastStop?: {
+              reason: StopReason;
+              at: string;
+              idleMinutes?: number;
+              projectId: string | null;
+              taskId: string | null;
+            } | null;
           }) => void,
         ) => void;
         onReopened: (listener: () => void) => void;

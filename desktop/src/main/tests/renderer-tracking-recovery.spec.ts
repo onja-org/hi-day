@@ -25,7 +25,7 @@ const FAST_POLL_MS = 50;
 function rendererScript(pollMs: number, idlePollMs: number): string {
   // The renderer is a module in the app but is eval'd as a plain script
   // here, so its local imports are inlined rather than resolved.
-  const imported = ['reminder-message.ts', 'refused-time-notice.ts', 'idle-hold.ts', 'app-stop.ts']
+  const imported = ['reminder-message.ts', 'refused-time-notice.ts', 'idle-hold.ts', 'app-stop.ts', 'stop-reason.ts']
     .map((file) => readFileSync(join(RENDERER_DIR, file), 'utf8').replace(/^export /gm, ''))
     .join('\n');
   const source =
@@ -34,7 +34,8 @@ function rendererScript(pollMs: number, idlePollMs: number): string {
       .replace(/^import .*from "\.\/reminder-message\.js";$/m, '')
       .replace(/^import .*from "\.\/refused-time-notice\.js";$/m, '')
       .replace(/^import \{[^}]*\} from "\.\/idle-hold\.js";$/m, '')
-      .replace(/^import .*from "\.\/app-stop\.js";$/m, '');
+      .replace(/^import .*from "\.\/app-stop\.js";$/m, '')
+      .replace(/^import .*from "\.\/stop-reason\.js";$/m, '');
   const fastSource = source
     .replace(
       'const STATUS_POLL_INTERVAL_MS = 15_000;',
@@ -107,6 +108,12 @@ interface Scenario {
   waylandScreenshots?: boolean;
   /** A stop main made itself as it went away last time, still to be explained. */
   appStopNotice?: { reason: 'update' | 'shutdown' | 'crash'; at: string };
+  /**
+   * How far back the server dates the first plain Start. Zero unless a test says
+   * otherwise; an idle test wants a timer that has been running a while,
+   * or its idle stretch reaches back before the timer began.
+   */
+  startedMinutesAgo?: number;
 }
 
 function launch(scenario: Scenario) {
@@ -158,6 +165,8 @@ function launch(scenario: Scenario) {
     shows: 0,
     /** The backdated start each start asked for, in order — undefined for "now". */
     startedAt: [] as (string | undefined)[],
+    /** Idle seconds sent with each start: a Keep's way of flagging the gap for admins. */
+    startedIdleSeconds: [] as (number | undefined)[],
     /** The backdated end each stop asked for, in order. */
     stoppedAt: [] as (string | undefined)[],
   };
@@ -184,7 +193,9 @@ function launch(scenario: Scenario) {
   let running: typeof entry | null = scenario.runningElsewhere ? entry : null;
   let entrySeq = 1;
   const reopenListeners: (() => void)[] = [];
-  const reminderListeners: ((message: string) => void)[] = [];
+  // `unknown`: the older tests pass a bare string, the newer the reminder
+  // main really sends.
+  const reminderListeners: ((reminder: unknown) => void)[] = [];
   const closeRequestListeners: (() => void)[] = [];
   const trayToggleListeners: (() => void)[] = [];
   const trayTrackProjectListeners: ((projectId: string) => void)[] = [];
@@ -265,7 +276,12 @@ function launch(scenario: Scenario) {
         return ok(scenario.projects ?? [PROJECT]);
       },
       listTasks: () => ok({ tasks: [] }),
-      start: (projectId: string | null, _taskId?: string | null, startedAt?: string) => {
+      start: (
+        projectId: string | null,
+        _taskId?: string | null,
+        startedAt?: string,
+        idleSeconds?: number,
+      ) => {
         if (server.refuseStarts) {
           return Promise.resolve({
             ok: false,
@@ -276,13 +292,19 @@ function launch(scenario: Scenario) {
         calls.start += 1;
         calls.startedWith.push(projectId);
         calls.startedAt.push(startedAt);
+        calls.startedIdleSeconds.push(idleSeconds);
         const started = {
           ...entry,
           projectId,
           id: `e${++entrySeq}`,
           // Honoured as the backend honours it: a Keep asks to start again
           // back where input stopped, so the entry really is minutes old.
-          startedAt: startedAt ?? new Date(now()).toISOString(),
+          startedAt:
+            startedAt ??
+            // The first Start only: later ones are the person starting again.
+            new Date(
+              now() - (calls.start === 1 ? (scenario.startedMinutesAgo ?? 0) : 0) * MINUTE_MS,
+            ).toISOString(),
         };
         if (!server.revoked) running = started;
         // An offline start is queued and answered from here, with the time
@@ -459,7 +481,7 @@ function launch(scenario: Scenario) {
       onTraySignOut: (listener: () => void) => {
         traySignOutListeners.push(listener);
       },
-      onTrackingReminder: (listener: (message: string) => void) => {
+      onTrackingReminder: (listener: (reminder: unknown) => void) => {
         reminderListeners.push(listener);
       },
       onReopened: (listener: () => void) => {
@@ -596,6 +618,23 @@ function launch(scenario: Scenario) {
     reopen: () => reopenListeners.forEach((listener) => listener()),
     remind: (message: string) =>
       reminderListeners.forEach((listener) => listener(message)),
+    /** The reminder as main sends it, with the stop Hi Day made itself, if any. */
+    remindAfterStop: (lastStop: {
+      reason: 'idle' | 'sleep' | 'daily_limit' | 'weekly_limit' | 'app_not_allowed';
+      at: string;
+      idleMinutes?: number;
+      projectId: string | null;
+      taskId: string | null;
+    }) =>
+      reminderListeners.forEach((listener) =>
+        listener({ untrackedMinutes: 10, signedOut: false, workingHoursPerDay: 8, lastStop }),
+      ),
+    reminderText: () => document.getElementById('reminder-banner-message')!.textContent ?? '',
+    reminderKeepOffered: () => {
+      const keep = document.getElementById('reminder-keep-button');
+      return keep !== null && !keep.hidden;
+    },
+    clickReminderKeep: () => document.getElementById('reminder-keep-button')!.click(),
     /** The server starts reporting a reached work limit from the next poll. */
     reportLimitReached: (limit: { kind: 'daily' | 'weekly'; limitHours: number }) => {
       server.limitReached = limit;
@@ -612,6 +651,7 @@ function launch(scenario: Scenario) {
       !document.getElementById('timer-blocked')!.hidden &&
       !document.getElementById('full-view')!.hidden,
     isRunning: () => running !== null,
+    runningStartedAt: () => running?.startedAt ?? null,
     projectCount: () => document.getElementById('project-count')!.textContent,
     projectSectionsHidden: () =>
       document.getElementById('search-section')!.hidden &&
@@ -709,6 +749,29 @@ describe('renderer leaves the timer stopped at launch', () => {
 });
 
 describe('renderer starts the timer when the machine comes on', () => {
+  // Nobody has touched anything since before the timer started itself, so
+  // input stopped before it began. A stop dated there was refused by the
+  // server ("End time must be after the start time") and the time reported
+  // as not saved.
+  it('never dates the idle stop before the timer it started itself', async () => {
+    const app = launch({
+      failingProjectLoads: 0,
+      autoStartDue: true,
+      idlePolicy: { handling: 'flag', thresholdMinutes: 20 },
+    });
+    await waitFor(() => app.isRunning() && app.autoStartNoticeVisible());
+    const startedAt = app.runningStartedAt()!;
+
+    app.setIdleSeconds(25 * 60);
+    await waitFor(() => app.idlePromptVisible());
+    // "You're now tracking time" is out of date once it stops, and sat over the question.
+    expect(app.autoStartNoticeVisible()).toBe(false);
+
+    expect(app.calls.stoppedAt).toHaveLength(1);
+    expect(app.calls.stoppedAt[0]).toBe(startedAt);
+    app.close();
+  });
+
   it('starts on the Project play would have used, and says so', async () => {
     const app = launch({ failingProjectLoads: 0, autoStartDue: true });
     await waitFor(() => app.isRunning() && app.autoStartNoticeVisible());
@@ -1357,7 +1420,11 @@ describe('renderer idle timeout', () => {
   it.each([5, 20])(
     'with a %i min timeout, stops where input stopped and asks only once it is reached',
     async (thresholdMinutes) => {
-      const app = launch({ failingProjectLoads: 0, idlePolicy: { handling: 'flag', thresholdMinutes } });
+      const app = launch({
+        failingProjectLoads: 0,
+        idlePolicy: { handling: 'flag', thresholdMinutes },
+        startedMinutesAgo: 60,
+      });
       await startTimer(app);
 
       app.setIdleSeconds(thresholdMinutes * 60 - 30);
@@ -1392,7 +1459,7 @@ describe('renderer idle timeout', () => {
   });
 
   it('Discard starts again from when the person came back, keeping the work done before answering', async () => {
-    const app = launch({ failingProjectLoads: 0, idlePolicy: flag20 });
+    const app = launch({ failingProjectLoads: 0, idlePolicy: flag20, startedMinutesAgo: 60 });
     await startTimer(app);
     app.setIdleSeconds(25 * 60);
     await waitFor(() => app.idlePromptVisible());
@@ -1635,7 +1702,7 @@ describe('renderer asks one question at a time', () => {
   });
 
   it('says so when a timer started elsewhere leaves the idle time uncounted', async () => {
-    const app = launch({ failingProjectLoads: 0, idlePolicy: flag20 });
+    const app = launch({ failingProjectLoads: 0, idlePolicy: flag20, startedMinutesAgo: 60 });
     await startTimer(app);
     app.setIdleSeconds(25 * 60);
     await waitFor(() => app.idlePromptVisible());
@@ -1806,6 +1873,83 @@ describe('renderer after the machine sleeps', () => {
  * after eight seconds, in a window that might be in the tray, was a
  * stopped timer with no explanation.
  */
+// The reporter's screenshot: "You're not tracking time", ten minutes after
+// a stop they never made, and nothing to say why. The reminder now leads
+// with the reason, and after an idle stop offers to take it back.
+describe('the not-tracking reminder after a stop Hi Day made', () => {
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * MINUTE_MS).toISOString();
+
+  it('says why the timer stopped, before anything else', async () => {
+    const app = launch({ failingProjectLoads: 0 });
+    await waitForSetup(app);
+
+    app.remindAfterStop({ reason: 'idle', at: minutesAgo(11), idleMinutes: 1, projectId: PROJECT.id, taskId: null });
+    await waitFor(() => app.reminderVisible());
+
+    expect(app.reminderText()).toMatch(
+      /^Your timer stopped at .+ after 1 minute with no mouse or keyboard activity\./,
+    );
+    app.close();
+  });
+
+  it('offers "I was working, keep that time" after an idle stop', async () => {
+    const app = launch({ failingProjectLoads: 0 });
+    await waitForSetup(app);
+
+    app.remindAfterStop({ reason: 'idle', at: minutesAgo(11), idleMinutes: 1, projectId: PROJECT.id, taskId: null });
+    await waitFor(() => app.reminderVisible());
+
+    expect(app.reminderKeepOffered()).toBe(true);
+    app.close();
+  });
+
+  it('keeps the time from where it stopped, with the gap flagged as idle', async () => {
+    const app = launch({ failingProjectLoads: 0 });
+    await waitForSetup(app);
+    const stoppedAt = minutesAgo(11);
+
+    app.remindAfterStop({ reason: 'idle', at: stoppedAt, idleMinutes: 1, projectId: PROJECT.id, taskId: null });
+    await waitFor(() => app.reminderVisible());
+    app.clickReminderKeep();
+    await waitFor(() => app.isRunning());
+    // The click goes on to refresh the totals; closing under it would
+    // leave that work running against a torn-down window.
+    await settle(FAST_POLL_MS * 2);
+
+    expect(app.calls.startedAt.at(-1)).toBe(stoppedAt);
+    expect(app.calls.startedWith.at(-1)).toBe(PROJECT.id);
+    // Flagged: the whole gap goes to admins as idle time kept.
+    expect(app.calls.startedIdleSeconds.at(-1)).toBeGreaterThanOrEqual(11 * 60 - 5);
+    expect(app.calls.startedIdleSeconds.at(-1)).toBeLessThanOrEqual(11 * 60 + 5);
+    expect(app.reminderVisible()).toBe(false);
+    app.close();
+  });
+
+  it('offers only Start timer after a stop that was a rule, not idleness', async () => {
+    const app = launch({ failingProjectLoads: 0 });
+    await waitForSetup(app);
+
+    app.remindAfterStop({ reason: 'daily_limit', at: minutesAgo(11), projectId: PROJECT.id, taskId: null });
+    await waitFor(() => app.reminderVisible());
+
+    expect(app.reminderText()).toMatch(/^Your timer stopped at .+ when you reached your daily work-time limit\./);
+    expect(app.reminderKeepOffered()).toBe(false);
+    app.close();
+  });
+
+  it('says nothing about a stop when the person stopped it themselves', async () => {
+    const app = launch({ failingProjectLoads: 0 });
+    await waitForSetup(app);
+
+    app.remind('You have not tracked time in 10 minutes.');
+    await waitFor(() => app.reminderVisible());
+
+    expect(app.reminderText()).not.toContain('Your timer stopped');
+    expect(app.reminderKeepOffered()).toBe(false);
+    app.close();
+  });
+});
+
 describe('the notice that auto-subtract stopped the timer', () => {
   const autoSubtract20 = { handling: 'auto_subtract' as const, thresholdMinutes: 20 };
   const sleptAt = (minutesAgo: number) => new Date(Date.now() - minutesAgo * MINUTE_MS).toISOString();
