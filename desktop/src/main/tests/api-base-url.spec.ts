@@ -19,15 +19,24 @@ describe('resolveApiBaseUrl', () => {
     );
   });
 
-  it('lets DESKTOP_API_URL beat both', () => {
+  it('lets DESKTOP_API_URL beat both in a dev build', () => {
     const env = { DESKTOP_API_URL: 'https://staging.example.test' };
 
-    expect(resolveApiBaseUrl(true, 'https://remembered.test', env)).toBe(
+    expect(resolveApiBaseUrl(false, 'https://remembered.test', env)).toBe(
       'https://staging.example.test',
     );
     expect(resolveApiBaseUrl(false, null, env)).toBe(
       'https://staging.example.test',
     );
+  });
+
+  it('ignores DESKTOP_API_URL in an installed build', () => {
+    const env = { DESKTOP_API_URL: 'https://elsewhere.example.test' };
+
+    expect(resolveApiBaseUrl(true, 'https://remembered.test', env)).toBe(
+      'https://remembered.test',
+    );
+    expect(resolveApiBaseUrl(true, null, env)).toBe('https://api.hiday.io');
   });
 
   it('falls back to the default once a remembered server is cleared', () => {

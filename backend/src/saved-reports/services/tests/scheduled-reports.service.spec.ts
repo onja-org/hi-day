@@ -6,10 +6,9 @@ import {
   SavedReport,
   SavedReportSettings,
 } from '../../../database/entities/saved-report.entity';
-import { AppEventsService } from '../../../app-events/services/app-events.service';
 import { Project } from '../../../database/entities/project.entity';
+import { AppsUrlsReportService } from '../../../reports/services/apps-urls-report.service';
 import { ManualTimeEditsService } from '../../../reports/services/manual-time-edits.service';
-import { UrlSessionsService } from '../../../url-sessions/services/url-sessions.service';
 import { EmailService } from '../../../email/services/email.service';
 import { MembershipsService } from '../../../members/services/memberships.service';
 import {
@@ -124,28 +123,17 @@ function setup(options: { claimed?: number; sent?: boolean } = {}) {
   const projectFind = jest
     .fn()
     .mockResolvedValue([{ id: 'p1', name: 'Alpha' }]);
-  const getMyDay = jest.fn().mockResolvedValue({
-    date: '2026-09-22',
-    totalSecondsSpent: 600,
-    buckets: [
-      {
-        hourStart: '2026-09-22T09:00:00Z',
-        items: [
-          {
-            projectId: 'p1',
-            appName: 'Code',
-            secondsSpent: 600,
-            sessionCount: 1,
-          },
-        ],
-      },
-    ],
-  });
-  const getDayGroupedByUrl = jest.fn().mockResolvedValue({
-    date: '2026-09-22',
-    totalActiveMs: 0,
-    buckets: [],
-  });
+  const buildAppsUrls = jest.fn().mockResolvedValue([
+    {
+      dateKey: '2026-09-22',
+      membershipId: 'm1',
+      memberName: 'Ada',
+      projectId: 'p1',
+      kind: 'app',
+      label: 'Code',
+      seconds: 600,
+    },
+  ]);
 
   const manualEdits = jest.fn().mockResolvedValue([
     {
@@ -174,8 +162,7 @@ function setup(options: { claimed?: number; sent?: boolean } = {}) {
     { sendReportEmail } as unknown as EmailService,
     { record },
     { find: projectFind } as unknown as Repository<Project>,
-    { getMyDay, getDayForMembership: getMyDay } as unknown as AppEventsService,
-    { getDayGroupedByUrl } as unknown as UrlSessionsService,
+    { build: buildAppsUrls } as unknown as AppsUrlsReportService,
     { list: manualEdits } as unknown as ManualTimeEditsService,
   );
   return {
@@ -187,7 +174,7 @@ function setup(options: { claimed?: number; sent?: boolean } = {}) {
     listActiveForOrganisation,
     sendReportEmail,
     record,
-    getMyDay,
+    buildAppsUrls,
     manualEdits,
   };
 }
@@ -221,8 +208,8 @@ describe('ScheduledReportsService', () => {
       );
     });
 
-    it('builds an apps and URLs report from each day of the range', async () => {
-      const { service, sendReportEmail, getMyDay, list } = setup();
+    it('builds an apps and URLs report from the whole range in one load', async () => {
+      const { service, sendReportEmail, buildAppsUrls, list } = setup();
 
       const apps = report({
         reportType: 'apps-and-urls',
@@ -230,7 +217,14 @@ describe('ScheduledReportsService', () => {
       });
       expect(await service.runOne(apps, NOW)).toBe('sent');
 
-      expect(getMyDay).toHaveBeenCalledTimes(7);
+      expect(buildAppsUrls).toHaveBeenCalledTimes(1);
+      expect(buildAppsUrls).toHaveBeenCalledWith('org-1', 'u1', {
+        from: '2026-09-21',
+        to: '2026-09-27',
+        scope: 'me',
+        memberIds: [],
+        teamIds: [],
+      });
       expect(list).not.toHaveBeenCalled();
       expect(sendReportEmail).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -260,7 +254,7 @@ describe('ScheduledReportsService', () => {
     });
 
     it('builds an all-members apps and URLs report for an admin owner', async () => {
-      const { service, getMyDay, listActiveForOrganisation } = setup();
+      const { service, buildAppsUrls } = setup();
 
       const admin = report({
         reportType: 'apps-and-urls',
@@ -269,13 +263,85 @@ describe('ScheduledReportsService', () => {
       admin.membership.role = MembershipRole.ADMIN;
       expect(await service.runOne(admin, NOW)).toBe('sent');
 
-      expect(listActiveForOrganisation).toHaveBeenCalled();
-      // Two listed members, seven days each.
-      expect(getMyDay).toHaveBeenCalledTimes(14);
+      expect(buildAppsUrls).toHaveBeenCalledWith(
+        'org-1',
+        'u1',
+        expect.objectContaining({ scope: 'all' }),
+      );
+    });
+
+    // Which members a team or member filter leaves in is the report
+    // service's to decide: see apps-urls-report.service.spec.ts.
+    describe('an all-members apps and URLs report for a month', () => {
+      function monthReport(filters: Partial<SavedReportSettings['filters']>) {
+        const admin = report({
+          reportType: 'apps-and-urls',
+          // August 2026: 31 days.
+          schedule: { ...schedule, dateRange: 'last_month' },
+          settings: {
+            ...settings,
+            grouping: 'member',
+            scope: 'all',
+            filters: { ...settings.filters, ...filters },
+          },
+        });
+        admin.membership.role = MembershipRole.ADMIN;
+        return admin;
+      }
+
+      it('sends a full month in one load, not member by member, day by day', async () => {
+        const { service, update, buildAppsUrls } = setup();
+
+        expect(await service.runOne(monthReport({}), NOW)).toBe('sent');
+
+        expect(update).toHaveBeenCalledWith(
+          { id: 'r1' },
+          { lastSentAt: NOW, lastError: null },
+        );
+        expect(buildAppsUrls).toHaveBeenCalledTimes(1);
+        expect(buildAppsUrls).toHaveBeenCalledWith('org-1', 'u1', {
+          from: '2026-08-01',
+          to: '2026-08-31',
+          scope: 'all',
+          memberIds: [],
+          teamIds: [],
+        });
+      });
+
+      it("sends a month for one team, asking for only that team's members", async () => {
+        const { service, sendReportEmail, buildAppsUrls } = setup();
+        buildAppsUrls.mockResolvedValue([
+          {
+            dateKey: '2026-08-03',
+            membershipId: 'm16',
+            memberName: 'Member 16',
+            projectId: 'p1',
+            kind: 'site',
+            label: 'github.com',
+            seconds: 900,
+          },
+        ]);
+
+        expect(
+          await service.runOne(monthReport({ teamIds: ['t2'] }), NOW),
+        ).toBe('sent');
+
+        expect(buildAppsUrls).toHaveBeenCalledWith(
+          'org-1',
+          'u1',
+          expect.objectContaining({ scope: 'all', teamIds: ['t2'] }),
+        );
+        const [{ attachment }] = sendReportEmail.mock.calls[0] as [
+          { attachment: { content: Buffer } },
+        ];
+        const csv = attachment.content.toString('utf-8');
+        expect(csv).toMatch(/Member 16/);
+        expect(csv).toMatch(/github\.com/);
+      });
     });
 
     it("keeps a non-admin owner's all-scope apps and URLs report to their own activity", async () => {
-      const { service, getMyDay, listActiveForOrganisation } = setup();
+      const { service, buildAppsUrls } = setup();
 
       const member = report({
         reportType: 'apps-and-urls',
@@ -283,8 +349,11 @@ describe('ScheduledReportsService', () => {
       });
       expect(await service.runOne(member, NOW)).toBe('sent');
 
-      expect(listActiveForOrganisation).not.toHaveBeenCalled();
-      expect(getMyDay).toHaveBeenCalledTimes(7);
+      expect(buildAppsUrls).toHaveBeenCalledWith(
+        'org-1',
+        'u1',
+        expect.objectContaining({ scope: 'me' }),
+      );
     });
 
     it('lists each session for a work sessions report, from time entries', async () => {

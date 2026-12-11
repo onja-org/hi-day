@@ -13,6 +13,8 @@ This is a pnpm monorepo with three apps:
 | [`backend/`](backend/README.md) | The API, shared by the web console and the desktop agent | NestJS, TypeORM, PostgreSQL |
 | [`frontend/`](frontend/README.md) | The web console | Next.js |
 | [`desktop/`](desktop/README.md) | The desktop agent: timer, idle detection, app and screenshot capture | Electron |
+| [`ios/`](ios/README.md) | The iPhone app: timer, offline queue, location stamps, Lock Screen and widget | Swift, SwiftUI |
+| [`android/`](android/README.md) | The Android app: timer and offline queue | Kotlin, Jetpack Compose |
 
 Other useful places:
 

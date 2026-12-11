@@ -26,9 +26,15 @@ export function HeaderTimerRunningPanel({ timer }: HeaderTimerRunningPanelProps)
           {timer.activeProject?.name ?? "Tracking time"}
         </span>
       </div>
-      <p className="text-center font-data text-3xl font-bold tracking-tight tabular-nums text-primary-dark">
-        {formatElapsed(timer.elapsedMs)}
-      </p>
+      {timer.disconnected ? (
+        <p role="status" className="text-center font-semibold text-primary-dark">
+          Not connected, time isn&apos;t being recorded
+        </p>
+      ) : (
+        <p className="text-center font-data text-3xl font-bold tracking-tight tabular-nums text-primary-dark">
+          {formatElapsed(timer.elapsedMs)}
+        </p>
+      )}
       <p className="text-center text-xs text-slate-900/60">
         Today: {formatElapsed(timer.workedTodayMs)}
       </p>

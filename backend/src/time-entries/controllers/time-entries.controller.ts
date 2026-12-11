@@ -22,6 +22,7 @@ import {
   encodeTimeEntryCursor,
 } from '../../common/time-entry-cursor.util';
 import { TimeEntrySource } from '../../database/entities/time-entry-source.enum';
+import { AnswerCutWhileAwayDto } from '../dto/answer-cut-while-away.dto';
 import { CreateManualTimeEntryDto } from '../dto/create-manual-time-entry.dto';
 import { CutTimeEntryRangeDto } from '../dto/cut-time-entry-range.dto';
 import { DeleteTimeEntryDto } from '../dto/delete-time-entry.dto';
@@ -141,6 +142,23 @@ export class TimeEntriesController {
       dto.endedAt ? new Date(dto.endedAt) : undefined,
     );
     return { entry, message: 'Timer stopped' };
+  }
+
+  // The answer to the `cutWhileAway` question `current` offers: Keep starts
+  // the web timer again from the cut, Discard from when the page came back.
+  @Post(':timeEntryId/away-answer')
+  async answerCutWhileAway(
+    @Param('timeEntryId', ParseUUIDPipe) timeEntryId: string,
+    @Body() dto: AnswerCutWhileAwayDto,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<{ entry: TimeEntrySummary; message: string }> {
+    const entry = await this.timeEntriesService.answerCutWhileAway(
+      request.organisationId!,
+      request.userId,
+      timeEntryId,
+      dto.answer,
+    );
+    return { entry, message: 'Timer started' };
   }
 
   @Patch(':timeEntryId')

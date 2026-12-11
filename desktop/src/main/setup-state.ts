@@ -20,6 +20,10 @@ interface SetupState {
   autoStartTimer?: boolean;
   lastAutoStartedBoot?: string;
   lastAutoStartedDay?: string;
+  /** The last day a timer was seen running here — see `rememberTimerRan`. */
+  lastTimerRunDay?: string;
+  /** A stop Hi Day made itself and has not said why yet — see `rememberAppStop`. */
+  pendingAppStop?: PendingAppStop;
   webAppUrl?: string;
   serverUrl?: string;
 }
@@ -204,6 +208,46 @@ export function rememberAutoStarted(
   const state: SetupState = { ...read(userDataDir), lastAutoStartedDay: day };
   if (boot !== null) state.lastAutoStartedBoot = boot;
   write(userDataDir, state);
+}
+
+/**
+ * The last day a timer ran on this machine. Auto-start is for the start of
+ * the working day, and a day a timer has already run on has started — so a
+ * relaunch later that day is not a morning, whoever started the timer.
+ */
+export function lastTimerRunDay(userDataDir: string): string | null {
+  return read(userDataDir).lastTimerRunDay ?? null;
+}
+
+/** Written only when the day changes: the gate reports every poll. */
+export function rememberTimerRan(userDataDir: string, day: string): void {
+  const state = read(userDataDir);
+  if (state.lastTimerRunDay === day) return;
+  write(userDataDir, { ...state, lastTimerRunDay: day });
+}
+
+/**
+ * A running timer Hi Day ended, or left open, as it went away by itself —
+ * restarting for an update, or the computer shutting down. On disk because
+ * the process saying why is never the one that stopped it.
+ */
+export interface PendingAppStop {
+  reason: 'update' | 'shutdown';
+  /** When, on the machine's clock, as the person would read it. */
+  at: string;
+}
+
+export function rememberAppStop(userDataDir: string, stop: PendingAppStop): void {
+  write(userDataDir, { ...read(userDataDir), pendingAppStop: stop });
+}
+
+/** Read and forgotten in one go: the reason is said once. */
+export function takeAppStop(userDataDir: string): PendingAppStop | null {
+  const state = read(userDataDir);
+  if (!state.pendingAppStop) return null;
+  const { pendingAppStop, ...rest } = state;
+  write(userDataDir, rest);
+  return pendingAppStop;
 }
 
 function write(userDataDir: string, state: SetupState): void {

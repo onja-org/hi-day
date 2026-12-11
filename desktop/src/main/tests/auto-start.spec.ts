@@ -19,11 +19,38 @@ function input(overrides: Partial<AutoStartInput> = {}): AutoStartInput {
     timerRunning: false,
     awaitingIdleAnswer: false,
     awaitingRecoveredAnswer: false,
+    timerRanToday: false,
     ...overrides,
   };
 }
 
 describe('decideAutoStart', () => {
+  // Auto-start is for the start of the working day. Once a timer has run
+  // here today the day has begun, so a relaunch, a wake or even a restart
+  // later on is an interruption, not a morning — and showing "your timer
+  // has automatically started" then reads as Hi Day doing it on a whim.
+  it('does not start later in a day a timer has already run, even after a restart', () => {
+    const laterThatDay = input({
+      boot: 'id:after-restart',
+      lastAutoStartedBoot: 'id:9f2c',
+      lastAutoStartedDay: '2026-10-28',
+      timerRanToday: true,
+    });
+    expect(decideAutoStart(laterThatDay)).toBe('spend');
+  });
+
+  // Windows's per-boot counter is read with `reg query`. One read that
+  // fails falls back to a computed boot time, and the two forms never
+  // match, so a failed read looked like the machine had just been turned on.
+  it('does not take a power-on it failed to read for a new one', () => {
+    const readFailed = input({
+      boot: 'at:1000000',
+      lastAutoStartedBoot: 'id:9f2c',
+      lastAutoStartedDay: '2026-10-29',
+    });
+    expect(decideAutoStart(readFailed)).toBe('wait');
+  });
+
   it('starts on a power-on it has not answered for', () => {
     expect(decideAutoStart(input())).toBe('start');
   });

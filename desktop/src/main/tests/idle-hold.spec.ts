@@ -3,6 +3,7 @@ import {
   awaySeconds,
   decideOnReturn,
   discardStartedAt,
+  idleStoppedAt,
   keepStartedAt,
   type IdleHold,
   type IdleHoldPolicy,
@@ -114,5 +115,20 @@ describe('awaySeconds', () => {
   it('measures to the return, or to now while still away', () => {
     expect(awaySeconds(hold({ returnedAt: minutesAfterStart(2) }), Date.parse(minutesAfterStart(9)))).toBe(120);
     expect(awaySeconds(hold(), Date.parse(minutesAfterStart(9)))).toBe(540);
+  });
+});
+
+describe('idleStoppedAt', () => {
+  const now = Date.parse(minutesAfterStart(30));
+
+  it('dates the stop where input stopped', () => {
+    expect(idleStoppedAt(now, 20 * 60, minutesAfterStart(0))).toBe(minutesAfterStart(10));
+  });
+
+  // A timer the agent started by itself, with nobody touching anything since:
+  // input stopped before it began, and a stop dated there was refused by the
+  // server as "End time must be after the start time".
+  it('never dates the stop before the running entry started', () => {
+    expect(idleStoppedAt(now, 40 * 60, minutesAfterStart(5))).toBe(minutesAfterStart(5));
   });
 });

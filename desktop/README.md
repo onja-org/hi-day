@@ -133,7 +133,10 @@ relaunch or an update restart is the same machine on the same day. Both
 matter: most people suspend rather than shut down, so the morning lid-open
 is a new day on yesterday's power-on, while a machine rebooted at lunchtime
 is a new power-on on the same day. The day is local midnight, the same
-boundary the timer display counts from.
+boundary the timer display counts from. A day a timer has already run on
+is not an occasion, whoever started it: a restart later that day is an
+interruption, not a morning. A boot id that cannot be read is not taken
+for a new power-on either.
 
 Because a suspended machine never relaunches anything, the renderer asks
 again **on wake** as well as at setup — that is the only moment a new day
@@ -396,7 +399,10 @@ gone: crashed` log line. A running timer should still show as running
 16. **Test working offline** (see `docs/adr/0025-...`). Unplugging at the
     right moment is impractical, so set `WM_SIMULATE_OFFLINE=1` — `ApiClient`
     then behaves as though nothing can be reached, in front of every
-    request, which is what being offline actually looks like.
+    request, which is what being offline actually looks like. Dev builds
+    only: an installed app ignores it and every other `WM_*` override, so
+    nobody can switch off their own uploads (`isPackagedBuild`,
+    `src/main/tuning.ts`).
 
     First, while **online**, log in and let the app settle: that is what
     fills `offline-cache.json` in the `userData` directory. Quit, then:
@@ -412,8 +418,11 @@ gone: crashed` log line. A running timer should still show as running
     - **Today's total should be the figure you left**, not `0:00` — unless
       it is now a different calendar day, in which case it correctly
       starts clean.
-    - **Press play.** The clock should start. Check `pending-timer-ops.json`
-      in `userData`: it should hold a queued `start` with an `opId`.
+    - **Press play.** The clock should start. `userData` should now hold
+      `pending-timer-ops.dat`, the queue encrypted with the OS keychain
+      (`queue-sealer.ts`), so it can't be read or edited by hand. On a
+      Linux machine with no keyring it is plain `pending-timer-ops.json`
+      instead, holding a queued `start` with an `opId`.
     - **Force-kill and relaunch, still offline** (quitting normally stops
       the timer, so there would be nothing to recover). Under two minutes
       the timer simply carries on — there is nothing in doubt. Past that
@@ -475,9 +484,12 @@ Cloud.
 `resolveApiBaseUrl` (`desktop/src/main/api-base-url.ts`) picks the API base
 URL in this order:
 
-1. `DESKTOP_API_URL`, if set — always wins. Point a local build or a
-   one-off CI build at staging with this. The Server field goes read-only
-   and says why, rather than disappearing.
+1. `DESKTOP_API_URL`, if set, in a dev build (`pnpm dev`). It wins there.
+   The Server field goes read-only and says why, rather than
+   disappearing. An installed app ignores it, and `DESKTOP_WEB_URL` too:
+   set before launch, it would send the device's token and hours to
+   another server without a sign-in. Point an installed build at staging
+   with the Server field instead.
 2. The server typed on the login screen, remembered on this machine.
 3. Otherwise, [`app.isPackaged`](https://www.electronjs.org/docs/latest/api/app#appispackaged):
    an installed `.exe`/`.dmg`/`.AppImage` defaults to the production API
@@ -698,19 +710,43 @@ web, another device — the question is settled by that start, and the notice
 line says how many idle minutes went uncounted rather than letting them
 disappear quietly.
 
+With idle handling **off** there is no timeout, so the crash-recovery
+floor stands in for it: a sleep under two minutes carries on as one entry,
+and a longer one ends the entry at the sleep itself and says so on waking
+("Your timer stopped at 10:05 when the computer went to sleep.").
+
+**A stop Hi Day makes itself always says why** (`src/renderer/app-stop.ts`).
+An update restart leaves the entry open, the way a crash does, and crash
+recovery decides at relaunch: back within two minutes it carries on, up
+to an hour it asks in the update's words, and past that it ends the entry
+where Hi Day was last seen and says so. A shutdown or restart of the
+computer still stops the timer, and the next launch says why. So does a
+crash relaunched more than an hour later, which ends the entry where Hi Day
+was last seen ("…when Hi Day closed unexpectedly"), and a sleep before any
+idle policy has been loaded, which stops the timer at the sleep.
+`logs/timer.log` records launches, quits with their reason, and each
+auto-start decision, so a report of a timer that stopped and started by
+itself can be traced.
+
 If Keep or Discard is refused, the reason is shown inside the question
 itself — a dialog over it would bury it, and the red line above the timer
 sits behind it. Offline neither is refused: both are queued and replayed
 with their original times.
 
-**The not-tracking reminder** only ever nudges about a timer *the person*
-stopped, or one they never started. A timer the agent stopped itself — an
-idle timeout, an auto-subtract, a sleep, a day boundary, a work time limit —
-is never nudged about: each of those says so where it happens, and the nudge
-landing on top of the idle question is what let its "Start timer" button
-throw the held idle time away. It comes down as soon as a timer is running,
-whoever started it — the tray menu included — rather than only for its own
-two buttons. See `docs/adr/0028-...`.
+**The not-tracking reminder** comes after any stop, and when Hi Day made
+the stop itself — an idle timeout, an auto-subtract, a sleep, a work time
+limit, the allowed-apps setting, a quit, a shutdown or a crash — it leads
+with why ("Your timer stopped at 10:05 after 20 minutes with no mouse or
+keyboard activity."). The last such stop is kept on disk
+(`src/main/last-stop.ts`), so a relaunch in between does not lose it, and
+is cleared when the person starts or stops the timer themselves. After an
+idle stop the reminder also offers **I was working, keep that time**,
+which starts again from where the entry ended with the gap flagged as idle
+time kept, as an idle Keep does. It stays quiet while an idle question is
+waiting, since that question is the explanation, and comes down as soon as
+a timer is running, whoever started it — the tray menu included. Each stop
+also sends its reason to the server, which shows admins **Stopped by Hi
+Day** with the reason on the timesheet. See `docs/adr/0028-...`.
 
 ## Known limitations (this pass)
 

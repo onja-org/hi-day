@@ -1,12 +1,41 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { serverVerdict } from './api-client';
+import type { StopReason } from './last-stop';
 import type { TimeEntry, TrackingResult } from './api-client';
 import { computeRetryDelayMs } from './offline-queue';
 import type { TimerLogFields } from './timer-log';
 
-const FILE_NAME = 'pending-timer-ops.json';
+/** The queue as plain JSON: with no `QueueSealer`, or none this machine can use. */
+const PLAIN_FILE_NAME = 'pending-timer-ops.json';
+/** The queue encrypted by a `QueueSealer`. */
+const SEALED_FILE_NAME = 'pending-timer-ops.dat';
+/**
+ * Present while this install keeps its queue sealed. A plain file found
+ * then wasn't written by this app, so it is set aside rather than
+ * replayed. Without the marker, the plain file is the queue an older
+ * version left, or one a launch that couldn't seal wrote (see
+ * `forgetSealing`), and moving it across is what keeps those hours.
+ */
+const SEALED_MARKER_NAME = 'pending-timer-ops.sealed';
+
+/**
+ * Encrypts the queue at rest — `safeStorage` in the app (see
+ * `queue-sealer.ts`). The queue holds start and stop times the server
+ * accepts as when somebody worked, so in plain JSON anyone could add
+ * hours with a text editor. Sealed, they would have to get at the OS
+ * keychain first. That isn't proof against someone determined (the same
+ * keychain holds the device token), which is why the server also marks
+ * time it heard about late, but it does stop the casual edit.
+ */
+export interface QueueSealer {
+  /** False on a machine with no keychain to encrypt with: the queue then stays plain, as the session does. */
+  available(): boolean;
+  seal(text: string): Buffer;
+  /** Throws on anything it didn't seal. */
+  open(data: Buffer): string;
+}
 
 /**
  * What a caller gets back when the queue cannot be sent because the
@@ -31,11 +60,18 @@ function serverEntryId(entry: TimeEntry): string | undefined {
  * offline, which has none yet — by the local id its queued start carries,
  * swapped for the server's once that start lands (see `flushOnce`).
  */
-function stopOf(current: TimeEntry, at: string, opId: string): PendingOp {
+function stopOf(
+  current: TimeEntry,
+  at: string,
+  opId: string,
+  reason?: StopReason,
+): PendingOp {
   const entryId = serverEntryId(current);
+  // Only when there is one, so a person's own stop reads as it always did.
+  const why = reason ? { reason } : {};
   return entryId
-    ? { type: 'stop', at, opId, entryId }
-    : { type: 'stop', at, opId, localEntryId: current.id };
+    ? { type: 'stop', at, opId, entryId, ...why }
+    : { type: 'stop', at, opId, localEntryId: current.id, ...why };
 }
 
 export type PendingOp =
@@ -51,6 +87,8 @@ export type PendingOp =
        * has not named it yet: the `localEntryId` of the queued start.
        */
       localEntryId?: string;
+      /** Why Hi Day ended it, kept so the replay still says so. */
+      reason?: StopReason;
     }
   | {
       type: 'start';
@@ -91,12 +129,17 @@ export interface FlushResult {
 }
 
 export interface PendingTimerClient {
-  pauseTimer(deviceToken: string, opId?: string): Promise<TrackingResult<TimeEntry>>;
+  pauseTimer(
+    deviceToken: string,
+    opId?: string,
+    reason?: StopReason,
+  ): Promise<TrackingResult<TimeEntry>>;
   stopTimer(
     deviceToken: string,
     endedAt?: string,
     opId?: string,
     entryId?: string,
+    reason?: StopReason,
   ): Promise<TrackingResult<TimeEntry>>;
   startTimer(
     deviceToken: string,
@@ -193,15 +236,88 @@ export class PendingTimerOps {
       random?: () => number;
       /** Defaults to this machine's clock; main passes `ServerClock.nowIso`. */
       serverNow?: () => string;
+      /** Defaults to none: plain JSON, which tests read and write directly. */
+      sealer?: QueueSealer;
     } = {},
   ) {
     this.now = options.now ?? Date.now;
     this.random = options.random ?? Math.random;
     this.stampNow = options.serverNow ?? (() => new Date().toISOString());
+    this.sealer = options.sealer ?? null;
+  }
+
+  private readonly sealer: QueueSealer | null;
+
+  /** Asked each time rather than once: Linux can only say after the app is ready. */
+  private get sealing(): boolean {
+    return this.sealer?.available() ?? false;
   }
 
   private get filePath(): string {
-    return join(this.userDataDir, FILE_NAME);
+    return join(this.userDataDir, this.sealing ? SEALED_FILE_NAME : PLAIN_FILE_NAME);
+  }
+
+  private path(name: string): string {
+    return join(this.userDataDir, name);
+  }
+
+  /**
+   * Moves a file aside rather than deleting it: what it holds may be
+   * somebody's real hours, and support can still look. Never replayed.
+   */
+  private setAside(path: string, why: string): void {
+    const aside = `${path}.set-aside-${this.now()}`;
+    try {
+      renameSync(path, aside);
+    } catch {
+      return;
+    }
+    console.warn(`[pending-timer-ops] ${why}; moved to ${aside}, not replayed`);
+  }
+
+  /**
+   * Once per load while sealing: brings an older version's plain queue
+   * across, or sets aside a plain file that appeared after this install
+   * started sealing.
+   */
+  private adoptPlainFile(): void {
+    const plain = this.path(PLAIN_FILE_NAME);
+    const marker = this.path(SEALED_MARKER_NAME);
+    if (!existsSync(plain)) {
+      if (!existsSync(marker)) writeFileSync(marker, '');
+      return;
+    }
+    if (existsSync(marker)) {
+      this.setAside(plain, 'a plain queue file appeared after the queue was sealed');
+      return;
+    }
+    const ops = this.parse(readFileSync(plain, 'utf-8'));
+    // The sealed file first, so a crash between the two can't lose them.
+    this.save([...this.readSealed(), ...ops]);
+    writeFileSync(marker, '');
+    unlinkSync(plain);
+  }
+
+  private parse(json: string): PendingOp[] {
+    try {
+      const parsed = JSON.parse(json) as unknown;
+      return Array.isArray(parsed) ? (parsed as PendingOp[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private readSealed(): PendingOp[] {
+    const path = this.path(SEALED_FILE_NAME);
+    if (!this.sealer || !existsSync(path)) return [];
+    let json: string;
+    try {
+      json = this.sealer.open(readFileSync(path));
+    } catch {
+      this.setAside(path, 'the sealed queue could not be opened');
+      return [];
+    }
+    return this.parse(json);
   }
 
   /**
@@ -237,11 +353,28 @@ export class PendingTimerOps {
     return owner ? { ...op, owner } : op;
   }
 
+  /**
+   * A launch that can't seal writes plain JSON, so the next one that can
+   * must bring that file across, not set it aside as planted. Linux can do
+   * this between launches (a keyring not yet unlocked at login). Dropping
+   * the marker costs a forger nothing they couldn't get by disabling the
+   * keyring for a launch, which is about as hard as reading the keychain.
+   */
+  private forgetSealing(): void {
+    if (!this.sealer) return;
+    const marker = this.path(SEALED_MARKER_NAME);
+    if (existsSync(marker)) unlinkSync(marker);
+  }
+
   private loadAll(): PendingOp[] {
+    if (this.sealing) {
+      this.adoptPlainFile();
+      return this.readSealed();
+    }
+    this.forgetSealing();
     try {
       if (!existsSync(this.filePath)) return [];
-      const parsed = JSON.parse(readFileSync(this.filePath, 'utf-8')) as unknown;
-      return Array.isArray(parsed) ? (parsed as PendingOp[]) : [];
+      return this.parse(readFileSync(this.filePath, 'utf-8'));
     } catch {
       return [];
     }
@@ -293,7 +426,12 @@ export class PendingTimerOps {
       if (existsSync(this.filePath)) unlinkSync(this.filePath);
       return;
     }
-    writeFileSync(this.filePath, JSON.stringify(ops), 'utf-8');
+    const json = JSON.stringify(ops);
+    if (!this.sealing) this.forgetSealing();
+    writeFileSync(
+      this.filePath,
+      this.sealing && this.sealer ? this.sealer.seal(json) : Buffer.from(json, 'utf-8'),
+    );
   }
 
   /**
@@ -449,7 +587,7 @@ export class PendingTimerOps {
         }
         const result =
           op.type === 'stop'
-            ? await this.sendStop(client, deviceToken, op.at, opId, op.entryId)
+            ? await this.sendStop(client, deviceToken, op.at, opId, op.entryId, op.reason)
             : await this.sendStart(
                 client,
                 deviceToken,
@@ -622,12 +760,19 @@ export class PendingTimerOps {
     at: string | undefined,
     opId: string | undefined,
     entryId: string | undefined,
+    reason?: StopReason,
   ): Promise<TrackingResult<TimeEntry>> {
-    const result = await client.stopTimer(deviceToken, at, opId, entryId);
+    // The reason only when there is one, so a person's stop is sent as
+    // it always was.
+    const send = (named: string | undefined) =>
+      reason
+        ? client.stopTimer(deviceToken, at, opId, named, reason)
+        : client.stopTimer(deviceToken, at, opId, named);
+    const result = await send(entryId);
     if (entryId === undefined || result.ok || result.status !== 400) {
       return result;
     }
-    return await client.stopTimer(deviceToken, at, opId, undefined);
+    return await send(undefined);
   }
 
   /**
@@ -671,19 +816,23 @@ export class PendingTimerOps {
     deviceToken: string,
     client: PendingTimerClient,
     endedAt?: string,
+    /** Why Hi Day is ending it — see `StopReason`. */
+    reason?: StopReason,
   ): Promise<TrackingResult<TimeEntry>> {
     const at = endedAt ?? this.stampNow();
     const opId = randomUUID();
-    const answer = await this.settleFirst(deviceToken, client, () => this.queueStop(at, opId));
+    const answer = await this.settleFirst(deviceToken, client, () =>
+      this.queueStop(at, opId, reason),
+    );
     if (answer) return answer;
     // Named, as a queued stop is: the server may have closed it already —
     // after the device went quiet, say — and "whatever is running" would
     // then miss it and report the hours as lost.
     const current = this.running.read();
     const entryId = current ? serverEntryId(current) : undefined;
-    const result = await this.sendStop(client, deviceToken, endedAt, opId, entryId);
+    const result = await this.sendStop(client, deviceToken, endedAt, opId, entryId, reason);
     if (result.ok) this.setRunning(null);
-    return serverVerdict(result) === 'undecided' ? this.queueStop(at, opId) : result;
+    return serverVerdict(result) === 'undecided' ? this.queueStop(at, opId, reason) : result;
   }
 
   /**
@@ -707,6 +856,8 @@ export class PendingTimerOps {
      * carries a time.
      */
     endedAt?: string,
+    /** Why Hi Day is ending it — see `StopReason`. */
+    reason?: StopReason,
   ): Promise<TrackingResult<TimeEntry>> {
     const current = this.running.read();
     // Nothing is known to be running here, but the server may still hold
@@ -719,7 +870,7 @@ export class PendingTimerOps {
     const waiting = this.load();
     this.save([
       ...waiting,
-      this.stamp(stopOf(current, at, opId)),
+      this.stamp(stopOf(current, at, opId, reason)),
     ]);
     this.setRunning(null);
     const ended: TimeEntry = { ...current, endedAt: at };
@@ -734,8 +885,10 @@ export class PendingTimerOps {
     // Named for the same reason as a queued stop: a machine waking from a
     // long sleep finds its entry already closed by the server.
     const result = endedAt
-      ? await this.sendStop(client, deviceToken, endedAt, opId, serverEntryId(current))
-      : await client.pauseTimer(deviceToken, opId);
+      ? await this.sendStop(client, deviceToken, endedAt, opId, serverEntryId(current), reason)
+      : reason
+        ? await client.pauseTimer(deviceToken, opId, reason)
+        : await client.pauseTimer(deviceToken, opId);
     if (!result.ok) return { ok: true, data: ended, fromCache: true };
     // It landed, so the record written ahead of it has nothing left to do.
     this.save(this.load().filter((op) => op.opId !== opId));
@@ -748,12 +901,16 @@ export class PendingTimerOps {
    * main counts a queued action as a reply and resets the clock that
    * decides how stale the cache is.
    */
-  private queueStop(at: string, opId = randomUUID()): TrackingResult<TimeEntry> {
+  private queueStop(
+    at: string,
+    opId = randomUUID(),
+    reason?: StopReason,
+  ): TrackingResult<TimeEntry> {
     const current = this.running.read();
     if (!current) return { ok: false, message: 'No timer is currently running.' };
     this.save([
       ...this.load(),
-      this.stamp(stopOf(current, at, opId)),
+      this.stamp(stopOf(current, at, opId, reason)),
     ]);
     const entry = { ...current, endedAt: at };
     this.setRunning(null);

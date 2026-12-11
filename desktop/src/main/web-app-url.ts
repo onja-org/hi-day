@@ -16,7 +16,9 @@ export function resolveWebAppUrl(
   remembered: string | null,
   env: NodeJS.ProcessEnv = process.env,
 ): string | null {
-  if (env.DESKTOP_WEB_URL) return env.DESKTOP_WEB_URL;
+  // Dev builds only, like `DESKTOP_API_URL`: an installed app links to
+  // where its own server says the web app is.
+  if (!isPackaged && env.DESKTOP_WEB_URL) return env.DESKTOP_WEB_URL;
   if (remembered) return remembered;
   // No guessing from a packaged build: a wrong link in the tray is worse
   // than none, and it learns the real one at the next pairing.

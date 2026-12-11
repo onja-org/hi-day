@@ -21,4 +21,4 @@ The iPhone app (ADR-0040) is only useful when it's open. People mostly want to g
 
 - **Stops made elsewhere arrive late.** A stop made on the web, on the desktop, or by a daily or weekly limit reaches the Lock Screen and the widget only when the app next runs, because the backend doesn't send push notifications. Updating a Live Activity by push (APNs) is the follow-up if that matters in practice.
 - **Signing needs a real team.** Both targets carry the `group.io.hiday.app` App Group, so running on a device needs `DEVELOPMENT_TEAM` set, as before.
-- **Android** should follow the same shape: a foreground-service notification with a Stop action plus a widget, both going through its own queue.
+- **Android** follows the same shape (ADR-0045): an ordinary ongoing notification with Stop, not a foreground service, plus a widget, both going through its own queue.

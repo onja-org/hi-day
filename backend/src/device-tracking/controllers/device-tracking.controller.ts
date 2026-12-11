@@ -420,6 +420,7 @@ export class DeviceTrackingController {
               request.organisationId,
               dto.location,
             ),
+            stopReason: dto.reason,
           },
         ),
     );
@@ -473,7 +474,7 @@ export class DeviceTrackingController {
         request.organisationId,
         request.userId,
         request.deviceId,
-        { operationId: dto.opId },
+        { operationId: dto.opId, stopReason: dto.reason },
       ),
     );
   }

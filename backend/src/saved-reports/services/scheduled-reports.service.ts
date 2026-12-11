@@ -2,7 +2,6 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, IsNull, Not, Repository } from 'typeorm';
-import { AppEventsService } from '../../app-events/services/app-events.service';
 import { AuditLogService } from '../../audit-log/services/audit-log.service';
 import {
   buildAppsUrlsCsv,
@@ -28,7 +27,7 @@ import { resolveReportDateRange } from '../../common/report-date-range.util';
 import type { ReportDatePreset } from '../../common/report-date-range.util';
 import { isScheduleDue } from '../../common/report-schedule.util';
 import { isValidTimezone } from '../../common/timezone.util';
-import { addDaysToKey, zonedParts } from '../../common/zoned-time.util';
+import { zonedParts } from '../../common/zoned-time.util';
 import { MembershipRole } from '../../database/entities/membership-role.enum';
 import { Membership } from '../../database/entities/membership.entity';
 import { actsAsManager } from '../../common/manager-scope.util';
@@ -38,11 +37,8 @@ import { Project } from '../../database/entities/project.entity';
 import { SavedReport } from '../../database/entities/saved-report.entity';
 import { EmailService } from '../../email/services/email.service';
 import { MembershipsService } from '../../members/services/memberships.service';
+import { AppsUrlsReportService } from '../../reports/services/apps-urls-report.service';
 import { ManualTimeEditsService } from '../../reports/services/manual-time-edits.service';
-import {
-  UrlSessionsService,
-  unknownWebsiteLabel,
-} from '../../url-sessions/services/url-sessions.service';
 import { TimeEntriesService } from '../../time-entries/services/time-entries.service';
 import type { TimeEntryListItem } from '../../time-entries/services/time-entries.service';
 
@@ -52,10 +48,6 @@ const DEFAULT_TIMEZONE = 'UTC';
 function canSeeAnyone(membership: Membership): boolean {
   return membership.role === MembershipRole.ADMIN || actsAsManager(membership);
 }
-// The activity API answers one day at a time, so a range is capped.
-const APPS_URLS_MAX_DAYS = 31;
-// Member-days, so an "all" report can't fan out into thousands of queries.
-const APPS_URLS_MAX_MEMBER_DAYS = 200;
 
 export type ScheduledRunOutcome = 'sent' | 'skipped' | 'failed';
 
@@ -96,8 +88,7 @@ export class ScheduledReportsService {
     private readonly auditLogService: AuditLogService,
     @InjectRepository(Project)
     private readonly projects: Repository<Project>,
-    private readonly appEventsService: AppEventsService,
-    private readonly urlSessionsService: UrlSessionsService,
+    private readonly appsUrlsReportService: AppsUrlsReportService,
     private readonly manualTimeEditsService: ManualTimeEditsService,
   ) {}
 
@@ -257,8 +248,9 @@ export class ScheduledReportsService {
   }
 
   /**
-   * The Apps & URLs report, as the report page shows it: the owner's own app
-   * and website time for each day in the range, in the chosen projects.
+   * The Apps & URLs report, as the report page shows it: app and website
+   * time for each day in the range — the owner's own, or on "all" everyone
+   * the filters leave in — in the chosen projects.
    */
   private async buildAppsUrlsContent(
     report: SavedReport,
@@ -270,45 +262,21 @@ export class ScheduledReportsService {
   ): Promise<Buffer> {
     const { membership, organisationId } = report;
     const { filters, scope } = report.settings;
-    const userId = membership.userId;
 
-    const dateKeys: string[] = [];
-    for (let key = fromKey; key <= toKey; key = addDaysToKey(key, 1)) {
-      dateKeys.push(key);
-    }
-    if (dateKeys.length > APPS_URLS_MAX_DAYS) {
-      throw new Error(
-        `Choose a date range of ${APPS_URLS_MAX_DAYS} days or fewer.`,
-      );
-    }
-
-    // Same scoping as collectEntries: "all" only widens while the owner is
-    // still an admin or manager, and only to the members shown to them.
-    const ownName = membership.user.name ?? membership.user.email;
-    let members: { id: string | undefined; name: string }[] = [
-      { id: undefined, name: ownName },
-    ];
-    if (scope === 'all' && canSeeAnyone(membership)) {
-      const listed = await this.membershipsService.listActiveForOrganisation(
-        organisationId,
-        userId,
-      );
-      members = listed
-        .filter(
-          (member) =>
-            (filters.memberIds.length === 0 ||
-              filters.memberIds.includes(member.id)) &&
-            (filters.teamIds.length === 0 ||
-              member.teamIds.some((id) => filters.teamIds.includes(id))),
-        )
-        .map((member) => ({
-          id: member.id,
-          name: member.name ?? member.email,
-        }));
-    }
-    if (dateKeys.length * members.length > APPS_URLS_MAX_MEMBER_DAYS) {
-      throw new Error('Choose a shorter date range or fewer members.');
-    }
+    // One load for everyone and the whole range. "all" only widens while
+    // the owner is still an admin or manager, like collectEntries; the
+    // service also keeps it to the members shown to them.
+    const reportItems = await this.appsUrlsReportService.build(
+      organisationId,
+      membership.userId,
+      {
+        from: fromKey,
+        to: toKey,
+        scope: scope === 'all' && canSeeAnyone(membership) ? 'all' : 'me',
+        memberIds: filters.memberIds,
+        teamIds: filters.teamIds,
+      },
+    );
 
     const projects = await this.projects.find({
       where: {
@@ -324,54 +292,15 @@ export class ScheduledReportsService {
       filters.projectIds.length === 0 ||
       (projectId !== null && filters.projectIds.includes(projectId));
 
-    const items: AppsUrlsItem[] = [];
-    for (const member of members) {
-      for (const date of dateKeys) {
-        const [apps, urls] = await Promise.all([
-          member.id === undefined
-            ? this.appEventsService.getMyDay(organisationId, userId, date)
-            : this.appEventsService.getDayForMembership(
-                organisationId,
-                userId,
-                member.id,
-                date,
-              ),
-          this.urlSessionsService.getDayGroupedByUrl(
-            organisationId,
-            userId,
-            date,
-            {},
-            member.id,
-          ),
-        ]);
-        for (const bucket of apps.buckets) {
-          for (const item of bucket.items) {
-            if (!included(item.projectId)) continue;
-            items.push({
-              dateKey: date,
-              projectName: projectName(item.projectId),
-              memberName: member.name,
-              label: item.appName,
-              seconds: item.secondsSpent,
-            });
-          }
-        }
-        for (const bucket of urls.buckets) {
-          for (const page of bucket.pages) {
-            if (!included(page.projectId)) continue;
-            items.push({
-              dateKey: date,
-              projectName: projectName(page.projectId),
-              memberName: member.name,
-              label: page.urlUnknown
-                ? unknownWebsiteLabel(page.browser)
-                : page.host,
-              seconds: page.activeMs / 1000,
-            });
-          }
-        }
-      }
-    }
+    const items: AppsUrlsItem[] = reportItems
+      .filter((item) => included(item.projectId))
+      .map((item) => ({
+        dateKey: item.dateKey,
+        projectName: projectName(item.projectId),
+        memberName: item.memberName,
+        label: item.label,
+        seconds: item.seconds,
+      }));
 
     const table = buildAppsUrlsTable(
       items,

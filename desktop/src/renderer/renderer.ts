@@ -2,9 +2,12 @@ import {
   awaySeconds,
   decideOnReturn,
   discardStartedAt,
+  idleStoppedAt,
   keepStartedAt,
 } from "./idle-hold.js";
 import { reminderMessage } from "./reminder-message.js";
+import { appStopMessage, recoveredTimerCopy } from "./app-stop.js";
+import { offersKeepFromReminder, stopReasonMessage } from "./stop-reason.js";
 import { refusedTimeNotice } from "./refused-time-notice.js";
 
 export {};
@@ -617,6 +620,15 @@ const reminderBannerMessage = document.getElementById(
   "reminder-banner-message",
 )!;
 const reminderStartButton = document.getElementById("reminder-start-button")!;
+const reminderKeepButton = document.getElementById(
+  "reminder-keep-button",
+) as HTMLButtonElement;
+/** The idle stop "I was working, keep that time" would take back, while offered. */
+let reminderKeepStop: {
+  at: string;
+  projectId: string | null;
+  taskId: string | null;
+} | null = null;
 const reminderDismissButton = document.getElementById(
   "reminder-dismiss-button",
 )!;
@@ -781,10 +793,14 @@ function showTrackingError(message: string): void {
   trackingError.hidden = false;
   // The compact bar has no room for it — open the full window instead.
   setCompact(false);
-  // And bring that window forward: a refusal can only arrive while it is
-  // hidden if the action came from outside it, and an error nobody can
-  // see is an error nobody reads.
-  void window.api.windowControls.show();
+  // And make sure it is seen: a refusal can only arrive while the window is
+  // hidden if the action came from outside it, and an error nobody can see
+  // is an error nobody reads. A notification for someone busy elsewhere;
+  // the window comes forward only if they have stepped away.
+  void window.api.windowControls.surface({
+    title: "Hi Day couldn't do that",
+    body: message,
+  });
 }
 
 async function callTracking<T>(
@@ -927,10 +943,23 @@ const timerBlockedResume = document.getElementById(
   "timer-blocked-resume",
 ) as HTMLButtonElement;
 
-function showTimerBlocked(message: string, offerResume = false): void {
+/**
+ * `getAttention` is false where the caller reaches the person another way
+ * (`showTimerStoppedByLimit` goes through main's stop alert).
+ */
+function showTimerBlocked(
+  message: string,
+  offerResume = false,
+  getAttention = true,
+): void {
   setMode("full", true);
   // Resizing alone leaves a hidden window hidden — see `showTrackingError`.
-  void window.api.windowControls.show();
+  if (getAttention) {
+    void window.api.windowControls.surface({
+      title: timerBlockedTitle.textContent ?? "Hi Day",
+      body: message,
+    });
+  }
   timerBlockedMessage.textContent = message;
   timerBlockedResume.hidden = !offerResume;
   timerBlocked.hidden = false;
@@ -970,8 +999,11 @@ function showTimerStoppedByLimit(limit: {
     `you tracked is saved. You can track again ${resets}.`;
 
   timerBlockedTitle.textContent = "Your timer has stopped";
-  showTimerBlocked(body);
-  void window.api.trackingAlert(body);
+  showTimerBlocked(body, false, false);
+  void window.api.trackingAlert(
+    body,
+    limit.kind === "daily" ? "daily_limit" : "weekly_limit",
+  );
 }
 
 function clearTrackingError(): void {
@@ -1096,6 +1128,9 @@ function setRunning(entry: TimeEntry | null): void {
   runningStateVersion++;
   // Running again, whoever started it: the stop it explained is over.
   if (entry && !entry.endedAt && !entry.pausedAt) stoppedNotice.hidden = true;
+  // No longer running, however it stopped: "You're now tracking time" is
+  // out of date, and it sat over the idle question that took its place.
+  if (!entry || entry.endedAt || entry.pausedAt) autoStartNotice.hidden = true;
   const previous = runningEntry;
   if ((entry?.id ?? null) !== (previous?.id ?? null)) {
     // The ended entry's time stays as this device counted it, so stopping
@@ -1257,8 +1292,13 @@ function showIdleBanner(hold: IdleHold): void {
   updateIdleStats(hold);
   idlePrompt.hidden = false;
   // Needs an answer, so it can't wait behind the compact bar or in the tray.
+  // It waits in the window: someone already back at work elsewhere gets a
+  // notification rather than having the window take their focus.
   setCompact(false);
-  void window.api.windowControls.show();
+  void window.api.windowControls.surface({
+    title: "Were you working?",
+    body: "Hi Day noticed you were away. Open it to keep or discard that time.",
+  });
 }
 
 function hideIdleBanner(): void {
@@ -1269,17 +1309,42 @@ function hideIdleBanner(): void {
 }
 
 /**
+ * When a stop happened, as the person reads the time. The day too when it
+ * was not today: a shutdown last night is said the next morning, and a
+ * stop last night can be what a morning reminder is about.
+ */
+function stopTimeLabel(atIso: string): string {
+  const at = new Date(atIso);
+  const time = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (at.toDateString() === new Date().toDateString()) return time;
+  return `${time} on ${at.toLocaleDateString([], { weekday: "long" })}`;
+}
+
+window.api.tracking.onAppStopped((notice) => {
+  setRunning(null);
+  showTimerStoppedNotice(appStopMessage(notice.reason, stopTimeLabel(notice.at)));
+});
+
+/** Why Hi Day stopped the timer as it went away last time, if it did. */
+async function showAppStopNotice(): Promise<void> {
+  const notice = await window.api.tracking.appStopNotice().catch(() => null);
+  if (!notice) return;
+  showTimerStoppedNotice(appStopMessage(notice.reason, stopTimeLabel(notice.at)));
+}
+
+/**
  * Auto-subtract stopped the timer while nobody was watching — after a long
  * sleep the person is often still at the lock screen when this runs. So it
- * stays until dismissed or the timer runs again, and brings the window
- * forward in full: the passing eight-second line, in a window that may be
- * in the tray, left a stopped timer with no explanation.
+ * stays until dismissed or the timer runs again, shown in full: the passing
+ * eight-second line, in a window that may be in the tray, left a stopped
+ * timer with no explanation. Someone back at the keyboard elsewhere gets a
+ * notification; the window comes forward for someone still away.
  */
 function showTimerStoppedNotice(message: string): void {
   stoppedNoticeMessage.textContent = message;
   stoppedNotice.hidden = false;
   setCompact(false);
-  void window.api.windowControls.show();
+  void window.api.windowControls.surface({ title: "Timer stopped", body: message });
 }
 
 function showIdleNotice(message: string): void {
@@ -1323,15 +1388,20 @@ async function checkIdle(): Promise<void> {
   // coming back carries on as if nobody had left.
   if (idleSeconds < thresholdSeconds) return;
 
-  const idleStartedAtIso = new Date(
-    Date.now() + serverOffsetMs - idleSeconds * 1000,
-  ).toISOString();
+  // Stopped while the idle reading was on its way: nothing left to end.
+  if (!runningEntry) return;
+  // Never before the running entry began — see `idleStoppedAt`.
+  const idleStartedAtIso = idleStoppedAt(
+    Date.now() + serverOffsetMs,
+    idleSeconds,
+    runningEntry.startedAt,
+  );
 
   if (idlePolicy.handling === "auto_subtract") {
     if (idleHandled) return;
     idleHandled = true;
     const result = await callTracking(() =>
-      window.api.tracking.stop(idleStartedAtIso),
+      window.api.tracking.stop(idleStartedAtIso, "idle"),
     );
     if (result.ok) {
       setRunning(null);
@@ -1368,7 +1438,7 @@ async function holdAtTimeout(idleStartedAt: string): Promise<void> {
   await window.api.idle.setHold(hold);
   idleHold = hold;
 
-  const result = await callTracking(() => window.api.tracking.stop(idleStartedAt));
+  const result = await callTracking(() => window.api.tracking.stop(idleStartedAt, "idle"));
   if (!result.ok) {
     idleHold = null;
     await window.api.idle.clearHold();
@@ -1435,6 +1505,13 @@ async function settleIdleHoldOnce(): Promise<void> {
     : ((await window.api.idle.markReturned(new Date().toISOString())) ?? stored);
 
   if (!idlePolicy) await loadIdlePolicy();
+  // With idle handling off there is no idle time to keep or discard: main
+  // ended the entry at the sleep itself, and all that is left is to say so.
+  if (idlePolicy?.handling === "off" && hold.reason === "sleep") {
+    await window.api.idle.clearHold();
+    showTimerStoppedNotice(appStopMessage("sleep", stopTimeLabel(hold.idleStartedAt)));
+    return;
+  }
   // With no policy to measure against, asking is the one choice that loses nothing.
   const decision = idlePolicy
     ? decideOnReturn(hold, idlePolicy, Date.now())
@@ -1915,7 +1992,10 @@ function showProjectsChangeBanner(enabled: boolean): void {
   // The banner lives in the tracking view, which the smaller sizes hide.
   setMode("full", true);
   projectsChangeBanner.hidden = false;
-  void window.api.windowControls.show();
+  void window.api.windowControls.surface({
+    title: projectsChangeTitle.textContent,
+    body: projectsChangeMessage.textContent,
+  });
 }
 
 projectsChangeOkButton.addEventListener("click", () => {
@@ -2568,6 +2648,10 @@ async function runInitTracking(): Promise<void> {
   // question nobody has answered.
   await settleIdleHold();
 
+  // A stop Hi Day made itself as it went away last time — an update
+  // restart or a shutdown — said before anything else can start a timer.
+  await showAppStopNotice();
+
   // Turning the machine on starts the timer, for someone who asked for
   // that in Preferences. After the question above, which comes first.
   await autoStartTimerIfDue();
@@ -2602,7 +2686,34 @@ async function runInitTracking(): Promise<void> {
  */
 function hideTrackingReminder(): void {
   reminderBanner.hidden = true;
+  reminderKeepStop = null;
 }
+
+/**
+ * "I was working, keep that time": starts again from where the idle stop
+ * ended the entry, on the same work, with the whole gap sent as idle time
+ * kept — the same flag an idle Keep sets, which admins see on the entry.
+ */
+reminderKeepButton.addEventListener("click", () => {
+  const stop = reminderKeepStop;
+  hideTrackingReminder();
+  if (!stop) return;
+  const idleSeconds = Math.max(
+    0,
+    Math.round((Date.now() + serverOffsetMs - Date.parse(stop.at)) / 1000),
+  );
+  void (async () => {
+    const result = await callTracking(() =>
+      window.api.tracking.start(stop.projectId, stop.taskId, stop.at, idleSeconds),
+    );
+    if (!result.ok) {
+      handleTrackingFailure(result);
+      return;
+    }
+    setRunning(result.data);
+    await refreshStatus(true);
+  })();
+});
 
 reminderDismissButton.addEventListener("click", hideTrackingReminder);
 reminderStartButton.addEventListener("click", () => {
@@ -2631,10 +2742,20 @@ window.api.windowControls.onTrackingReminder((reminder) => {
   // The banner lives in the tracking view, which the smaller sizes
   // hide; centred, because growing from a corner runs off screen.
   setMode("full", true);
+  // Why the timer stopped, when Hi Day stopped it, before anything else.
+  const lastStop = reminder.lastStop ?? null;
+  // The reminder now says why; the stopped banner saying it too would
+  // put the same sentence on screen twice.
+  if (lastStop) stoppedNotice.hidden = true;
   reminderBannerMessage.textContent = reminderMessage({
     ...reminder,
     trackedTodaySeconds: todayTotalSeconds(),
+    ...(lastStop
+      ? { stoppedBecause: stopReasonMessage(lastStop, stopTimeLabel(lastStop.at)) }
+      : {}),
   });
+  reminderKeepStop = lastStop && offersKeepFromReminder(lastStop) ? lastStop : null;
+  reminderKeepButton.hidden = reminderKeepStop === null;
   reminderBanner.hidden = false;
   // Again now the resize is done: main raises before any of this runs,
   // and going full drops the always-on-top the smaller views hold.
@@ -2654,6 +2775,10 @@ const syncDrainingTitleUploading = document.getElementById(
 const syncDrainingTitleClosing = document.getElementById(
   "sync-draining-title-closing",
 )!;
+const syncDrainingTitleLeft = document.getElementById(
+  "sync-draining-title-left",
+)!;
+const syncDrainingLeft = document.getElementById("sync-draining-left")!;
 const syncDrainingClose = document.getElementById(
   "sync-draining-close",
 ) as HTMLButtonElement;
@@ -2670,7 +2795,7 @@ const syncDrainingClose = document.getElementById(
  * goes up on the next launch.
  */
 function showSyncDraining(
-  progress: { remaining: number; secondsLeft: number } | null,
+  progress: { remaining: number; secondsLeft: number; leftForNextLaunch?: boolean } | null,
 ): void {
   if (progress === null) {
     syncDrainingDialog.hidden = true;
@@ -2678,15 +2803,22 @@ function showSyncDraining(
   }
 
   const { remaining, secondsLeft } = progress;
-  const uploading = remaining > 0;
+  // Time is up with records still here: they wait on this computer for the
+  // next launch, and the person has to know to open Hi Day again.
+  const left = progress.leftForNextLaunch === true && remaining > 0;
+  const uploading = remaining > 0 && !left;
   syncDrainingTitleUploading.hidden = !uploading;
-  syncDrainingTitleClosing.hidden = uploading;
+  syncDrainingTitleClosing.hidden = remaining > 0;
+  syncDrainingTitleLeft.hidden = !left;
   syncDrainingBody.hidden = !uploading;
-  syncDrainingSaving.hidden = uploading;
-  syncDrainingCount.hidden = !uploading;
-  syncDrainingCount.textContent = uploading
-    ? `Remaining records: ${remaining}`
-    : "";
+  syncDrainingSaving.hidden = remaining > 0;
+  syncDrainingLeft.hidden = !left;
+  syncDrainingCount.hidden = remaining === 0;
+  syncDrainingCount.textContent = left
+    ? `${remaining} ${remaining === 1 ? "record is" : "records are"} still waiting to upload.`
+    : uploading
+      ? `Remaining records: ${remaining}`
+      : "";
   // Only while something is actually being waited on. With nothing to
   // send the dialog is gone in a moment, and counting down to it would
   // be theatre.
@@ -2723,6 +2855,7 @@ const syncBacklogBanner = document.getElementById("sync-backlog")!;
  * banners: this one asks the person to do something.
  */
 const syncBacklogDialog = document.getElementById("sync-backlog-dialog")!;
+const syncBacklogBody = document.getElementById("sync-backlog-body")!;
 const syncBacklogClose = document.getElementById(
   "sync-backlog-close",
 ) as HTMLButtonElement;
@@ -2736,26 +2869,52 @@ const syncBacklogClose = document.getElementById(
  */
 let syncBacklogRaised = false;
 
+/** The warning's text, held until the person is looking at the window. */
+let syncBacklogPending: string | null = null;
+
+function openSyncBacklogDialog(message: string): void {
+  syncBacklogPending = null;
+  syncBacklogRaised = true;
+  syncBacklogBody.textContent = message;
+  // The smaller views have no room for a dialog, and growing from a
+  // corner runs it off screen — same treatment as the other two.
+  setMode("full", true);
+  syncBacklogDialog.hidden = false;
+  syncBacklogClose.focus();
+}
+
+/**
+ * Main sends this only once the timer has stopped with data still waiting
+ * (never while it runs), and the count as it changes.
+ *
+ * Shown in the window only: it never brings the window forward itself.
+ * Doing that made Hi Day take over the screen every time an unreliable
+ * connection dropped. Getting someone's attention while the window is out
+ * of sight is main's job, through the same rules as update notices. The
+ * dialog waits until the window is being looked at.
+ */
 function showSyncBacklog(message: string | null): void {
   syncBacklogBanner.textContent = message ?? "";
   syncBacklogBanner.hidden = !message;
 
   if (!message) {
     syncBacklogRaised = false;
+    syncBacklogPending = null;
     syncBacklogDialog.hidden = true;
     return;
   }
-  if (syncBacklogRaised) return;
-  syncBacklogRaised = true;
-  // The smaller views have no room for a dialog, and growing from a
-  // corner runs it off screen — same treatment as the other two.
-  setMode("full", true);
-  syncBacklogDialog.hidden = false;
-  syncBacklogClose.focus();
-  // Raise the window: a warning behind other windows is one nobody reads,
-  // which is the whole reason this is a dialog and not only a banner.
-  void window.api.windowControls.show();
+  if (syncBacklogRaised) {
+    // Already up: keep the count it shows current.
+    syncBacklogBody.textContent = message;
+    return;
+  }
+  if (document.hasFocus()) openSyncBacklogDialog(message);
+  else syncBacklogPending = message;
 }
+
+window.addEventListener("focus", () => {
+  if (syncBacklogPending !== null) openSyncBacklogDialog(syncBacklogPending);
+});
 
 syncBacklogClose.addEventListener("click", () => {
   // Dismisses the interruption only. The banner stays until the data
@@ -2805,6 +2964,7 @@ const recoveredTimerPrompt = document.getElementById("recovered-timer")!;
 const recoveredTimerMessage = document.getElementById(
   "recovered-timer-message",
 )!;
+const recoveredTimerTitle = document.getElementById("recovered-timer-title")!;
 const recoveredTimerKeep = document.getElementById(
   "recovered-timer-keep",
 ) as HTMLButtonElement;
@@ -2827,9 +2987,9 @@ async function askAboutRecoveredTimer(): Promise<void> {
   });
   const minutes = Math.max(1, Math.round(recovered.silentForMs / 60_000));
   setMode("full", true);
-  recoveredTimerMessage.textContent =
-    `Your timer was still running when Hi Day stopped, at ${at}. ` +
-    `Were you still working for the ${minutes} minute${minutes === 1 ? "" : "s"} since then?`;
+  const copy = recoveredTimerCopy(recovered.reason, at, minutes);
+  recoveredTimerTitle.textContent = copy.title;
+  recoveredTimerMessage.textContent = copy.message;
   recoveredTimerPrompt.hidden = false;
   recoveredTimerKeep.focus();
 }

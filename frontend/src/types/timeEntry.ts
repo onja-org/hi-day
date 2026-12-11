@@ -75,6 +75,22 @@ export type TimeEntryListItem = TimeEntry & {
    */
   idleSeconds?: number | null;
   /**
+   * How long after the time it claims the server first heard of this
+   * entry's time, or null when it heard in good time. Set for desktop time
+   * tracked offline, and for times sent straight to the API with a device
+   * token, which the server can't tell apart. Shown so an admin can
+   * look, not as proof of anything. Optional so a response from a backend
+   * that predates it reads as "heard in good time".
+   */
+  reportedLateSeconds?: number | null;
+  /**
+   * Why Hi Day ended this entry when the person did not — "idle", "sleep",
+   * "daily_limit", "no_contact", "page_no_contact"… — or null when the
+   * person stopped it. Optional so a response from a backend that predates
+   * it reads as "stopped by the person".
+   */
+  stopReason?: string | null;
+  /**
    * Whether activity is recorded for this entry's member right now. Lets a
    * null `activePercentage` say *why* it is blank — "Activity not recorded"
    * rather than a bare dash — without claiming 0%. Optional so a response
@@ -107,7 +123,29 @@ export type CurrentTimeEntry = {
   now: string;
   /** Present on the one poll that ends a timer for crossing a limit. */
   limitReached?: { kind: "daily" | "weekly"; limitHours: number };
+  /** The web timer the server stopped while this page was quiet, until the
+   * person answers or a timer starts some other way. Optional so a backend
+   * that predates it reads as "nothing to ask". */
+  cutWhileAway?: CutWhileAway | null;
 };
+
+/** "Your timer stopped while Hi Day lost contact with this page" (ADR-0028). */
+export type CutWhileAway = {
+  entryId: string;
+  startedAt: string;
+  /** Where the timer was stopped: the page's last contact. */
+  endedAt: string;
+  projectId: string | null;
+  taskId: string | null;
+  /** The server's clock as it asked. Discard starts again from the first one
+   * the page saw, so it's sent back with the answer. */
+  returnedAt: string;
+  /** Keep and Discard are offered only on the day the timer stopped; after
+   * that the page only says what happened. */
+  canKeep: boolean;
+};
+
+export type CutWhileAwayAnswer = "keep" | "discard";
 
 export type GetCurrentTimeEntryResult =
   | { ok: true; data: CurrentTimeEntry }

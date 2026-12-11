@@ -7,12 +7,13 @@ import { useAppsUrlsReportData } from "@/hooks/useAppsUrlsReportData";
 import { useActiveMembers } from "@/hooks/useActiveMembers";
 import { useCanViewOthers } from "@/hooks/useCanViewOthers";
 import { useCurrentOrganisation } from "@/hooks/useCurrentOrganisation";
-import { useMyProfile } from "@/hooks/useMyProfile";
+import { useOrganisationTeams } from "@/hooks/useOrganisationTeams";
 import { useProjectsEnabled } from "@/hooks/useProjectsEnabled";
 import { useProjects } from "@/hooks/useProjects";
 import { useSavedReportPersist } from "@/hooks/useSavedReportPersist";
 import { useTimeActivityReportControls } from "@/hooks/useTimeActivityReportControls";
-import { APPS_URLS_GROUPINGS, APPS_URLS_MAX_DAYS, APPS_URLS_MAX_MEMBER_DAYS, appsUrlsColumns } from "@/lib/appsUrlsReportConfig";
+import { APPS_URLS_GROUPINGS, appsUrlsColumns } from "@/lib/appsUrlsReportConfig";
+import { appsUrlsRangeError } from "@/lib/appsUrlsRangeError";
 import { buildAppsUrlsRows } from "@/lib/buildAppsUrlsRows";
 import { buildReportTableAttachment } from "@/lib/buildReportTableAttachment";
 import { collectAppsUrlsItems } from "@/lib/collectAppsUrlsItems";
@@ -24,7 +25,7 @@ import { formatReportRange } from "@/lib/formatReportRange";
 import { reportTableToPdf } from "@/lib/reportTableToPdf";
 import { sendReportFile } from "@/lib/sendReportFile";
 import { dateKeyInZone } from "@/lib/timezone";
-import type { AppsUrlsGrouping, AppsUrlsMember } from "@/types/appsUrlsReport";
+import type { AppsUrlsGrouping, AppsUrlsReportQuery } from "@/types/appsUrlsReport";
 import type { SavedReport } from "@/types/savedReport";
 import type { SendReportInput } from "@/types/sendReport";
 import { AppsUrlsReportBody } from "./AppsUrlsReportBody";
@@ -64,37 +65,34 @@ export function AppsUrlsReportPage({ organisationId, savedReport }: AppsUrlsRepo
   const projectsEnabled = useProjectsEnabled();
   const projectsQuery = useProjects(organisationId, { status: "all" });
   const projects = projectsQuery.data ?? [];
-  const profile = useMyProfile().data;
   const canViewOthers = useCanViewOthers();
   const isAll = canViewOthers && scope === "all";
+  // Only for the Filter's choices: the report itself is loaded for everyone in one request.
   const membersQuery = useActiveMembers(organisationId, { enabled: isAll });
+  const teamsQuery = useOrganisationTeams(organisationId, { enabled: isAll });
 
-  const myName = profile?.name ?? profile?.email ?? "-";
-  const members = useMemo<AppsUrlsMember[]>(
-    () =>
-      isAll
-        ? (membersQuery.data ?? []).map((member) => ({
-            key: member.id,
-            membershipId: member.id,
-            name: member.name ?? member.email,
-          }))
-        : [{ key: "me", membershipId: undefined, name: myName }],
-    [isAll, membersQuery.data, myName],
+  const fromKey = dateKeyInZone(range.from, zone);
+  const toKey = dateKeyInZone(range.to, zone);
+  const rangeError = appsUrlsRangeError(listDayKeys(fromKey, toKey).length);
+  const reportQuery = useMemo<AppsUrlsReportQuery>(
+    () => ({
+      from: fromKey,
+      to: toKey,
+      scope: isAll ? "all" : "me",
+      memberIds: isAll ? filters.memberIds : [],
+      teamIds: isAll ? filters.teamIds : [],
+    }),
+    [fromKey, toKey, isAll, filters.memberIds, filters.teamIds],
   );
-
-  const dateKeys = listDayKeys(dateKeyInZone(range.from, zone), dateKeyInZone(range.to, zone));
-  const tooLong = dateKeys.length > APPS_URLS_MAX_DAYS || (isAll && dateKeys.length * members.length > APPS_URLS_MAX_MEMBER_DAYS);
-  const { appDays, urlDays, isLoading, error } = useAppsUrlsReportData(
+  const { items: reportItems, isLoading, error } = useAppsUrlsReportData(
     organisationId,
-    dateKeys,
-    members,
-    !tooLong && !organisationQuery.isLoading && !(isAll && membersQuery.isLoading),
+    reportQuery,
+    !rangeError && !organisationQuery.isLoading,
   );
 
-  const items =
-    appDays && urlDays
-      ? filterAppsUrlsItems(collectAppsUrlsItems(appDays, urlDays, projects), projectsEnabled ? filters.projectIds : [], search, projectsEnabled)
-      : undefined;
+  const items = reportItems
+    ? filterAppsUrlsItems(collectAppsUrlsItems(reportItems, projects), projectsEnabled ? filters.projectIds : [], search, projectsEnabled)
+    : undefined;
   // A report saved while Projects were on may still be grouped by project.
   const activeGrouping = projectsEnabled || grouping !== "project" ? grouping : "date";
   const rows = items ? buildAppsUrlsRows(items, activeGrouping, projectsEnabled) : undefined;
@@ -154,6 +152,10 @@ export function AppsUrlsReportPage({ organisationId, savedReport }: AppsUrlsRepo
             filters={filters}
             onChange={setFilters}
             projectOptions={projects.map((project) => ({ id: project.id, name: project.name }))}
+            memberOptions={
+              isAll ? (membersQuery.data ?? []).map((member) => ({ id: member.id, name: member.name ?? member.email })) : undefined
+            }
+            teamOptions={isAll ? teamsQuery.data : undefined}
           />
         </div>
       </div>
@@ -167,12 +169,8 @@ export function AppsUrlsReportPage({ organisationId, savedReport }: AppsUrlsRepo
         />
       )}
 
-      {tooLong && <ErrorMessage message={
-            isAll
-              ? "Choose a shorter date range: the All tab fetches every member's days."
-              : `Choose a date range of ${APPS_URLS_MAX_DAYS} days or fewer.`
-          } />}
-      <ReportStatus isLoading={isLoading || organisationQuery.isLoading || (isAll && membersQuery.isLoading)} error={error ?? membersQuery.error} />
+      {rangeError && <ErrorMessage message={rangeError} />}
+      <ReportStatus isLoading={isLoading || organisationQuery.isLoading} error={error} />
       {rows && (
         <AppsUrlsReportBody
           rows={rows}

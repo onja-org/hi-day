@@ -25,7 +25,7 @@ const FAST_POLL_MS = 50;
 function rendererScript(pollMs: number, idlePollMs: number): string {
   // The renderer is a module in the app but is eval'd as a plain script
   // here, so its local imports are inlined rather than resolved.
-  const imported = ['reminder-message.ts', 'refused-time-notice.ts', 'idle-hold.ts']
+  const imported = ['reminder-message.ts', 'refused-time-notice.ts', 'idle-hold.ts', 'app-stop.ts', 'stop-reason.ts']
     .map((file) => readFileSync(join(RENDERER_DIR, file), 'utf8').replace(/^export /gm, ''))
     .join('\n');
   const source =
@@ -33,7 +33,9 @@ function rendererScript(pollMs: number, idlePollMs: number): string {
     readFileSync(join(RENDERER_DIR, 'renderer.ts'), 'utf8')
       .replace(/^import .*from "\.\/reminder-message\.js";$/m, '')
       .replace(/^import .*from "\.\/refused-time-notice\.js";$/m, '')
-      .replace(/^import \{[^}]*\} from "\.\/idle-hold\.js";$/m, '');
+      .replace(/^import \{[^}]*\} from "\.\/idle-hold\.js";$/m, '')
+      .replace(/^import .*from "\.\/app-stop\.js";$/m, '')
+      .replace(/^import .*from "\.\/stop-reason\.js";$/m, '');
   const fastSource = source
     .replace(
       'const STATUS_POLL_INTERVAL_MS = 15_000;',
@@ -104,6 +106,14 @@ interface Scenario {
   autoStartDue?: boolean;
   /** Screenshots on, on Wayland, where the grant behind them is per screen setup. */
   waylandScreenshots?: boolean;
+  /** A stop main made itself as it went away last time, still to be explained. */
+  appStopNotice?: { reason: 'update' | 'shutdown' | 'crash'; at: string };
+  /**
+   * How far back the server dates the first plain Start. Zero unless a test says
+   * otherwise; an idle test wants a timer that has been running a while,
+   * or its idle stretch reaches back before the timer began.
+   */
+  startedMinutesAgo?: number;
 }
 
 function launch(scenario: Scenario) {
@@ -153,8 +163,12 @@ function launch(scenario: Scenario) {
     timerNotices: [] as string[],
     /** How many times the renderer asked main to bring the window forward. */
     shows: 0,
+    /** Prompts the renderer asked main to get attention for (notify if busy, raise if away). */
+    surfaces: [] as { title: string; body: string }[],
     /** The backdated start each start asked for, in order — undefined for "now". */
     startedAt: [] as (string | undefined)[],
+    /** Idle seconds sent with each start: a Keep's way of flagging the gap for admins. */
+    startedIdleSeconds: [] as (number | undefined)[],
     /** The backdated end each stop asked for, in order. */
     stoppedAt: [] as (string | undefined)[],
   };
@@ -168,6 +182,7 @@ function launch(scenario: Scenario) {
   const screensChangedListeners: (() => void)[] = [];
   let heldIdle = scenario.storedHold ?? null;
   const wakeListeners: (() => void)[] = [];
+  const appStoppedListeners: ((notice: { reason: 'sleep'; at: string }) => void)[] = [];
   const entry = {
     id: 'e1',
     projectId: PROJECT.id as string | null,
@@ -180,11 +195,14 @@ function launch(scenario: Scenario) {
   let running: typeof entry | null = scenario.runningElsewhere ? entry : null;
   let entrySeq = 1;
   const reopenListeners: (() => void)[] = [];
-  const reminderListeners: ((message: string) => void)[] = [];
+  // `unknown`: the older tests pass a bare string, the newer the reminder
+  // main really sends.
+  const reminderListeners: ((reminder: unknown) => void)[] = [];
   const closeRequestListeners: (() => void)[] = [];
   const trayToggleListeners: (() => void)[] = [];
   const trayTrackProjectListeners: ((projectId: string) => void)[] = [];
   const traySignOutListeners: (() => void)[] = [];
+  const syncBacklogListeners: ((message: string | null) => void)[] = [];
   const completed: {
     id: string;
     projectId: string | null;
@@ -261,7 +279,12 @@ function launch(scenario: Scenario) {
         return ok(scenario.projects ?? [PROJECT]);
       },
       listTasks: () => ok({ tasks: [] }),
-      start: (projectId: string | null, _taskId?: string | null, startedAt?: string) => {
+      start: (
+        projectId: string | null,
+        _taskId?: string | null,
+        startedAt?: string,
+        idleSeconds?: number,
+      ) => {
         if (server.refuseStarts) {
           return Promise.resolve({
             ok: false,
@@ -272,13 +295,19 @@ function launch(scenario: Scenario) {
         calls.start += 1;
         calls.startedWith.push(projectId);
         calls.startedAt.push(startedAt);
+        calls.startedIdleSeconds.push(idleSeconds);
         const started = {
           ...entry,
           projectId,
           id: `e${++entrySeq}`,
           // Honoured as the backend honours it: a Keep asks to start again
           // back where input stopped, so the entry really is minutes old.
-          startedAt: startedAt ?? new Date(now()).toISOString(),
+          startedAt:
+            startedAt ??
+            // The first Start only: later ones are the person starting again.
+            new Date(
+              now() - (calls.start === 1 ? (scenario.startedMinutesAgo ?? 0) : 0) * MINUTE_MS,
+            ).toISOString(),
         };
         if (!server.revoked) running = started;
         // An offline start is queued and answered from here, with the time
@@ -347,6 +376,10 @@ function launch(scenario: Scenario) {
       // its own tests.
       syncBacklog: () => Promise.resolve(null),
       recoveredTimer: () => Promise.resolve(null),
+      appStopNotice: () => Promise.resolve(scenario.appStopNotice ?? null),
+      onAppStopped: (listener: (notice: { reason: 'sleep'; at: string }) => void) => {
+        appStoppedListeners.push(listener);
+      },
       answerRecoveredTimer: () => Promise.resolve(),
       entriesBetween: () => ok(completed),
       // The server's overlap-aware totals; these scenarios never overlap, so
@@ -426,6 +459,10 @@ function launch(scenario: Scenario) {
         calls.shows += 1;
         return Promise.resolve();
       },
+      surface: (copy: { title: string; body: string }) => {
+        calls.surfaces.push(copy);
+        return Promise.resolve();
+      },
       timerNotice: (body: string) => {
         calls.timerNotices.push(body);
         return Promise.resolve();
@@ -438,7 +475,9 @@ function launch(scenario: Scenario) {
       onScreensChanged: (listener: () => void) => {
         screensChangedListeners.push(listener);
       },
-      onSyncBacklog: () => {},
+      onSyncBacklog: (listener: (message: string | null) => void) => {
+        syncBacklogListeners.push(listener);
+      },
       // The quit drain has its own tests; nothing is uploading here.
       onSyncDraining: () => {},
       closeSyncDraining: () => {},
@@ -451,7 +490,7 @@ function launch(scenario: Scenario) {
       onTraySignOut: (listener: () => void) => {
         traySignOutListeners.push(listener);
       },
-      onTrackingReminder: (listener: (message: string) => void) => {
+      onTrackingReminder: (listener: (reminder: unknown) => void) => {
         reminderListeners.push(listener);
       },
       onReopened: (listener: () => void) => {
@@ -492,6 +531,14 @@ function launch(scenario: Scenario) {
     calls,
     server,
     timerSeconds,
+    /** Main's upload warning: its text, or null once everything has gone up. */
+    syncBacklog: (message: string | null) =>
+      syncBacklogListeners.forEach((listener) => listener(message)),
+    syncBacklogDialogVisible: () => !document.getElementById('sync-backlog-dialog')!.hidden,
+    syncBacklogBannerText: () => {
+      const banner = document.getElementById('sync-backlog')!;
+      return banner.hidden ? null : banner.textContent;
+    },
     /** Main's idle reading from now on. */
     setIdleSeconds: (seconds: number) => {
       idle.seconds = seconds;
@@ -509,6 +556,11 @@ function launch(scenario: Scenario) {
         heldIdle = { ...heldIdle, returnedAt: new Date(now()).toISOString() };
       }
       wakeListeners.forEach((listener) => listener());
+    },
+    /** Main stopping the timer itself with no hold to settle, then saying so. */
+    appStopped: (notice: { reason: 'sleep'; at: string }) => {
+      running = null;
+      appStoppedListeners.forEach((listener) => listener(notice));
     },
     /** A new day, or a new power-on: main would answer yes once more. */
     rearmAutoStart: () => {
@@ -583,6 +635,23 @@ function launch(scenario: Scenario) {
     reopen: () => reopenListeners.forEach((listener) => listener()),
     remind: (message: string) =>
       reminderListeners.forEach((listener) => listener(message)),
+    /** The reminder as main sends it, with the stop Hi Day made itself, if any. */
+    remindAfterStop: (lastStop: {
+      reason: 'idle' | 'sleep' | 'shutdown' | 'daily_limit' | 'weekly_limit' | 'app_not_allowed';
+      at: string;
+      idleMinutes?: number;
+      projectId: string | null;
+      taskId: string | null;
+    }) =>
+      reminderListeners.forEach((listener) =>
+        listener({ untrackedMinutes: 10, signedOut: false, workingHoursPerDay: 8, lastStop }),
+      ),
+    reminderText: () => document.getElementById('reminder-banner-message')!.textContent ?? '',
+    reminderKeepOffered: () => {
+      const keep = document.getElementById('reminder-keep-button');
+      return keep !== null && !keep.hidden;
+    },
+    clickReminderKeep: () => document.getElementById('reminder-keep-button')!.click(),
     /** The server starts reporting a reached work limit from the next poll. */
     reportLimitReached: (limit: { kind: 'daily' | 'weekly'; limitHours: number }) => {
       server.limitReached = limit;
@@ -599,6 +668,7 @@ function launch(scenario: Scenario) {
       !document.getElementById('timer-blocked')!.hidden &&
       !document.getElementById('full-view')!.hidden,
     isRunning: () => running !== null,
+    runningStartedAt: () => running?.startedAt ?? null,
     projectCount: () => document.getElementById('project-count')!.textContent,
     projectSectionsHidden: () =>
       document.getElementById('search-section')!.hidden &&
@@ -696,6 +766,29 @@ describe('renderer leaves the timer stopped at launch', () => {
 });
 
 describe('renderer starts the timer when the machine comes on', () => {
+  // Nobody has touched anything since before the timer started itself, so
+  // input stopped before it began. A stop dated there was refused by the
+  // server ("End time must be after the start time") and the time reported
+  // as not saved.
+  it('never dates the idle stop before the timer it started itself', async () => {
+    const app = launch({
+      failingProjectLoads: 0,
+      autoStartDue: true,
+      idlePolicy: { handling: 'flag', thresholdMinutes: 20 },
+    });
+    await waitFor(() => app.isRunning() && app.autoStartNoticeVisible());
+    const startedAt = app.runningStartedAt()!;
+
+    app.setIdleSeconds(25 * 60);
+    await waitFor(() => app.idlePromptVisible());
+    // "You're now tracking time" is out of date once it stops, and sat over the question.
+    expect(app.autoStartNoticeVisible()).toBe(false);
+
+    expect(app.calls.stoppedAt).toHaveLength(1);
+    expect(app.calls.stoppedAt[0]).toBe(startedAt);
+    app.close();
+  });
+
   it('starts on the Project play would have used, and says so', async () => {
     const app = launch({ failingProjectLoads: 0, autoStartDue: true });
     await waitFor(() => app.isRunning() && app.autoStartNoticeVisible());
@@ -931,10 +1024,14 @@ describe('renderer tracking setup recovers from a failed first load', () => {
     await waitFor(() => app.calls.status > 0 && app.playReady());
     app.shrinkToSmallest();
 
+    const raisedBefore = app.calls.shows;
+
     app.reportLimitReached({ kind: 'daily', limitHours: 8 });
     await waitFor(() => app.limitDialogVisible());
 
     expect(app.limitDialogVisible()).toBe(true);
+    // Shown in the window; never forced in front of someone's work.
+    expect(app.calls.shows).toBe(raisedBefore);
     app.close();
   });
 
@@ -1180,6 +1277,21 @@ describe('renderer takes the tray menu', () => {
     app.close();
   });
 
+  // On an unreliable connection the warning came back every time the
+  // connection dropped, and each time it took over the screen. It is shown
+  // in the window; anything beyond that goes through main's surfacing rules.
+  it('shows the upload warning in the window without bringing it forward', async () => {
+    const app = launch({ failingProjectLoads: 0 });
+    await waitForSetup(app);
+    const raisedBefore = app.calls.shows;
+
+    app.syncBacklog('12 records are waiting to upload.');
+
+    expect(app.syncBacklogBannerText()).toBe('12 records are waiting to upload.');
+    expect(app.calls.shows).toBe(raisedBefore);
+    app.close();
+  });
+
   it('names no Project where the organisation has none', async () => {
     const app = launch({ failingProjectLoads: 0, projectsEnabled: false });
     await waitFor(() => app.calls.status > 0 && app.playReady());
@@ -1191,7 +1303,7 @@ describe('renderer takes the tray menu', () => {
     app.close();
   });
 
-  it('claims nothing and comes forward when the tray start is refused', async () => {
+  it('claims nothing and asks for attention when the tray start is refused', async () => {
     const app = launch({ failingProjectLoads: 0 });
     await waitForSetup(app);
     const raisedBefore = app.calls.shows;
@@ -1201,8 +1313,10 @@ describe('renderer takes the tray menu', () => {
     await waitFor(() => app.trackingError() !== null);
 
     expect(app.calls.timerNotices).toEqual([]);
-    // A refusal in a window nobody can see is a refusal nobody reads.
-    expect(app.calls.shows).toBeGreaterThan(raisedBefore);
+    // A refusal in a window nobody can see is a refusal nobody reads — but
+    // someone busy elsewhere gets a notification, not their screen taken.
+    expect(app.calls.shows).toBe(raisedBefore);
+    expect(app.calls.surfaces.at(-1)?.body).toBe(app.trackingError());
     expect(app.isRunning()).toBe(false);
     app.close();
   });
@@ -1344,7 +1458,11 @@ describe('renderer idle timeout', () => {
   it.each([5, 20])(
     'with a %i min timeout, stops where input stopped and asks only once it is reached',
     async (thresholdMinutes) => {
-      const app = launch({ failingProjectLoads: 0, idlePolicy: { handling: 'flag', thresholdMinutes } });
+      const app = launch({
+        failingProjectLoads: 0,
+        idlePolicy: { handling: 'flag', thresholdMinutes },
+        startedMinutesAgo: 60,
+      });
       await startTimer(app);
 
       app.setIdleSeconds(thresholdMinutes * 60 - 30);
@@ -1379,7 +1497,7 @@ describe('renderer idle timeout', () => {
   });
 
   it('Discard starts again from when the person came back, keeping the work done before answering', async () => {
-    const app = launch({ failingProjectLoads: 0, idlePolicy: flag20 });
+    const app = launch({ failingProjectLoads: 0, idlePolicy: flag20, startedMinutesAgo: 60 });
     await startTimer(app);
     app.setIdleSeconds(25 * 60);
     await waitFor(() => app.idlePromptVisible());
@@ -1394,6 +1512,21 @@ describe('renderer idle timeout', () => {
 
     expect(app.calls.startedAt.at(-1)).toBe(returnedAt);
     expect(secondsOf(returnedAt) - secondsOf(app.calls.stoppedAt[0])).toBeGreaterThanOrEqual(25 * 60 - 12);
+    app.close();
+  });
+
+  it('asks Keep or Discard without taking over the screen', async () => {
+    const app = launch({ failingProjectLoads: 0, idlePolicy: flag20 });
+    await startTimer(app);
+    const raisedBefore = app.calls.shows;
+
+    app.setIdleSeconds(20 * 60);
+    await waitFor(() => app.idlePromptVisible());
+
+    // Waits in the window; main turns this into a notification for someone
+    // already back at work elsewhere, and a raise only for someone away.
+    expect(app.calls.shows).toBe(raisedBefore);
+    expect(app.calls.surfaces.at(-1)?.title).toBe('Were you working?');
     app.close();
   });
 
@@ -1622,7 +1755,7 @@ describe('renderer asks one question at a time', () => {
   });
 
   it('says so when a timer started elsewhere leaves the idle time uncounted', async () => {
-    const app = launch({ failingProjectLoads: 0, idlePolicy: flag20 });
+    const app = launch({ failingProjectLoads: 0, idlePolicy: flag20, startedMinutesAgo: 60 });
     await startTimer(app);
     app.setIdleSeconds(25 * 60);
     await waitFor(() => app.idlePromptVisible());
@@ -1793,11 +1926,88 @@ describe('renderer after the machine sleeps', () => {
  * after eight seconds, in a window that might be in the tray, was a
  * stopped timer with no explanation.
  */
+// The reporter's screenshot: "You're not tracking time", ten minutes after
+// a stop they never made, and nothing to say why. The reminder now leads
+// with the reason, and after an idle stop offers to take it back.
+describe('the not-tracking reminder after a stop Hi Day made', () => {
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * MINUTE_MS).toISOString();
+
+  it('says why the timer stopped, before anything else', async () => {
+    const app = launch({ failingProjectLoads: 0 });
+    await waitForSetup(app);
+
+    app.remindAfterStop({ reason: 'idle', at: minutesAgo(11), idleMinutes: 1, projectId: PROJECT.id, taskId: null });
+    await waitFor(() => app.reminderVisible());
+
+    expect(app.reminderText()).toMatch(
+      /^Your timer stopped at .+ after 1 minute with no mouse or keyboard activity\./,
+    );
+    app.close();
+  });
+
+  it('offers "I was working, keep that time" after an idle stop', async () => {
+    const app = launch({ failingProjectLoads: 0 });
+    await waitForSetup(app);
+
+    app.remindAfterStop({ reason: 'idle', at: minutesAgo(11), idleMinutes: 1, projectId: PROJECT.id, taskId: null });
+    await waitFor(() => app.reminderVisible());
+
+    expect(app.reminderKeepOffered()).toBe(true);
+    app.close();
+  });
+
+  it('keeps the time from where it stopped, with the gap flagged as idle', async () => {
+    const app = launch({ failingProjectLoads: 0 });
+    await waitForSetup(app);
+    const stoppedAt = minutesAgo(11);
+
+    app.remindAfterStop({ reason: 'idle', at: stoppedAt, idleMinutes: 1, projectId: PROJECT.id, taskId: null });
+    await waitFor(() => app.reminderVisible());
+    app.clickReminderKeep();
+    await waitFor(() => app.isRunning());
+    // The click goes on to refresh the totals; closing under it would
+    // leave that work running against a torn-down window.
+    await settle(FAST_POLL_MS * 2);
+
+    expect(app.calls.startedAt.at(-1)).toBe(stoppedAt);
+    expect(app.calls.startedWith.at(-1)).toBe(PROJECT.id);
+    // Flagged: the whole gap goes to admins as idle time kept.
+    expect(app.calls.startedIdleSeconds.at(-1)).toBeGreaterThanOrEqual(11 * 60 - 5);
+    expect(app.calls.startedIdleSeconds.at(-1)).toBeLessThanOrEqual(11 * 60 + 5);
+    expect(app.reminderVisible()).toBe(false);
+    app.close();
+  });
+
+  it('offers only Start timer after a stop that was a rule, not idleness', async () => {
+    const app = launch({ failingProjectLoads: 0 });
+    await waitForSetup(app);
+
+    app.remindAfterStop({ reason: 'daily_limit', at: minutesAgo(11), projectId: PROJECT.id, taskId: null });
+    await waitFor(() => app.reminderVisible());
+
+    expect(app.reminderText()).toMatch(/^Your timer stopped at .+ when you reached your daily work-time limit\./);
+    expect(app.reminderKeepOffered()).toBe(false);
+    app.close();
+  });
+
+  it('says nothing about a stop when the person stopped it themselves', async () => {
+    const app = launch({ failingProjectLoads: 0 });
+    await waitForSetup(app);
+
+    app.remind('You have not tracked time in 10 minutes.');
+    await waitFor(() => app.reminderVisible());
+
+    expect(app.reminderText()).not.toContain('Your timer stopped');
+    expect(app.reminderKeepOffered()).toBe(false);
+    app.close();
+  });
+});
+
 describe('the notice that auto-subtract stopped the timer', () => {
   const autoSubtract20 = { handling: 'auto_subtract' as const, thresholdMinutes: 20 };
   const sleptAt = (minutesAgo: number) => new Date(Date.now() - minutesAgo * MINUTE_MS).toISOString();
 
-  it('stays up after a long sleep, and brings the window forward', async () => {
+  it('stays up after a long sleep, and asks for attention', async () => {
     const app = launch({ failingProjectLoads: 0, idlePolicy: autoSubtract20 });
     await startTimer(app);
     app.holdForSleep({ projectId: PROJECT.id, taskId: null, idleStartedAt: sleptAt(45), returnedAt: null, reason: 'sleep' });
@@ -1807,7 +2017,8 @@ describe('the notice that auto-subtract stopped the timer', () => {
     await waitFor(() => app.stoppedNotice() !== null);
 
     expect(app.stoppedNotice()).toMatch(/Timer stopped after 4[56] min away; the idle time was not counted\./);
-    expect(app.calls.shows).toBeGreaterThan(raisedBefore);
+    expect(app.calls.shows).toBe(raisedBefore);
+    expect(app.calls.surfaces.at(-1)?.title).toBe('Timer stopped');
     expect(app.idleNotice()).toBeNull();
     app.close();
   });
@@ -1847,6 +2058,105 @@ describe('the notice that auto-subtract stopped the timer', () => {
     await waitFor(() => app.isRunning());
 
     expect(app.stoppedNotice()).toBeNull();
+    app.close();
+  });
+});
+
+// Every stop Hi Day makes without the person pressing Stop says why, in
+// plain words. These used to be silent: the timer just read 00:00.
+describe('saying why Hi Day stopped the timer itself', () => {
+  it('says the computer went to sleep when idle handling is off, rather than asking about idle time', async () => {
+    const app = launch({
+      failingProjectLoads: 0,
+      idlePolicy: { handling: 'off', thresholdMinutes: 20 },
+    });
+    await startTimer(app);
+    const startsBefore = app.calls.start;
+    app.holdForSleep({
+      projectId: PROJECT.id,
+      taskId: null,
+      idleStartedAt: new Date(Date.now() - 10 * MINUTE_MS).toISOString(),
+      returnedAt: null,
+      reason: 'sleep',
+    });
+
+    app.wake();
+    await waitFor(() => app.stoppedNotice() !== null);
+
+    expect(app.stoppedNotice()).toMatch(/^Your timer stopped at .+ when the computer went to sleep\.$/);
+    expect(app.idlePromptVisible()).toBe(false);
+    expect(app.heldIdle()).toBeNull();
+    expect(app.calls.start).toBe(startsBefore);
+    app.close();
+  });
+
+  it('says at launch that Hi Day closed unexpectedly, when it ended the timer after a long gap', async () => {
+    const app = launch({
+      failingProjectLoads: 0,
+      appStopNotice: {
+        reason: 'crash',
+        at: new Date(Date.now() - 90 * MINUTE_MS).toISOString(),
+      },
+    });
+    await waitFor(() => app.stoppedNotice() !== null);
+
+    expect(app.stoppedNotice()).toMatch(
+      /^Your timer stopped at .+ when Hi Day closed unexpectedly\.$/,
+    );
+    app.close();
+  });
+
+  it('says the computer went to sleep when main stopped the timer with no idle policy to go by', async () => {
+    // No policy cached yet, so main ends the entry as the machine sleeps
+    // and keeps no hold: waking has nothing to settle, only this to say.
+    const app = launch({ failingProjectLoads: 0 });
+    await startTimer(app);
+
+    app.appStopped({ reason: 'sleep', at: new Date(Date.now() - 10 * MINUTE_MS).toISOString() });
+    await waitFor(() => app.stoppedNotice() !== null);
+
+    expect(app.stoppedNotice()).toMatch(/^Your timer stopped at .+ when the computer went to sleep\.$/);
+    app.close();
+  });
+
+  it('says at launch that the computer shut down with the timer running', async () => {
+    const app = launch({
+      failingProjectLoads: 0,
+      appStopNotice: {
+        reason: 'shutdown',
+        at: new Date(Date.now() - 30 * MINUTE_MS).toISOString(),
+      },
+    });
+    await waitFor(() => app.stoppedNotice() !== null);
+
+    expect(app.stoppedNotice()).toMatch(
+      /^Your timer stopped at .+ when the computer shut down or restarted\.$/,
+    );
+    app.close();
+  });
+
+  it('says it once when the reminder that follows gives the same reason', async () => {
+    const at = new Date(Date.now() - 30 * MINUTE_MS).toISOString();
+    const app = launch({ failingProjectLoads: 0, appStopNotice: { reason: 'shutdown', at } });
+    await waitFor(() => app.stoppedNotice() !== null);
+
+    app.remindAfterStop({ reason: 'shutdown', at, projectId: PROJECT.id, taskId: null });
+    await waitFor(() => app.reminderVisible());
+
+    expect(app.reminderText()).toMatch(/^Your timer stopped at .+ when the computer shut down or restarted\./);
+    expect(app.stoppedNotice()).toBeNull();
+    app.close();
+  });
+
+  it('keeps the stopped notice under a reminder that gives no reason', async () => {
+    const at = new Date(Date.now() - 30 * MINUTE_MS).toISOString();
+    const app = launch({ failingProjectLoads: 0, appStopNotice: { reason: 'shutdown', at } });
+    await waitFor(() => app.stoppedNotice() !== null);
+
+    app.remind('You have not tracked time in 10 minutes.');
+    await waitFor(() => app.reminderVisible());
+
+    expect(app.stoppedNotice()).toMatch(/when the computer shut down or restarted\.$/);
     app.close();
   });
 });
