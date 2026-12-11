@@ -1,5 +1,6 @@
 import type { IdlePolicy } from './api-client';
 import type { IdleHold } from './idle-hold-store';
+import { CRASH_RECOVERY_FLOOR_MS } from './recovered-timer';
 
 /**
  * What waking does to a timer left running across a sleep.
@@ -17,7 +18,8 @@ import type { IdleHold } from './idle-hold-store';
  * - `stop`: the timeout was reached. The entry is ended where input
  *   stopped, and the hold is then an ordinary sleep hold — the renderer
  *   asks Keep/Discard, or under auto-subtract says it was not counted.
- *   With no policy (or idle handling since turned off) there is nothing
+ *   With idle handling off, a sleep shorter than the crash-recovery floor
+ *   carries on and anything longer stops. With no policy there is nothing
  *   to measure against, and asking is the answer that loses nothing.
  * - `none`: no hold, or one whose timer was already stopped.
  */
@@ -29,10 +31,16 @@ export function sleepHoldOnWake(
   nowMs: number,
 ): SleepWakeAction {
   if (!hold?.timerRunning) return 'none';
-  if (!policy || policy.handling === 'off') return 'stop';
+  if (!policy) return 'stop';
   const returnedMs = hold.returnedAt ? Date.parse(hold.returnedAt) : nowMs;
   const awayMs = returnedMs - Date.parse(hold.idleStartedAt);
-  return awayMs < policy.thresholdMinutes * 60_000 ? 'carry-on' : 'stop';
+  // With idle handling off there is no timeout to wait for, so a brief
+  // sleep is treated as a brief crash is: an interruption, not a stop.
+  const carryOnBelowMs =
+    policy.handling === 'off'
+      ? CRASH_RECOVERY_FLOOR_MS
+      : policy.thresholdMinutes * 60_000;
+  return awayMs < carryOnBelowMs ? 'carry-on' : 'stop';
 }
 
 /** Power signals closer together than this are one signal reported twice. */

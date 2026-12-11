@@ -84,11 +84,12 @@ export type TimeEntryListItem = TimeEntry & {
    */
   reportedLateSeconds?: number | null;
   /**
-   * A web timer Hi Day stopped itself because its page stopped checking in,
-   * at the page's last contact. Optional so a backend that predates it
-   * reads as "stopped normally".
+   * Why Hi Day ended this entry when the person did not — "idle", "sleep",
+   * "daily_limit", "no_contact", "page_no_contact"… — or null when the
+   * person stopped it. Optional so a response from a backend that predates
+   * it reads as "stopped by the person".
    */
-  stoppedLostContact?: boolean;
+  stopReason?: string | null;
   /**
    * Whether activity is recorded for this entry's member right now. Lets a
    * null `activePercentage` say *why* it is blank — "Activity not recorded"

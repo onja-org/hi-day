@@ -6,6 +6,7 @@ import { formatElapsed } from "@/lib/formatElapsed";
 import { activityCoverageLabel } from "@/lib/activityCoverageLabel";
 import { idleShareLabel } from "@/lib/idleShareLabel";
 import { recordedOffline } from "@/lib/recordedOffline";
+import { StoppedByHiDayTag } from "./StoppedByHiDayTag";
 import type { TimeEntryListItem } from "@/types/timeEntry";
 import { entryProjectColour, entryTitle } from "@/lib/entryProjectDisplay";
 import { EntryLocationLine } from "./EntryLocationLine";
@@ -143,14 +144,7 @@ export function TimesheetEntryRow({
               {offline.label}
             </span>
           )}
-          {entry.stoppedLostContact && (
-            <span
-              title="Hi Day stopped this web timer because the page stopped checking in, at its last contact."
-              className="rounded-full bg-cream px-2 py-0.5 text-xs text-primary-dark"
-            >
-              Stopped: lost contact
-            </span>
-          )}
+          <StoppedByHiDayTag entry={entry} />
         </span>
       </td>
       <td className="px-3 py-3 text-right">

@@ -5,6 +5,7 @@ import { useCurrentOrganisation } from "@/hooks/useCurrentOrganisation";
 import { formatClockTime } from "@/lib/formatClockTime";
 import { formatElapsed } from "@/lib/formatElapsed";
 import { recordedOffline } from "@/lib/recordedOffline";
+import { StoppedByHiDayTag } from "./StoppedByHiDayTag";
 import {
   entryEditBlockedReason,
   entrySplitBlockedReason,
@@ -121,13 +122,9 @@ export function TimeEntryDetailModal({
               {offline.label}
             </span>
           )}
-          {entry.stoppedLostContact && (
-            <span className="rounded-full bg-cream px-2 py-0.5 text-xs text-primary-dark">
-              Stopped: lost contact
-            </span>
-          )}
+          <StoppedByHiDayTag entry={entry} />
         </p>
-        {entry.stoppedLostContact && (
+        {entry.stopReason === "page_no_contact" && (
           <p className="text-xs text-slate-900/60">
             Hi Day stopped this web timer because the page stopped checking in.
             It ended at the page&apos;s last contact.

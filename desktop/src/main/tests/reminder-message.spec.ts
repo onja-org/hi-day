@@ -9,6 +9,24 @@ const BASE = {
 };
 
 describe('reminderMessage', () => {
+  it('starts with why the timer stopped, when Hi Day stopped it', () => {
+    const message = reminderMessage({
+      ...BASE,
+      stoppedBecause:
+        'Your timer stopped at 09:03 after 1 minute with no mouse or keyboard activity.',
+    });
+
+    expect(message.split('\n\n')).toEqual([
+      'Your timer stopped at 09:03 after 1 minute with no mouse or keyboard activity.',
+      'You have not tracked time in 25 minutes.',
+      'There are 4 hours, 34 minutes remaining in your work day.',
+    ]);
+  });
+
+  it('says nothing about a stop when the person made it', () => {
+    expect(reminderMessage(BASE)).not.toContain('Your timer stopped');
+  });
+
   it('says how long since they stopped, once they have tracked something', () => {
     expect(reminderMessage(BASE)).toContain(
       'You have not tracked time in 25 minutes.',

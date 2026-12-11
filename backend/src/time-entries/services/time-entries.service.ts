@@ -105,6 +105,7 @@ import { locationColumns, readLocation } from '../entry-location';
 import type { LocationStamp } from '../../organisations/location-tracking';
 import { dateKeyInZone } from '../../common/calendar-week.util';
 import type { IdlePolicy } from '../../organisations/idle-policy';
+import { cleanStopReason, type StopReason } from '../stop-reason';
 
 const ORG_WIDE_ROLES = [MembershipRole.ADMIN, MembershipRole.MANAGER];
 
@@ -292,11 +293,8 @@ export interface TimeEntryListItem extends TimeEntrySummary {
   idleSeconds: number | null;
   /** See `TimeEntry.reportedLateSeconds`: null when heard in good time. */
   reportedLateSeconds: number | null;
-  /**
-   * A web timer Hi Day stopped itself because its page stopped checking in,
-   * at the page's last contact. Lets the timesheet say why it ended.
-   */
-  stoppedLostContact: boolean;
+  /** Why Hi Day ended it, or null when the person did — see `STOP_REASONS`. */
+  stopReason: StopReason | null;
   /** null while the entry is still running (endedAt is null). */
   durationSeconds: number | null;
   /** Whether the *viewer* can edit and split this entry — admin only. */
@@ -1180,6 +1178,8 @@ export class TimeEntriesService {
       entryId?: string;
       /** As for `start`; lands on the segment the stop ends. */
       location?: LocationStamp | null;
+      /** Why the Device ended it — see `cleanStopReason`. */
+      stopReason?: unknown;
     } = {},
   ): Promise<TimeEntrySummary> {
     // Before the lookup below: a replay of a stop the server already
@@ -1235,8 +1235,20 @@ export class TimeEntriesService {
       running,
       resolvedEndedAt,
     );
-    if (aheadOfServerMs > 0) {
-      // Never refused, for the reason above. An entry whose start was
+    // A Device's stop can also be dated at or before the entry's start: an
+    // idle stop is dated where input stopped, which for a timer the agent
+    // started by itself is before it began, and a start `resolveStartedAt`
+    // moved forward can pass a stop already queued. Refusing it reported
+    // the time as "could not be saved", so it ends where the entry began.
+    // Only for the entry the stop names: one that names none may be a stale
+    // stop from an agent that lost the start it belonged to, and would end
+    // whatever is running now — a timer that really is in use.
+    const beforeStartMs =
+      deviceId !== null && named && aheadOfServerMs <= 0
+        ? chain.target.startedAt.getTime() - resolvedEndedAt.getTime()
+        : -1;
+    if (aheadOfServerMs > 0 || beforeStartMs >= 0) {
+      // Never refused, for the reasons above. An entry whose start was
       // itself pulled back to now can begin this very millisecond.
       if (resolvedEndedAt.getTime() <= chain.target.startedAt.getTime()) {
         resolvedEndedAt = new Date(chain.target.startedAt.getTime() + 1);
@@ -1269,6 +1281,7 @@ export class TimeEntriesService {
 
     running.endedAt = resolvedEndedAt;
     running.stopOperationId = options.operationId ?? null;
+    running.stopReason = cleanStopReason(options.stopReason);
     if (options.location) {
       Object.assign(running, locationColumns('stop', options.location));
     }
@@ -1308,6 +1321,10 @@ export class TimeEntriesService {
           // How far ahead the Device's clock dated the stop it sent.
           ...(aheadOfServerMs > 0
             ? { clockAheadSeconds: Math.round(aheadOfServerMs / 1000) }
+            : {}),
+          // How far before the entry's start the Device dated the stop.
+          ...(beforeStartMs >= 0
+            ? { beforeStartSeconds: Math.round(beforeStartMs / 1000) }
             : {}),
         },
       });
@@ -2244,7 +2261,14 @@ export class TimeEntriesService {
         { timeEntryId: In(ids), resumedAt: IsNull() },
         { resumedAt: now },
       );
-      await manager.update(TimeEntry, { id: In(ids) }, { endedAt: now });
+      await manager.update(
+        TimeEntry,
+        { id: In(ids) },
+        {
+          endedAt: now,
+          stopReason: reached.kind === 'daily' ? 'daily_limit' : 'weekly_limit',
+        },
+      );
       await this.auditLogService.record(manager, {
         action: 'time_entry.stopped_by_work_time_limit',
         organisationId,
@@ -2875,12 +2899,15 @@ export class TimeEntriesService {
             source: entry.source,
             deviceId: entry.deviceId,
             reportedLateSeconds: entry.reportedLateSeconds,
-            // The tapped stop now ends this half (ADR-0042).
+            // The tapped stop now ends this half (ADR-0042), and so does
+            // whatever ended it.
             ...locationColumns('stop', readLocation(entry, 'stop')),
+            stopReason: entry.stopReason,
           }),
         );
 
         entry.endedAt = at;
+        entry.stopReason = null;
         Object.assign(entry, locationColumns('stop', null));
         const firstHalf = await manager.save(entry);
 
@@ -2987,6 +3014,8 @@ export class TimeEntriesService {
     // Whichever piece ends at the original end carries the tapped stop's
     // location (ADR-0042); a removed piece takes its stamp with it.
     const stopStamp = readLocation(entry, 'stop');
+    // Likewise why it ended, read before the entry itself is shortened.
+    const originalStopReason = entry.stopReason;
     const piece = (
       manager: EntityManager,
       startedAt: Date,
@@ -3006,6 +3035,10 @@ export class TimeEntriesService {
           deviceId: entry.deviceId,
           reportedLateSeconds: entry.reportedLateSeconds,
           ...locationColumns('stop', stop),
+          stopReason:
+            endedAt.getTime() === originalEndedAt.getTime()
+              ? originalStopReason
+              : null,
         }),
       );
 
@@ -3015,6 +3048,7 @@ export class TimeEntriesService {
         if (to.getTime() < originalEndedAt.getTime()) {
           after = await piece(manager, to, originalEndedAt, stopStamp);
           entry.endedAt = to;
+          entry.stopReason = null;
           Object.assign(entry, locationColumns('stop', null));
           await manager.save(entry);
           await this.movePausesAcrossSplit(
@@ -3036,6 +3070,7 @@ export class TimeEntriesService {
             after === null ? stopStamp : null,
           );
           entry.endedAt = from;
+          entry.stopReason = null;
           Object.assign(entry, locationColumns('stop', null));
           before = await manager.save(entry);
           await this.movePausesAcrossSplit(
@@ -3526,6 +3561,12 @@ export class TimeEntriesService {
         .filter((entry) => entry.endedAt?.getTime() === end)
         .map((entry) => readLocation(entry, 'stop'))
         .find((stamp) => stamp !== null) ?? null;
+    // Why it ended belongs to whichever piece ends the merged entry.
+    const endingStopReason =
+      candidates
+        .filter((entry) => entry.endedAt?.getTime() === end)
+        .map((entry) => entry.stopReason ?? null)
+        .find((reason) => reason !== null) ?? null;
 
     const pruned = await this.dataSource.transaction(async (manager) => {
       await manager.delete(TimeEntryPause, { timeEntryId: In(ids) });
@@ -3542,6 +3583,10 @@ export class TimeEntriesService {
           endedAt,
           projectId: params.projectId,
           taskId: params.taskId,
+          // Untouched unless one of the pieces was ended by Hi Day.
+          ...(candidates.some((entry) => entry.stopReason)
+            ? { stopReason: endingStopReason }
+            : {}),
           // A merge must not clear the tag any of its pieces carried.
           ...(reportedLate.length
             ? { reportedLateSeconds: Math.max(...reportedLate) }
@@ -3729,11 +3774,12 @@ export class TimeEntriesService {
     userId: string,
     deviceId: string | null,
     /** See `PauseTimeEntryDto.opId` — a pause is a stop, and replays alike. */
-    options: { operationId?: string } = {},
+    options: { operationId?: string; stopReason?: unknown } = {},
   ): Promise<TimeEntrySummary> {
     return await this.stop(organisationId, userId, deviceId, undefined, {
       action: 'time_entry.paused',
       operationId: options.operationId,
+      stopReason: options.stopReason,
     });
   }
 
@@ -4574,8 +4620,7 @@ export class TimeEntriesService {
       activityRecorded,
       idleSeconds: entry.idleSeconds ?? null,
       reportedLateSeconds: entry.reportedLateSeconds ?? null,
-      stoppedLostContact:
-        entry.deviceId === null && entry.closedAsAbandoned === true,
+      stopReason: summaryStopReason(entry),
       durationSeconds: entry.endedAt
         ? Math.round(
             (entry.endedAt.getTime() - entry.startedAt.getTime()) / 1000,
@@ -4683,7 +4728,11 @@ export class TimeEntriesService {
         { timeEntryId: In(ids), resumedAt: IsNull() },
         { resumedAt: now },
       );
-      await manager.update(TimeEntry, { id: In(ids) }, { endedAt: now });
+      await manager.update(
+        TimeEntry,
+        { id: In(ids) },
+        { endedAt: now, stopReason: 'app_not_allowed' },
+      );
       await this.auditLogService.record(manager, {
         action: 'time_entry.stopped_by_allowed_apps',
         organisationId,
@@ -4751,4 +4800,17 @@ export class TimeEntriesService {
       entryMembershipId === viewerMembership.id
     );
   }
+}
+
+/**
+ * Why an entry ended, as the timesheet shows it. The sweeper's close is
+ * derived rather than stored: `closedAsAbandoned` already records it, and
+ * a stop the Device sends later replaces both. A web timer has no Device:
+ * what went quiet was its page.
+ */
+function summaryStopReason(entry: TimeEntry): StopReason | null {
+  const stored = cleanStopReason(entry.stopReason);
+  if (stored) return stored;
+  if (!entry.closedAsAbandoned || !entry.endedAt) return null;
+  return entry.deviceId === null ? 'page_no_contact' : 'no_contact';
 }
