@@ -1057,6 +1057,23 @@ describe('TimeEntriesService', () => {
       );
     });
 
+    it('records an update restart Hi Day ended after the hour', async () => {
+      const save = jest.fn((entry: TimeEntry) => Promise.resolve(entry));
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({ ...runningEntry }),
+        save,
+      });
+      const service = makeService({ timeEntriesRepo });
+
+      await service.stop('org-1', 'user-1', 'device-1', undefined, {
+        stopReason: 'app_update',
+      });
+
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({ stopReason: 'app_update' }),
+      );
+    });
+
     it('records no reason when the person stopped it', async () => {
       const save = jest.fn((entry: TimeEntry) => Promise.resolve(entry));
       const timeEntriesRepo = makeTimeEntriesRepo({

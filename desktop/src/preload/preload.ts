@@ -76,6 +76,14 @@ export interface RecoveredTimer {
   startedAt: string;
   lastSeenAt: string;
   silentForMs: number;
+  /** Set when the gap was Hi Day restarting to install an update, not a crash. */
+  reason: "update" | null;
+}
+
+/** A stop Hi Day made itself, said once at the next launch — see main's `appStopNotice`. */
+export interface AppStopNotice {
+  reason: "update" | "shutdown" | "crash";
+  at: string;
 }
 
 /** One queued operation the server refused when it was finally replayed. */
@@ -314,6 +322,14 @@ const api = {
       ipcRenderer.invoke("capture:pausedState") as Promise<boolean>,
     recoveredTimer: (): Promise<RecoveredTimer | null> =>
       ipcRenderer.invoke("tracking:recoveredTimer") as Promise<RecoveredTimer | null>,
+    appStopNotice: (): Promise<AppStopNotice | null> =>
+      ipcRenderer.invoke("tracking:appStopNotice") as Promise<AppStopNotice | null>,
+    /** A sleep ended the timer with no hold to settle; main says so on waking. */
+    onAppStopped: (listener: (notice: { reason: "sleep"; at: string }) => void): void => {
+      ipcRenderer.on("tracking:appStopped", (_event, notice: { reason: "sleep"; at: string }) =>
+        listener(notice),
+      );
+    },
     /** `keep` leaves it running; otherwise it ends at the last sign of life. */
     answerRecoveredTimer: (keep: boolean): Promise<void> =>
       ipcRenderer.invoke("tracking:answerRecoveredTimer", keep) as Promise<void>,

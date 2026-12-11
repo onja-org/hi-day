@@ -58,6 +58,8 @@ interface RecoveredTimer {
   startedAt: string;
   lastSeenAt: string;
   silentForMs: number;
+  /** Set when the gap was Hi Day restarting to install an update, not a crash. */
+  reason: "update" | null;
   /** Carried so tracking can be continued on the same work — see `keepActionFor`. */
   projectId: string | null;
   taskId: string | null;
@@ -78,8 +80,13 @@ import { readSessionEnvironment } from "./resolvers/linux/support-gate";
 import { GnomeIdleMonitor } from "./gnome-idle-monitor";
 import { IdleHoldStore, whenInputStopped, type IdleHold } from "./idle-hold-store";
 import { isRepeatSignal, sleepHoldOnWake } from "./sleep-hold";
-import { TimerLog } from "./timer-log";
-import { LastStopStore, notificationReason, type StopReason } from "./last-stop";
+import { TimerLog, type TimerLogFields } from "./timer-log";
+import {
+  LastStopStore,
+  notificationReason,
+  recoveredStopReason,
+  type StopReason,
+} from "./last-stop";
 import { GnomeWindowFocusTracker } from "./gnome-window-focus-tracker";
 import { OfflineQueue } from "./offline-queue";
 import { OfflineQueueStore } from "./offline-queue-store";
@@ -140,6 +147,10 @@ import {
   lastAutoStartedBoot,
   lastAutoStartedDay,
   rememberAutoStarted,
+  lastTimerRunDay,
+  rememberTimerRan,
+  rememberAppStop as rememberAppStopForRelaunch,
+  takeAppStop,
 } from "./setup-state";
 import { bootIdentity, decideAutoStart, localDay } from "./auto-start";
 import { startOfDay } from "./day-boundary";
@@ -391,6 +402,19 @@ let isQuitting = false;
  * which is precisely what writing the stop down first exists to avoid.
  */
 let quittingForPowerEvent = false;
+/**
+ * Set when Hi Day restarts itself to install an update. The running entry
+ * is left open, the way a crash leaves it, so a quick restart carries on
+ * as one entry instead of a stop and a fresh start — see
+ * `prepareUpdateRestart` and crash recovery at launch.
+ */
+let keepTimerThroughQuit = false;
+/** Assigned once the IPC handlers exist; records why before an update restart. */
+let prepareUpdateRestart: (() => void) | null = null;
+/** Assigned once the IPC handlers exist; records why before the machine goes down. */
+let noteShutdown: (() => void) | null = null;
+/** Assigned once the IPC handlers exist; writes to the timer log. */
+let writeTimerLog: (event: string, fields?: TimerLogFields) => void = () => {};
 /** Assigned once the IPC handlers exist; see `drainBeforeQuit`. */
 let drainBeforeQuit: (() => Promise<void>) | null = null;
 /** Puts something on screen the instant Quit is pressed. */
@@ -805,6 +829,7 @@ function createWindow(): void {
   // hiding there would hold the session open.
   window.on("session-end", () => {
     isQuitting = true;
+    noteShutdown?.();
   });
   window.on("closed", () => {
     // Only while it is still the tracked one. Clearing it unconditionally
@@ -1119,6 +1144,7 @@ async function checkForUpdatesFromTray(): Promise<void> {
   if (shown.action === "restart") {
     // As the window's own restart button does — see `update:restart`.
     isQuitting = true;
+    prepareUpdateRestart?.();
     restartToApplyUpdate();
   } else if (shown.action === "openReleases") {
     await shell.openExternal(RELEASES_PAGE_URL);
@@ -1239,6 +1265,7 @@ async function registerIpcHandlers(): Promise<void> {
   // later; now they are told while they can still remember what they were
   // doing — once, whichever flush met the refusal, a click's included.
   const timerLog = new TimerLog(app.getPath("userData"));
+  writeTimerLog = (event, fields) => timerLog.write(event, fields);
   /**
    * The last stop Hi Day made itself, on disk so the reminder can say why
    * even after a relaunch. Cleared by the person's own start or stop.
@@ -1260,6 +1287,7 @@ async function registerIpcHandlers(): Promise<void> {
     timerLog.write("app-stop", { reason, at });
   };
   pendingOps.setLog((event, fields) => timerLog.write(event, fields));
+  timerLog.write("launch", { version: app.getVersion() });
   pendingOps.onRefused((refused) => {
     mainWindow?.webContents.send("tracking:refused", refused);
   });
@@ -1993,6 +2021,7 @@ async function registerIpcHandlers(): Promise<void> {
     apiClient,
     (running) => {
       timerRunning = running;
+      if (running) rememberTimerRan(app.getPath("userData"), localDay());
       // The tray's label follows the timer, whoever started it — the web
       // console and another device both reach this through the gate.
       trayTimerRunning = running;
@@ -2035,6 +2064,7 @@ async function registerIpcHandlers(): Promise<void> {
       lastSeenAt: state.runningSeenAt,
       projectId: state.runningEntry.projectId,
       taskId: state.runningEntry.taskId,
+      reason: null,
       // Measured here rather than in the renderer, so both the auto-answer
       // below and the prompt agree on one reading of the clock.
       // `runningSeenAt` is on the server's clock, so now has to be too.
@@ -2048,6 +2078,84 @@ async function registerIpcHandlers(): Promise<void> {
   const recoveryAction = recoveredTimer
     ? recoveryActionFor(recoveredTimer.silentForMs)
     : null;
+
+  /**
+   * A stop Hi Day made itself, still to be explained — once, at the next
+   * chance the renderer has. An update restart left the entry open, so
+   * crash recovery has already decided what happens to it: kept, asked
+   * about in the update's words, or ended where it was last seen, which
+   * is then said. A shutdown stopped it, and is said.
+   */
+  let appStopNotice: {
+    reason: "update" | "shutdown" | "crash";
+    at: string;
+  } | null = null;
+  const appStop = takeAppStop(app.getPath("userData"));
+  if (appStop?.reason === "update" && recoveredTimer) {
+    recoveredTimer.reason = "update";
+    if (recoveryAction === "end") {
+      appStopNotice = { reason: "update", at: recoveredTimer.lastSeenAt };
+    }
+  } else if (appStop?.reason === "shutdown" && !recoveredTimer) {
+    appStopNotice = appStop;
+  } else if (recoveredTimer && recoveryAction === "end") {
+    // Too long after a crash to carry on: ended where Hi Day was last
+    // seen alive, and said, rather than found later as a hole. A shutdown
+    // whose stop never landed is still a shutdown.
+    appStopNotice = {
+      reason: appStop?.reason === "shutdown" ? "shutdown" : "crash",
+      at: recoveredTimer.lastSeenAt,
+    };
+  }
+  timerLog.write("relaunch", {
+    appStop: appStop?.reason ?? null,
+    appStopAt: appStop?.at ?? null,
+    recovery: recoveryAction,
+    silentForMs: recoveredTimer?.silentForMs ?? null,
+  });
+
+  /** Said once: the renderer asks at setup, and the answer is then spent. */
+  ipcMain.handle(
+    "tracking:appStopNotice",
+    (): { reason: "update" | "shutdown" | "crash"; at: string } | null => {
+      const notice = appStopNotice;
+      appStopNotice = null;
+      return notice;
+    },
+  );
+
+  prepareUpdateRestart = (): void => {
+    const running = pendingOps.current();
+    const isRunning = Boolean(running && !running.pausedAt);
+    timerLog.write("quit", {
+      reason: "update",
+      running: isRunning,
+      entryId: running?.id,
+    });
+    if (!isRunning) return;
+    keepTimerThroughQuit = true;
+    // Fresh, so the gap crash recovery measures is the restart alone.
+    offlineCache.touchRunning();
+    rememberAppStopForRelaunch(app.getPath("userData"), {
+      reason: "update",
+      at: new Date().toISOString(),
+    });
+  };
+
+  noteShutdown = (): void => {
+    const running = pendingOps.current();
+    const isRunning = Boolean(running && !running.pausedAt);
+    timerLog.write("quit", {
+      reason: "shutdown",
+      running: isRunning,
+      entryId: running?.id,
+    });
+    if (!isRunning) return;
+    rememberAppStopForRelaunch(app.getPath("userData"), {
+      reason: "shutdown",
+      at: new Date().toISOString(),
+    });
+  };
 
   /** Null unless there is a question only the person can answer. */
   let awaitingRecoveryAnswer =
@@ -2087,10 +2195,13 @@ async function registerIpcHandlers(): Promise<void> {
   ): Promise<void> => {
     awaitingRecoveryAnswer = null;
     const before = pendingOps.current();
+    // The cause the launch notice names — an update restart or a shutdown
+    // is not "closed unexpectedly" on the timesheet either.
+    const reason = recoveredStopReason(appStop?.reason);
     const result = await callDeviceApi((token) =>
-      pendingOps.stopAt(token, apiClient, lastSeenAt, "app_closed_unexpectedly"),
+      pendingOps.stopAt(token, apiClient, lastSeenAt, reason),
     );
-    if (result.ok) rememberAppStop("app_closed_unexpectedly", lastSeenAt, before);
+    if (result.ok) rememberAppStop(reason, lastSeenAt, before);
     rememberWorkFinishedOffline(result);
     void timerStatusGate.pollOnce();
   };
@@ -2467,6 +2578,12 @@ async function registerIpcHandlers(): Promise<void> {
   // that to where input stopped. With idle handling off there is no
   // timeout to measure against, so sleep still just pauses.
   let lastSleepMs: number | null = null;
+  /**
+   * When a sleep ended the timer outright, with no hold for waking to
+   * settle — no idle policy cached yet. Said on waking, since nothing
+   * else on that path would say it.
+   */
+  let stoppedForSleepAt: string | null = null;
   holdRunningTimerForSleep = (): void => {
     const nowMs = Date.now();
     if (isRepeatSignal(lastSleepMs, nowMs)) {
@@ -2482,10 +2599,13 @@ async function registerIpcHandlers(): Promise<void> {
       entryId: running?.id,
       idleHandling: policy?.handling ?? null,
     });
-    if (!session || !running || running.pausedAt || !policy || policy.handling === "off") {
+    if (!session || !running || running.pausedAt || !policy) {
       // Only when there is a running timer for the sleep to end: marking a
       // sleep that stopped nothing would silence the next morning's nudge.
-      if (running && !running.pausedAt) timerStoppedByAgent = true;
+      if (running && !running.pausedAt) {
+        timerStoppedByAgent = true;
+        if (session) stoppedForSleepAt = new Date(nowMs).toISOString();
+      }
       void pauseRunningTimer?.("sleep").catch((error: unknown) =>
         console.error("[timer] pause on suspend failed:", error),
       );
@@ -2493,13 +2613,16 @@ async function registerIpcHandlers(): Promise<void> {
     }
     // Synchronous, so it is on disk before the machine is. On the server's
     // clock, as the renderer stamps its own holds: it can become a stop's
-    // end time.
+    // end time. With idle handling off, time without input still counts,
+    // so a stop is dated at the sleep itself rather than where input ended.
+    const heldFromMs =
+      policy.handling === "off"
+        ? nowMs
+        : whenInputStopped(lastIdleReading, nowMs);
     idleHoldStore.save({
       projectId: running.projectId,
       taskId: running.taskId,
-      idleStartedAt: new Date(
-        serverClock.toServerMs(whenInputStopped(lastIdleReading, Date.now())),
-      ).toISOString(),
+      idleStartedAt: new Date(serverClock.toServerMs(heldFromMs)).toISOString(),
       returnedAt: null,
       reason: "sleep",
       timerRunning: true,
@@ -2571,6 +2694,13 @@ async function registerIpcHandlers(): Promise<void> {
       return;
     }
     lastWakeMs = nowMs;
+    if (stoppedForSleepAt) {
+      mainWindow?.webContents.send("tracking:appStopped", {
+        reason: "sleep",
+        at: stoppedForSleepAt,
+      });
+      stoppedForSleepAt = null;
+    }
     const wokeAt = new Date(serverClock.toServerMs(nowMs)).toISOString();
     void settleSleptTimer(wokeAt).then(() => {
       const hold = idleHoldStore.markReturned(wokeAt);
@@ -3045,6 +3175,15 @@ async function registerIpcHandlers(): Promise<void> {
       timerRunning: timerRunning || pendingOps.current() !== null,
       awaitingIdleAnswer: idleHoldStore.load() !== null,
       awaitingRecoveredAnswer: recoveredTimer !== null,
+      timerRanToday: lastTimerRunDay(userDataDir) === today,
+    });
+    timerLog.write("auto-start", {
+      decision,
+      boot,
+      lastAutoStartedBoot: lastAutoStartedBoot(userDataDir),
+      today,
+      lastAutoStartedDay: lastAutoStartedDay(userDataDir),
+      lastTimerRunDay: lastTimerRunDay(userDataDir),
     });
     if (decision !== "wait") rememberAutoStarted(userDataDir, boot, today);
     return decision === "start";
@@ -3252,6 +3391,7 @@ async function registerIpcHandlers(): Promise<void> {
 
   ipcMain.handle("update:restart", (): void => {
     isQuitting = true;
+    prepareUpdateRestart?.();
     restartToApplyUpdate();
   });
 
@@ -3528,10 +3668,20 @@ if (!gotSingleInstanceLock) {
     isQuitting = true;
     if (!quitPauseComplete && pauseRunningTimer) {
       event.preventDefault();
+      if (!keepTimerThroughQuit) {
+        writeTimerLog("quit", {
+          reason: quittingForPowerEvent ? "power" : "user",
+        });
+      }
       // Before anything slow, so there is never a stretch where the
       // window is still up with nothing saying why.
       if (!quittingForPowerEvent) beginQuitProgress?.();
-      void pauseRunningTimer(quittingForPowerEvent ? "shutdown" : "app_quit")
+      // An update restart leaves the entry open for crash recovery to
+      // carry on at relaunch — see `keepTimerThroughQuit`.
+      const pause = keepTimerThroughQuit
+        ? Promise.resolve()
+        : pauseRunningTimer(quittingForPowerEvent ? "shutdown" : "app_quit");
+      void pause
         .catch((error: unknown) =>
           console.error("[timer] pause on quit failed:", error),
         )
@@ -3576,6 +3726,7 @@ if (!gotSingleInstanceLock) {
   powerMonitor.on("shutdown", () => {
     isQuitting = true;
     quittingForPowerEvent = true;
+    noteShutdown?.();
     pauseForPowerEvent("shutdown");
   });
 

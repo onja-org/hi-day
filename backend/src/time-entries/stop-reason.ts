@@ -11,6 +11,7 @@ export const STOP_REASONS = [
   'sleep',
   'shutdown',
   'app_quit',
+  'app_update',
   'app_closed_unexpectedly',
   'daily_limit',
   'weekly_limit',

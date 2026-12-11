@@ -221,7 +221,15 @@ declare global {
           startedAt: string;
           lastSeenAt: string;
           silentForMs: number;
+          reason: "update" | null;
         } | null>;
+        appStopNotice: () => Promise<{
+          reason: "update" | "shutdown" | "crash";
+          at: string;
+        } | null>;
+        onAppStopped: (
+          listener: (notice: { reason: "sleep"; at: string }) => void,
+        ) => void;
         answerRecoveredTimer: (keep: boolean) => Promise<void>;
         lastProject: () => Promise<LastProject | null>;
         entriesBetween: (from: string, to: string) => Promise<TrackingResult<TrackedEntry[]>>;

@@ -14,6 +14,7 @@ describe("stoppedBecause", () => {
     ["sleep", "The computer went to sleep"],
     ["shutdown", "The computer shut down or restarted"],
     ["app_quit", "Hi Day was closed"],
+    ["app_update", "Hi Day restarted to install an update"],
     ["app_closed_unexpectedly", "Hi Day closed unexpectedly"],
     ["daily_limit", "Daily work-time limit reached"],
     ["weekly_limit", "Weekly work-time limit reached"],

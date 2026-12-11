@@ -12,6 +12,7 @@ export type StopReason =
   | 'sleep'
   | 'shutdown'
   | 'app_quit'
+  | 'app_update'
   | 'app_closed_unexpectedly'
   | 'daily_limit'
   | 'weekly_limit'
@@ -44,6 +45,8 @@ export function notificationReason(reason: StopReason): string {
       return 'the computer shut down or restarted';
     case 'app_quit':
       return 'Hi Day was closed';
+    case 'app_update':
+      return 'Hi Day restarted to install an update';
     case 'app_closed_unexpectedly':
       return 'Hi Day closed unexpectedly';
     case 'daily_limit':
@@ -53,6 +56,20 @@ export function notificationReason(reason: StopReason): string {
     case 'app_not_allowed':
       return 'your organisation stopped allowing tracking from this app';
   }
+}
+
+/**
+ * Why, when crash recovery ends a timer left open across a gap: what Hi Day
+ * wrote down as it went away (`takeAppStop`), so the timesheet and the
+ * reminder name the same cause as the launch notice. Nothing written down
+ * means nothing saw it go: a crash.
+ */
+export function recoveredStopReason(
+  wentAwayFor: 'update' | 'shutdown' | null | undefined,
+): StopReason {
+  if (wentAwayFor === 'update') return 'app_update';
+  if (wentAwayFor === 'shutdown') return 'shutdown';
+  return 'app_closed_unexpectedly';
 }
 
 const FILE_NAME = 'last-stop.json';
