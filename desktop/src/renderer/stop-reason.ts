@@ -8,6 +8,7 @@ export type StopReason =
   | "sleep"
   | "shutdown"
   | "app_quit"
+  | "app_update"
   | "app_closed_unexpectedly"
   | "daily_limit"
   | "weekly_limit"
@@ -31,6 +32,8 @@ function because(stop: StopFacts): string {
       return "when the computer shut down or restarted";
     case "app_quit":
       return "when Hi Day was closed";
+    case "app_update":
+      return "when Hi Day restarted to install an update";
     case "app_closed_unexpectedly":
       return "when Hi Day closed unexpectedly";
     case "daily_limit":

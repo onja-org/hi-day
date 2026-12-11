@@ -81,7 +81,12 @@ import { GnomeIdleMonitor } from "./gnome-idle-monitor";
 import { IdleHoldStore, whenInputStopped, type IdleHold } from "./idle-hold-store";
 import { isRepeatSignal, sleepHoldOnWake } from "./sleep-hold";
 import { TimerLog, type TimerLogFields } from "./timer-log";
-import { LastStopStore, notificationReason, type StopReason } from "./last-stop";
+import {
+  LastStopStore,
+  notificationReason,
+  recoveredStopReason,
+  type StopReason,
+} from "./last-stop";
 import { GnomeWindowFocusTracker } from "./gnome-window-focus-tracker";
 import { OfflineQueue } from "./offline-queue";
 import { OfflineQueueStore } from "./offline-queue-store";
@@ -2190,10 +2195,13 @@ async function registerIpcHandlers(): Promise<void> {
   ): Promise<void> => {
     awaitingRecoveryAnswer = null;
     const before = pendingOps.current();
+    // The cause the launch notice names — an update restart or a shutdown
+    // is not "closed unexpectedly" on the timesheet either.
+    const reason = recoveredStopReason(appStop?.reason);
     const result = await callDeviceApi((token) =>
-      pendingOps.stopAt(token, apiClient, lastSeenAt, "app_closed_unexpectedly"),
+      pendingOps.stopAt(token, apiClient, lastSeenAt, reason),
     );
-    if (result.ok) rememberAppStop("app_closed_unexpectedly", lastSeenAt, before);
+    if (result.ok) rememberAppStop(reason, lastSeenAt, before);
     rememberWorkFinishedOffline(result);
     void timerStatusGate.pollOnce();
   };

@@ -22,6 +22,12 @@ describe('stopReasonMessage: why Hi Day stopped the timer, in plain words', () =
     );
   });
 
+  it('says Hi Day restarted to install an update, as the launch notice does', () => {
+    expect(stopReasonMessage({ reason: 'app_update' }, '10:05')).toBe(
+      'Your timer stopped at 10:05 when Hi Day restarted to install an update.',
+    );
+  });
+
   it('names the daily and the weekly work-time limit apart', () => {
     expect(stopReasonMessage({ reason: 'daily_limit' }, '10:05')).toBe(
       'Your timer stopped at 10:05 when you reached your daily work-time limit.',
