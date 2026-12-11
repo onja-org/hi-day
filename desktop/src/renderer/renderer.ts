@@ -2718,6 +2718,9 @@ window.api.windowControls.onTrackingReminder((reminder) => {
   setMode("full", true);
   // Why the timer stopped, when Hi Day stopped it, before anything else.
   const lastStop = reminder.lastStop ?? null;
+  // The reminder now says why; the stopped banner saying it too would
+  // put the same sentence on screen twice.
+  if (lastStop) stoppedNotice.hidden = true;
   reminderBannerMessage.textContent = reminderMessage({
     ...reminder,
     trackedTodaySeconds: todayTotalSeconds(),

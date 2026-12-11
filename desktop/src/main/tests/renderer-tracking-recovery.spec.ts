@@ -620,7 +620,7 @@ function launch(scenario: Scenario) {
       reminderListeners.forEach((listener) => listener(message)),
     /** The reminder as main sends it, with the stop Hi Day made itself, if any. */
     remindAfterStop: (lastStop: {
-      reason: 'idle' | 'sleep' | 'daily_limit' | 'weekly_limit' | 'app_not_allowed';
+      reason: 'idle' | 'sleep' | 'shutdown' | 'daily_limit' | 'weekly_limit' | 'app_not_allowed';
       at: string;
       idleMinutes?: number;
       projectId: string | null;
@@ -2078,6 +2078,31 @@ describe('saying why Hi Day stopped the timer itself', () => {
     expect(app.stoppedNotice()).toMatch(
       /^Your timer stopped at .+ when the computer shut down or restarted\.$/,
     );
+    app.close();
+  });
+
+  it('says it once when the reminder that follows gives the same reason', async () => {
+    const at = new Date(Date.now() - 30 * MINUTE_MS).toISOString();
+    const app = launch({ failingProjectLoads: 0, appStopNotice: { reason: 'shutdown', at } });
+    await waitFor(() => app.stoppedNotice() !== null);
+
+    app.remindAfterStop({ reason: 'shutdown', at, projectId: PROJECT.id, taskId: null });
+    await waitFor(() => app.reminderVisible());
+
+    expect(app.reminderText()).toMatch(/^Your timer stopped at .+ when the computer shut down or restarted\./);
+    expect(app.stoppedNotice()).toBeNull();
+    app.close();
+  });
+
+  it('keeps the stopped notice under a reminder that gives no reason', async () => {
+    const at = new Date(Date.now() - 30 * MINUTE_MS).toISOString();
+    const app = launch({ failingProjectLoads: 0, appStopNotice: { reason: 'shutdown', at } });
+    await waitFor(() => app.stoppedNotice() !== null);
+
+    app.remind('You have not tracked time in 10 minutes.');
+    await waitFor(() => app.reminderVisible());
+
+    expect(app.stoppedNotice()).toMatch(/when the computer shut down or restarted\.$/);
     app.close();
   });
 });
