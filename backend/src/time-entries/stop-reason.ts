@@ -3,7 +3,8 @@
  * read it off the timesheet instead of asking. `null` on an entry means
  * the person stopped it (or an older app that did not say).
  *
- * `no_contact` is never stored: the sweeper's `closedAsAbandoned` already
+ * `no_contact` and `page_no_contact` (the same, for a web timer whose page
+ * went quiet) are never stored: the sweeper's `closedAsAbandoned` already
  * says it, and the summary derives it from that.
  */
 export const STOP_REASONS = [
@@ -19,7 +20,7 @@ export const STOP_REASONS = [
 ] as const;
 
 export type StoredStopReason = (typeof STOP_REASONS)[number];
-export type StopReason = StoredStopReason | 'no_contact';
+export type StopReason = StoredStopReason | 'no_contact' | 'page_no_contact';
 
 /**
  * A Device drops a stop the server refuses, so an unknown or malformed

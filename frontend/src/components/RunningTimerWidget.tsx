@@ -1,6 +1,6 @@
 "use client";
 
-import { StopIcon } from "@phosphor-icons/react";
+import { StopIcon, WifiSlashIcon } from "@phosphor-icons/react";
 import { useRunningTimer } from "@/hooks/useRunningTimer";
 import { formatElapsed } from "@/lib/formatElapsed";
 import { ErrorMessage } from "./ErrorMessage";
@@ -48,7 +48,11 @@ export function RunningTimerWidget({ organisationId }: RunningTimerWidgetProps) 
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-3">
             <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10">
-              <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-primary" />
+              {timer.disconnected ? (
+                <WifiSlashIcon size={20} aria-hidden="true" className="text-primary-dark" />
+              ) : (
+                <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-primary" />
+              )}
             </span>
             <div className="flex flex-col">
               <span className="flex items-center gap-2 font-medium text-primary-dark">
@@ -57,9 +61,15 @@ export function RunningTimerWidget({ organisationId }: RunningTimerWidgetProps) 
                 )}
                 {timer.activeProject?.name ?? "Tracking time"}
               </span>
-              <span className="font-data text-3xl font-bold tracking-tight tabular-nums text-primary-dark">
-                {formatElapsed(timer.elapsedMs)}
-              </span>
+              {timer.disconnected ? (
+                <span role="status" className="font-semibold text-primary-dark">
+                  Not connected, time isn&apos;t being recorded
+                </span>
+              ) : (
+                <span className="font-data text-3xl font-bold tracking-tight tabular-nums text-primary-dark">
+                  {formatElapsed(timer.elapsedMs)}
+                </span>
+              )}
               <span className="text-xs text-slate-900/60">
                 Today: {formatElapsed(timer.workedTodayMs)}
               </span>

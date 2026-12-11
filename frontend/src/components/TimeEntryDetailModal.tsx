@@ -124,11 +124,15 @@ export function TimeEntryDetailModal({
           )}
           <StoppedByHiDayTag entry={entry} />
         </p>
+        {entry.stopReason === "page_no_contact" && (
+          <p className="text-xs text-slate-900/60">
+            Hi Day stopped this web timer because the page stopped checking in.
+            It ended at the page&apos;s last contact.
+          </p>
+        )}
         {offline && (
           <p className="text-xs text-slate-900/60">
-            This time reached the server {offline.lateBy} after it happened:
-            the desktop app was offline, or an idle prompt was answered late.
-            Worth checking against screenshots and activity.
+            {offline.explanation}
           </p>
         )}
 

@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
   Injectable,
   Logger,
   NotFoundException,
@@ -102,6 +103,8 @@ import { SplitTimeEntryDto } from '../dto/split-time-entry.dto';
 import { UpdateTimeEntryDto } from '../dto/update-time-entry.dto';
 import { locationColumns, readLocation } from '../entry-location';
 import type { LocationStamp } from '../../organisations/location-tracking';
+import { dateKeyInZone } from '../../common/calendar-week.util';
+import type { IdlePolicy } from '../../organisations/idle-policy';
 import { cleanStopReason, type StopReason } from '../stop-reason';
 
 const ORG_WIDE_ROLES = [MembershipRole.ADMIN, MembershipRole.MANAGER];
@@ -362,7 +365,39 @@ export interface CurrentTimeEntry {
    * the total already accrued instead of starting from zero (ADR-0022).
    */
   workedSeconds: number;
+  /**
+   * The web's own timer, cut at its last poll while its tab was quiet.
+   * Reported so the page can say so, and under `flag` offered back so the
+   * person can say whether they were working, but only when nothing of
+   * theirs overlaps the time since. Web only.
+   */
+  cutWhileAway?: CutWhileAway | null;
 }
+
+export interface CutWhileAway {
+  entryId: string;
+  startedAt: Date;
+  /** Where it was cut: its last poll. */
+  endedAt: Date;
+  projectId: string | null;
+  taskId: string | null;
+  /**
+   * The server's clock as this answer was made. The page keeps the first
+   * one it saw and sends it back with Discard, which starts again from
+   * when the person came back, not from when they answered.
+   */
+  returnedAt: Date;
+  /**
+   * Whether Keep and Discard are offered: only under `flag`, as on the
+   * desktop, and only on the day the timer was cut, in the Organisation's
+   * zone, so one click can't count a night or a weekend as work. Otherwise
+   * the page only says what happened.
+   */
+  canKeep: boolean;
+}
+
+/** The desktop's idle-hold answers (ADR-0028). */
+export type CutWhileAwayAnswer = 'keep' | 'discard';
 
 interface ValidatedStart {
   membership: Membership;
@@ -499,10 +534,27 @@ export class TimeEntriesService {
     userId: string,
   ): Promise<CurrentTimeEntry> {
     const membership = await this.getActiveMembership(organisationId, userId);
-    const running = await this.timeEntries.find({
+    let running = await this.timeEntries.find({
       where: { membershipId: membership.id, endedAt: IsNull() },
       order: { startedAt: 'ASC' },
     });
+    // A tab that comes back after the grace period is cut at its last poll,
+    // as the hourly sweep would have cut it. Stamping it instead would count
+    // a stretch nobody confirmed. Done before the limit check, so that
+    // stretch can't trip a limit either.
+    const quiet = running.find(
+      (entry) =>
+        entry.deviceId === null &&
+        entry.lastSeenAt != null &&
+        Date.now() - entry.lastSeenAt.getTime() > ABANDONED_TIMER_GRACE_MS,
+    );
+    if (quiet?.lastSeenAt) {
+      await this.closeAbandonedEntry(quiet, quiet.lastSeenAt, 'browser');
+      running = await this.timeEntries.find({
+        where: { membershipId: membership.id, endedAt: IsNull() },
+        order: { startedAt: 'ASC' },
+      });
+    }
     const limitReached = await this.stopIfOverWorkTimeLimit(
       membership,
       organisationId,
@@ -521,13 +573,282 @@ export class TimeEntriesService {
     if (own) await this.recordWebHeartbeat(own);
     const onADevice = live.find((entry) => entry.deviceId !== null) ?? null;
 
+    let cutWhileAway: CutWhileAway | null = null;
+    if (!own) {
+      const policy = await this.idlePolicyFor(organisationId);
+      cutWhileAway = await this.cutWhileAwayFor(
+        organisationId,
+        membership.id,
+        policy,
+      );
+      // ADR-0028: back before the idle timeout picks up as if it never
+      // stopped, with no question. Re-read so the page sees it running.
+      if (
+        cutWhileAway &&
+        (await this.restartWithinIdleThreshold(
+          organisationId,
+          userId,
+          cutWhileAway,
+          policy,
+        ))
+      ) {
+        return await this.currentForAccount(organisationId, userId);
+      }
+    }
+
     return {
       entry: own ? await this.toSummary(own) : null,
       elsewhere: onADevice ? await this.toSummary(onADevice) : null,
       now: new Date(),
       workedSeconds: await this.unionWorkedSeconds(live),
       ...(limitReached ? { limitReached } : {}),
+      cutWhileAway,
     };
+  }
+
+  /**
+   * The Organisation's idle policy, which decides what a web timer cut
+   * while its tab was quiet becomes, as it does for the desktop's idle hold.
+   */
+  private async idlePolicyFor(organisationId: string): Promise<IdlePolicy> {
+    const organisation = await this.organisations.findOne({
+      where: { id: organisationId },
+    });
+    const settings = (organisation?.settings ?? {}) as Partial<{
+      idleHandling: IdlePolicy['handling'];
+      idleThresholdMinutes: number;
+      timezone: string;
+    }>;
+    return {
+      handling: settings.idleHandling ?? DEFAULT_IDLE_POLICY.handling,
+      thresholdMinutes:
+        settings.idleThresholdMinutes ?? DEFAULT_IDLE_POLICY.thresholdMinutes,
+      timezone: settings.timezone ?? DEFAULT_IDLE_POLICY.timezone,
+    };
+  }
+
+  /**
+   * Reopens the cut timer when the page came back within the idle
+   * threshold, as if it never stopped. Only a threshold over the 30 min
+   * grace can reach this, since nothing is cut sooner. A refused reopen (a
+   * work limit, an archived Project, another tab that got there first)
+   * leaves the question for the person instead.
+   */
+  private async restartWithinIdleThreshold(
+    organisationId: string,
+    userId: string,
+    cut: CutWhileAway,
+    policy: IdlePolicy,
+  ): Promise<boolean> {
+    const awayMs = cut.returnedAt.getTime() - cut.endedAt.getTime();
+    if (!cut.canKeep || awayMs > policy.thresholdMinutes * 60_000) {
+      return false;
+    }
+    try {
+      await this.reopenCutEntry(organisationId, userId, cut);
+      return true;
+    } catch (error) {
+      if (error instanceof HttpException) return false;
+      throw error;
+    }
+  }
+
+  /**
+   * Keep: the cut entry carries on from where it was cut, running again as
+   * if it never stopped, so the time away counts. It goes through the same
+   * checks a start does. The time away was confirmed by the person, not
+   * seen by Hi Day, so past the late-report floor it is tagged for an admin
+   * the way a desktop's late-reported time is (`reportedLateSeconds`).
+   */
+  private async reopenCutEntry(
+    organisationId: string,
+    userId: string,
+    cut: CutWhileAway,
+  ): Promise<TimeEntrySummary> {
+    const { membership } = await this.validateStart(
+      organisationId,
+      userId,
+      cut.projectId,
+      cut.taskId ?? undefined,
+    );
+    await this.assertAppAllowed(
+      membership,
+      organisationId,
+      TimeEntrySource.WEB,
+    );
+    await this.assertWithinWorkTimeLimits(
+      membership,
+      organisationId,
+      cut.endedAt,
+    );
+    const running = await this.timeEntries.find({
+      where: { membershipId: membership.id, endedAt: IsNull() },
+      relations: { device: true },
+    });
+    if (running.some((entry) => entry.deviceId === null)) {
+      throw new ConflictException('A timer is already running on the web.');
+    }
+    await this.assertWebMatchesDevices(running, null, cut.projectId);
+
+    const now = new Date();
+    const keptSeconds = Math.round(
+      (now.getTime() - cut.endedAt.getTime()) / 1000,
+    );
+    const late = await this.lateReportSeconds(
+      organisationId,
+      now.getTime() - cut.endedAt.getTime(),
+    );
+
+    let reopened: TimeEntry;
+    try {
+      reopened = await this.dataSource.transaction(async (manager) => {
+        // Re-read inside the transaction: another tab may have answered.
+        const fresh = await manager.findOne(TimeEntry, {
+          where: { id: cut.entryId, organisationId },
+        });
+        if (
+          !fresh?.endedAt ||
+          !fresh.closedAsAbandoned ||
+          fresh.endedAt.getTime() !== cut.endedAt.getTime()
+        ) {
+          throw new NotFoundException(
+            'There is no stopped timer to answer for.',
+          );
+        }
+        fresh.endedAt = null;
+        fresh.closedAsAbandoned = false;
+        fresh.lastSeenAt = now;
+        if (late !== null) {
+          fresh.reportedLateSeconds = Math.max(
+            fresh.reportedLateSeconds ?? 0,
+            late,
+          );
+        }
+        const saved = await manager.save(fresh);
+        await this.auditLogService.record(manager, {
+          action: 'time_entry.kept_after_browser_offline',
+          organisationId,
+          actorUserId: userId,
+          metadata: {
+            timeEntryId: saved.id,
+            cutAt: cut.endedAt.toISOString(),
+            keptSeconds,
+          },
+        });
+        return saved;
+      });
+    } catch (error) {
+      // The web's one-timer index: another tab started one in between.
+      if (isUniqueViolation(error)) {
+        throw new ConflictException('A timer is already running on the web.');
+      }
+      throw error;
+    }
+    return await this.toSummary(reopened);
+  }
+
+  /**
+   * The person's latest web timer the sweep cut, if they can still take it
+   * back: nothing of theirs overlaps the time since the cut, whether it
+   * started after it or was already running through it, so reopening it
+   * can't count a stretch twice. Keep is only offered under `flag`: like
+   * the desktop's idle hold, `auto_subtract` and `off` have nothing to ask,
+   * so the page is only told what happened (ADR-0028).
+   */
+  private async cutWhileAwayFor(
+    organisationId: string,
+    membershipId: string,
+    policy: IdlePolicy,
+  ): Promise<CutWhileAway | null> {
+    const cut = await this.timeEntries.findOne({
+      where: {
+        organisationId,
+        membershipId,
+        deviceId: IsNull(),
+        closedAsAbandoned: true,
+      },
+      order: { endedAt: 'DESC' },
+    });
+    if (!cut?.endedAt) return null;
+
+    // Anything still running, or that ended after the cut, covers part of
+    // the time away: one that started after it, or one on another Device
+    // that started before it and carried on.
+    const overlapping = await this.timeEntries.findOne({
+      where: [
+        {
+          organisationId,
+          membershipId,
+          id: Not(cut.id),
+          endedAt: IsNull(),
+        },
+        {
+          organisationId,
+          membershipId,
+          id: Not(cut.id),
+          endedAt: MoreThan(cut.endedAt),
+        },
+      ],
+    });
+    if (overlapping) return null;
+
+    const now = new Date();
+    return {
+      entryId: cut.id,
+      startedAt: cut.startedAt,
+      endedAt: cut.endedAt,
+      projectId: cut.projectId,
+      taskId: cut.taskId,
+      returnedAt: now,
+      canKeep:
+        policy.handling === 'flag' &&
+        dateKeyInZone(cut.endedAt, policy.timezone) ===
+          dateKeyInZone(now, policy.timezone),
+    };
+  }
+
+  /**
+   * The person's answer to "your timer stopped while Hi Day wasn't open",
+   * by the desktop's idle-hold rules (ADR-0028). Keep reopens the cut entry
+   * so it carries on as if it never stopped, and tags the time away for an
+   * admin. Discard leaves the entry ended at the cut and starts a new one
+   * on the same Project and Task from now, so the time away is dropped. A
+   * refused answer writes nothing, so the question
+   * stays. Only the cut `/current` offers this person can be answered.
+   */
+  async answerCutWhileAway(
+    organisationId: string,
+    userId: string,
+    timeEntryId: string,
+    answer: CutWhileAwayAnswer,
+  ): Promise<TimeEntrySummary> {
+    const membership = await this.getActiveMembership(organisationId, userId);
+    const offered = await this.cutWhileAwayFor(
+      organisationId,
+      membership.id,
+      await this.idlePolicyFor(organisationId),
+    );
+    if (offered?.entryId !== timeEntryId) {
+      throw new NotFoundException('There is no stopped timer to answer for.');
+    }
+    if (!offered.canKeep) {
+      throw new BadRequestException(
+        "That time can't be kept from here. Add it from your timesheet instead.",
+      );
+    }
+
+    if (answer === 'keep') {
+      return await this.reopenCutEntry(organisationId, userId, offered);
+    }
+
+    return await this.start(
+      organisationId,
+      userId,
+      offered.projectId,
+      offered.taskId ?? undefined,
+      TimeEntrySource.WEB,
+      null,
+    );
   }
 
   /**
@@ -3877,8 +4198,10 @@ export class TimeEntriesService {
     deviceId: string | null,
     endedAt: Date,
   ): Promise<TimeEntry | null> {
-    // The web has no offline mode to reconcile: a closed browser is gone,
-    // and its entry ending at the last poll is the whole truth.
+    // The web has no offline queue to reconcile, so a late stop never
+    // extends its cut. A tab that went quiet may still have been in use,
+    // though: the person is asked instead (`cutWhileAway`, ADR-0028's
+    // "The web").
     if (deviceId === null) return null;
 
     const abandoned = await this.timeEntries.findOne({
@@ -4482,10 +4805,12 @@ export class TimeEntriesService {
 /**
  * Why an entry ended, as the timesheet shows it. The sweeper's close is
  * derived rather than stored: `closedAsAbandoned` already records it, and
- * a stop the Device sends later replaces both.
+ * a stop the Device sends later replaces both. A web timer has no Device:
+ * what went quiet was its page.
  */
 function summaryStopReason(entry: TimeEntry): StopReason | null {
   const stored = cleanStopReason(entry.stopReason);
   if (stored) return stored;
-  return entry.closedAsAbandoned && entry.endedAt ? 'no_contact' : null;
+  if (!entry.closedAsAbandoned || !entry.endedAt) return null;
+  return entry.deviceId === null ? 'page_no_contact' : 'no_contact';
 }

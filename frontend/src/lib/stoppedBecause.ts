@@ -13,6 +13,7 @@ const REASONS: Record<string, string> = {
   weekly_limit: "Weekly work-time limit reached",
   app_not_allowed: "Tracking from this app no longer allowed",
   no_contact: "No contact from the device for 30 minutes",
+  page_no_contact: "The web page stopped checking in for 30 minutes",
 };
 
 /**
