@@ -104,6 +104,12 @@ interface Scenario {
   autoStartDue?: boolean;
   /** Screenshots on, on Wayland, where the grant behind them is per screen setup. */
   waylandScreenshots?: boolean;
+  /**
+   * How far back the server dates the first plain Start. Zero unless a test says
+   * otherwise; an idle test wants a timer that has been running a while,
+   * or its idle stretch reaches back before the timer began.
+   */
+  startedMinutesAgo?: number;
 }
 
 function launch(scenario: Scenario) {
@@ -278,7 +284,12 @@ function launch(scenario: Scenario) {
           id: `e${++entrySeq}`,
           // Honoured as the backend honours it: a Keep asks to start again
           // back where input stopped, so the entry really is minutes old.
-          startedAt: startedAt ?? new Date(now()).toISOString(),
+          startedAt:
+            startedAt ??
+            // The first Start only: later ones are the person starting again.
+            new Date(
+              now() - (calls.start === 1 ? (scenario.startedMinutesAgo ?? 0) : 0) * MINUTE_MS,
+            ).toISOString(),
         };
         if (!server.revoked) running = started;
         // An offline start is queued and answered from here, with the time
@@ -599,6 +610,7 @@ function launch(scenario: Scenario) {
       !document.getElementById('timer-blocked')!.hidden &&
       !document.getElementById('full-view')!.hidden,
     isRunning: () => running !== null,
+    runningStartedAt: () => running?.startedAt ?? null,
     projectCount: () => document.getElementById('project-count')!.textContent,
     projectSectionsHidden: () =>
       document.getElementById('search-section')!.hidden &&
@@ -696,6 +708,29 @@ describe('renderer leaves the timer stopped at launch', () => {
 });
 
 describe('renderer starts the timer when the machine comes on', () => {
+  // Nobody has touched anything since before the timer started itself, so
+  // input stopped before it began. A stop dated there was refused by the
+  // server ("End time must be after the start time") and the time reported
+  // as not saved.
+  it('never dates the idle stop before the timer it started itself', async () => {
+    const app = launch({
+      failingProjectLoads: 0,
+      autoStartDue: true,
+      idlePolicy: { handling: 'flag', thresholdMinutes: 20 },
+    });
+    await waitFor(() => app.isRunning() && app.autoStartNoticeVisible());
+    const startedAt = app.runningStartedAt()!;
+
+    app.setIdleSeconds(25 * 60);
+    await waitFor(() => app.idlePromptVisible());
+    // "You're now tracking time" is out of date once it stops, and sat over the question.
+    expect(app.autoStartNoticeVisible()).toBe(false);
+
+    expect(app.calls.stoppedAt).toHaveLength(1);
+    expect(app.calls.stoppedAt[0]).toBe(startedAt);
+    app.close();
+  });
+
   it('starts on the Project play would have used, and says so', async () => {
     const app = launch({ failingProjectLoads: 0, autoStartDue: true });
     await waitFor(() => app.isRunning() && app.autoStartNoticeVisible());
@@ -1344,7 +1379,11 @@ describe('renderer idle timeout', () => {
   it.each([5, 20])(
     'with a %i min timeout, stops where input stopped and asks only once it is reached',
     async (thresholdMinutes) => {
-      const app = launch({ failingProjectLoads: 0, idlePolicy: { handling: 'flag', thresholdMinutes } });
+      const app = launch({
+        failingProjectLoads: 0,
+        idlePolicy: { handling: 'flag', thresholdMinutes },
+        startedMinutesAgo: 60,
+      });
       await startTimer(app);
 
       app.setIdleSeconds(thresholdMinutes * 60 - 30);
@@ -1379,7 +1418,7 @@ describe('renderer idle timeout', () => {
   });
 
   it('Discard starts again from when the person came back, keeping the work done before answering', async () => {
-    const app = launch({ failingProjectLoads: 0, idlePolicy: flag20 });
+    const app = launch({ failingProjectLoads: 0, idlePolicy: flag20, startedMinutesAgo: 60 });
     await startTimer(app);
     app.setIdleSeconds(25 * 60);
     await waitFor(() => app.idlePromptVisible());
@@ -1622,7 +1661,7 @@ describe('renderer asks one question at a time', () => {
   });
 
   it('says so when a timer started elsewhere leaves the idle time uncounted', async () => {
-    const app = launch({ failingProjectLoads: 0, idlePolicy: flag20 });
+    const app = launch({ failingProjectLoads: 0, idlePolicy: flag20, startedMinutesAgo: 60 });
     await startTimer(app);
     app.setIdleSeconds(25 * 60);
     await waitFor(() => app.idlePromptVisible());

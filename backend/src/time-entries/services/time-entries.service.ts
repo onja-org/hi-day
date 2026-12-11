@@ -909,8 +909,20 @@ export class TimeEntriesService {
       running,
       resolvedEndedAt,
     );
-    if (aheadOfServerMs > 0) {
-      // Never refused, for the reason above. An entry whose start was
+    // A Device's stop can also be dated at or before the entry's start: an
+    // idle stop is dated where input stopped, which for a timer the agent
+    // started by itself is before it began, and a start `resolveStartedAt`
+    // moved forward can pass a stop already queued. Refusing it reported
+    // the time as "could not be saved", so it ends where the entry began.
+    // Only for the entry the stop names: one that names none may be a stale
+    // stop from an agent that lost the start it belonged to, and would end
+    // whatever is running now — a timer that really is in use.
+    const beforeStartMs =
+      deviceId !== null && named && aheadOfServerMs <= 0
+        ? chain.target.startedAt.getTime() - resolvedEndedAt.getTime()
+        : -1;
+    if (aheadOfServerMs > 0 || beforeStartMs >= 0) {
+      // Never refused, for the reasons above. An entry whose start was
       // itself pulled back to now can begin this very millisecond.
       if (resolvedEndedAt.getTime() <= chain.target.startedAt.getTime()) {
         resolvedEndedAt = new Date(chain.target.startedAt.getTime() + 1);
@@ -982,6 +994,10 @@ export class TimeEntriesService {
           // How far ahead the Device's clock dated the stop it sent.
           ...(aheadOfServerMs > 0
             ? { clockAheadSeconds: Math.round(aheadOfServerMs / 1000) }
+            : {}),
+          // How far before the entry's start the Device dated the stop.
+          ...(beforeStartMs >= 0
+            ? { beforeStartSeconds: Math.round(beforeStartMs / 1000) }
             : {}),
         },
       });

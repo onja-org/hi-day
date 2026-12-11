@@ -1191,6 +1191,84 @@ describe('TimeEntriesService', () => {
       expect((result.endedAt as Date).getTime()).toBe(startedAt.getTime() + 1);
     });
 
+    // An idle stop is dated where input stopped, which for a timer the
+    // agent started by itself can be before the entry began; and a start
+    // the server moved forward can pass a stop already queued. Refusing
+    // either left the person told their time "could not be saved".
+    it("ends a Device's stop dated before its entry started at the start instead of refusing it", async () => {
+      const startedAt = new Date(Date.now() - 10 * 60_000);
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({
+          ...runningEntry,
+          deviceId: 'device-1',
+          startedAt,
+        }),
+      });
+      const { auditLogService, record } = makeAuditLogService();
+      const service = makeService({ timeEntriesRepo, auditLogService });
+
+      const result = await service.stop(
+        'org-1',
+        'user-1',
+        'device-1',
+        new Date(startedAt.getTime() - 20 * 60_000),
+        { entryId: runningEntry.id },
+      );
+
+      expect((result.endedAt as Date).getTime()).toBe(startedAt.getTime() + 1);
+      const call = record.mock.calls[0] as [
+        unknown,
+        { metadata: Record<string, unknown> },
+      ];
+      expect(call[1].metadata.beforeStartSeconds).toBe(1200);
+    });
+
+    it("ends a Device's stop dated exactly at its start at the start instead of refusing it", async () => {
+      const startedAt = new Date(Date.now() - 10 * 60_000);
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({
+          ...runningEntry,
+          deviceId: 'device-1',
+          startedAt,
+        }),
+      });
+      const service = makeService({ timeEntriesRepo });
+
+      const result = await service.stop(
+        'org-1',
+        'user-1',
+        'device-1',
+        new Date(startedAt.getTime()),
+        { entryId: runningEntry.id },
+      );
+
+      expect((result.endedAt as Date).getTime()).toBe(startedAt.getTime() + 1);
+    });
+
+    // An agent from before stops named their entry: its stop may be a stale
+    // one whose start was lost, and ending what runs now would stop a timer
+    // somebody is using.
+    it("still refuses a Device's stop dated before the start when it names no entry", async () => {
+      const startedAt = new Date(Date.now() - 10 * 60_000);
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({
+          ...runningEntry,
+          deviceId: 'device-1',
+          startedAt,
+        }),
+      });
+      const service = makeService({ timeEntriesRepo });
+
+      await expect(
+        service.stop(
+          'org-1',
+          'user-1',
+          'device-1',
+          new Date(startedAt.getTime() - 20 * 60_000),
+        ),
+      ).rejects.toBeInstanceOf(ConflictException);
+    });
+
     it("keeps a Device's stop dated in the past where it was", async () => {
       const timeEntriesRepo = makeTimeEntriesRepo({
         findOne: jest.fn().mockResolvedValue({
@@ -1290,6 +1368,27 @@ describe('TimeEntriesService', () => {
       const EVENING = new Date('2026-11-09T18:05:00.000Z');
       const MIDNIGHT = new Date('2026-11-10T00:00:00.000Z');
       const REALLY_STOPPED = new Date('2026-11-09T21:41:00.000Z');
+
+      // "Now" is the morning after that night. Left to the real clock, the
+      // night fell past the server's 30-day backdating limit a month on,
+      // and these failed for a reason that has nothing to do with them.
+      // Only Date is faked; timers stay real.
+      beforeEach(() => {
+        jest.useFakeTimers({
+          now: new Date('2026-11-10T08:00:00.000Z'),
+          doNotFake: [
+            'nextTick',
+            'setImmediate',
+            'clearImmediate',
+            'setTimeout',
+            'clearTimeout',
+            'setInterval',
+            'clearInterval',
+            'queueMicrotask',
+          ],
+        });
+      });
+      afterEach(() => jest.useRealTimers());
 
       /** What the day-boundary split leaves behind: a closed half and an open one. */
       function splitOvernight() {

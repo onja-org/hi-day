@@ -87,3 +87,13 @@ export function keepStartedAt(hold: IdleHold): string {
 export function discardStartedAt(hold: IdleHold, nowIso: string): string {
   return hold.returnedAt ?? nowIso;
 }
+
+/**
+ * Where an idle stop ends the running entry: where input stopped, but never
+ * before the entry began. A timer the agent started by itself — at power-on,
+ * with nobody touching anything since — began after the last input, and a
+ * stop dated there was refused by the server as ending before it started.
+ */
+export function idleStoppedAt(nowMs: number, idleSeconds: number, entryStartedAt: string): string {
+  return new Date(Math.max(nowMs - idleSeconds * 1000, Date.parse(entryStartedAt))).toISOString();
+}
