@@ -74,38 +74,7 @@ The pending code is saved to disk, so a sign-in finishes even if Android kills h
 
 ## Releasing to Google Play
 
-Google Play gets a signed App Bundle (`.aab`). It is signed with the **upload key**. Play App Signing then re-signs it with Google's own key for phones, so a lost upload key can be replaced (from Play Console), but not quickly.
-
-The upload key is not in the repo. Its details are in a properties file:
-
-```properties
-storeFile=/home/you/keys/hiday-upload.jks
-storePassword=…
-keyAlias=hiday-upload
-keyPassword=…
-```
-
-The build looks for that file in this order:
-
-1. `-Phiday.uploadKey=<file>`
-2. the `HIDAY_UPLOAD_KEY` environment variable
-3. `~/keys/hiday-upload.properties`
-
-Without one, release builds come out unsigned. Keep the `.jks` and its password backed up outside this computer.
-
-For each release:
-
-1. Raise `versionCode` in `app/build.gradle.kts`. Play refuses a number it has seen before. Set `versionName` to what people should see.
-2. Build and check the bundle:
-
-   ```sh
-   ./gradlew :app:testReleaseUnitTest :app:bundleRelease
-   keytool -printcert -jarfile app/build/outputs/bundle/release/app-release.aab   # Owner: CN=Hi Day Android upload key
-   ```
-
-3. Upload `app/build/outputs/bundle/release/app-release.aab` in Play Console, under **Test and release → Production** (or a testing track first), as a new release.
-
-Release builds talk to `https://api.hiday.io`, the same server as the desktop app.
+Release builds are signed with an upload key kept outside the repo, and they talk to `https://api.hiday.io`. [RELEASING.md](RELEASING.md) covers each release, the one-time Play Console setup, the Data safety answers, and what to do if the key is lost.
 
 ## What a phone can't do
 
@@ -118,5 +87,5 @@ As on iOS, the following stay desktop-only: window and URL tracking, screenshots
 - [x] An ongoing notification with a self-counting clock and Stop, and a home-screen widget with Start and Stop. Reminders go off while the phone dozes, and come back after a reboot (ADR-0045).
 - [x] Location stamps where the timer is started and stopped, with "while using the app" permission. Job site reminders are left out on Android: they would need background location (ADR-0042, ADR-0046).
 - [ ] Adding and editing time by hand.
-- [x] Release signing with an upload key and Play App Signing (see [Releasing to Google Play](#releasing-to-google-play)).
+- [x] Release signing with an upload key and Play App Signing (see [RELEASING.md](RELEASING.md)).
 - [ ] On the Play Store.
