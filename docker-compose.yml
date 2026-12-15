@@ -64,6 +64,8 @@ services:
       # not an address inside this network.
       FRONTEND_URL: ${APP_URL:-http://localhost:3000}
       CORS_ORIGIN: ${APP_URL:-http://localhost:3000}
+      # Proxies in front of the backend; see .env.docker.example.
+      TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-}
 
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
       TWO_FACTOR_ENCRYPTION_KEY: ${TWO_FACTOR_ENCRYPTION_KEY:?set TWO_FACTOR_ENCRYPTION_KEY in .env}

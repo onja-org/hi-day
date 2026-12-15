@@ -147,7 +147,10 @@ Then set the address in `.env` and restart:
 
 ```bash
 APP_URL=https://hiday.example.com
+TRUST_PROXY_HOPS=1
 ```
+
+`TRUST_PROXY_HOPS=1` tells the backend that one proxy is in front of it, so login and signup rate limits count each visitor's own address. Without it, everyone shares one limit. Only set it when the proxy is the only way in: if people can reach port 3000 directly, they could fake their address.
 
 ### The desktop agent needs the backend too
 

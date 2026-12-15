@@ -28,7 +28,7 @@ export async function proxy(request: NextRequest) {
     // resolves relative to a browser's own location, not from here.
     const refreshResponse = await fetch(`${BACKEND_ORIGIN}/auth/refresh`, {
       method: "POST",
-      headers: { cookie: request.headers.get("cookie") ?? "" },
+      headers: refreshHeaders(request),
     });
 
     // The token is spent, so drop it — otherwise every later request retries
@@ -70,6 +70,20 @@ export async function proxy(request: NextRequest) {
   } catch {
     return NextResponse.next();
   }
+}
+
+// The client's address goes along as the /api/backend rewrite already sends
+// it. Without it the backend sees every refresh coming from this server, and
+// its per-IP limit becomes one bucket for everybody.
+function refreshHeaders(request: NextRequest): HeadersInit {
+  const headers: Record<string, string> = {
+    cookie: request.headers.get("cookie") ?? "",
+  };
+  const forwardedFor = request.headers.get("x-forwarded-for");
+  if (forwardedFor) {
+    headers["x-forwarded-for"] = forwardedFor;
+  }
+  return headers;
 }
 
 function mergeCookieHeader(
