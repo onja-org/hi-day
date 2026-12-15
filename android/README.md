@@ -70,7 +70,7 @@ The pending code is saved to disk, so a sign-in finishes even if Android kills h
 | `location/` | One fix for each tap made on hiday's screen, when the organisation records locations (ADR-0046). |
 | `signin/` | Pairing. |
 | `storage/` | The session, encrypted with a Keystore key. |
-| `ui/` | The Compose screens. |
+| `ui/` | The Compose screens, drawn in the desktop app's design: its palette, its three fonts (`res/font`, converted from `frontend/src/app/fonts`) and its parts (`Brand.kt`). Light is the desktop exactly; dark follows the phone's setting and turns the page to Ink, keeping the Sun title bar (`HidayColours` in `Theme.kt`). The app calls itself Hi Day, as the desktop does. |
 
 ## What a phone can't do
 

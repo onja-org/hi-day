@@ -111,7 +111,15 @@ class TimerModel(
     private var serverOffset: Duration = Duration.ZERO
     private var dayStart: Instant = Instant.MIN
     private var lastProjectId by mutableStateOf<String?>(null)
-    private var lastTaskId: String? = null
+    /// The Task Play picks back up with `lastProjectId`; the timer card
+    /// shows it.
+    var lastTaskId: String? = null
+        private set
+
+    /// That Task's name, as it was picked, so the card can name it offline
+    /// and before the server's list of today's entries has it.
+    var lastTaskName by mutableStateOf<String?>(null)
+        private set
     private var lastLimitKey: String? = null
     private var remindedKey: String? = null
     private var lastHeartbeat: Instant = Instant.MIN
@@ -164,7 +172,7 @@ class TimerModel(
         val heard = lastHeardFromServer
         if (heard != null && Duration.between(heard, now) >= BACKLOG_WARNING_AFTER) {
             // Leads with the reassurance: "not synced" alone reads as "lost".
-            return "Your tracked time hasn't been uploaded yet. Nothing is lost: it's saved on this phone and will upload once hiday can be reached. Check your connection."
+            return "Your tracked time hasn't been uploaded yet. Nothing is lost: it's saved on this phone and will upload once Hi Day can be reached. Check your connection."
         }
         return "You're offline. Your time is saved on this phone and will sync when you're back online."
     }
@@ -398,7 +406,7 @@ class TimerModel(
         emptyList()
     }
 
-    suspend fun start(project: Project?, task: ProjectTask?) = start(project?.id, task?.id)
+    suspend fun start(project: Project?, task: ProjectTask?) = start(project?.id, task?.id, task?.name)
 
     /// Play with nothing running: the last Project and Task again, or a
     /// plain start when the organisation doesn't use Projects.
@@ -409,16 +417,16 @@ class TimerModel(
         if (!canResume) return
         if (projectsEnabled) {
             val project = resumeProject ?: return
-            start(project.id, lastTaskId, refreshAfter)
+            start(project.id, lastTaskId, lastTaskName, refreshAfter)
         } else {
-            start(null, null, refreshAfter)
+            start(null, null, null, refreshAfter)
         }
     }
 
     /// Records the start (and the stop of whatever was running) first, shows
     /// it, then sends it. Online it lands in a moment; offline it waits in
     /// the queue with the time it was pressed.
-    private suspend fun start(projectId: String?, taskId: String?, refreshAfter: Boolean = true) {
+    private suspend fun start(projectId: String?, taskId: String?, taskName: String?, refreshAfter: Boolean = true) {
         val at = serverNow()
         val now = Instant.now()
         val hold = locationHold()
@@ -431,6 +439,7 @@ class TimerModel(
         clock = clock.projectStart(projectId, now)
         lastProjectId = projectId
         lastTaskId = taskId
+        lastTaskName = taskName
         afterTap()
         send(refreshAfter, hold, at)
     }
@@ -477,8 +486,8 @@ class TimerModel(
         get() = when {
             !locationTracking -> null
             locator.isDenied ->
-                "Your organisation records where you start and stop the timer, but location is off for hiday. You can turn it on in the phone's Settings."
-            else -> "Your organisation records where you are when you start or stop the timer in hiday, never in between."
+                "Your organisation records where you start and stop the timer, but location is off for Hi Day. You can turn it on in the phone's Settings."
+            else -> "Your organisation records where you are when you start or stop the timer in Hi Day, never in between."
         }
 
     /// Whether the screen should ask for location: the organisation records
@@ -575,6 +584,7 @@ class TimerModel(
                 lastHeardFromServer = lastHeardFromServer,
                 lastProjectId = lastProjectId,
                 lastTaskId = lastTaskId,
+                lastTaskName = lastTaskName,
                 locationTracking = locationTracking,
             ),
         )
@@ -596,6 +606,7 @@ class TimerModel(
         lastHeardFromServer = snapshot.lastHeardFromServer
         lastProjectId = snapshot.lastProjectId
         lastTaskId = snapshot.lastTaskId
+        lastTaskName = snapshot.lastTaskName
         locationTracking = snapshot.locationTracking ?: false
 
         // Yesterday's figures on a new morning would be worse than none.
