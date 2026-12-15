@@ -385,6 +385,7 @@ export function TimeEntriesPageContent({
       {addingTime && (
         <TimeEntryFormModal
           organisationId={organisationId}
+          zone={activeZone}
           forMembershipId={membershipId}
           // Unfiltered: an entry hidden by a filter still occupies its time.
           existingEntries={

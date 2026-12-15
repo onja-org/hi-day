@@ -128,6 +128,30 @@ export function startOfDayInZone(dateKey: string, zone: string): Date {
   return new Date(guess);
 }
 
+/**
+ * An instant as `zone`'s clock reads it, as `YYYY-MM-DDTHH:mm` — the value
+ * a date-and-time field shows when it is filled in that zone.
+ */
+export function wallClockInZone(value: string | Date, zone: string): string {
+  return new Date(readClockAsUtc(new Date(value), zone)).toISOString().slice(0, 16);
+}
+
+/**
+ * The instant `zone`'s clock reads `wallClock` (`YYYY-MM-DDTHH:mm`) — what a
+ * time typed in that zone means. Solved the same way as `startOfDayInZone`.
+ */
+export function wallClockToInstant(wallClock: string, zone: string): Date {
+  const [date, time] = wallClock.split("T");
+  const [year, month, day] = date.split("-").map(Number);
+  const [hour, minute] = time.split(":").map(Number);
+  const wanted = Date.UTC(year, month - 1, day, hour, minute);
+  let guess = wanted;
+  for (let pass = 0; pass < 2; pass += 1) {
+    guess += wanted - readClockAsUtc(new Date(guess), zone);
+  }
+  return new Date(guess);
+}
+
 /** The instant the day after `dateKey` begins — a day's exclusive end. */
 export function endOfDayInZone(dateKey: string, zone: string): Date {
   const [year, month, day] = dateKey.split("-").map(Number);

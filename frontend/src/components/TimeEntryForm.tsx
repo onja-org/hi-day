@@ -15,8 +15,8 @@ import { changedDatetimeValue } from "@/lib/changedDatetimeValue";
 import { createManualTimeEntry } from "@/lib/createManualTimeEntry";
 import { describeTimeEntryChanges } from "@/lib/describeTimeEntryChanges";
 import { findOverlappingEntry } from "@/lib/findOverlappingEntry";
-import { formatClockTime } from "@/lib/formatClockTime";
 import { logTimeForCandidates } from "@/lib/logTimeForCandidates";
+import { formatTimeInZone } from "@/lib/timezone";
 import type { TimeEntryChange } from "@/lib/describeTimeEntryChanges";
 import {
   hasNoErrors,
@@ -42,6 +42,8 @@ import { SelectField } from "@/components/ui/form/SelectField";
 type TimeEntryFormProps =
   | {
       organisationId: string;
+      /** The timesheet's zone, which the times are shown and typed in. */
+      zone: string;
       mode: "create";
       entry?: undefined;
       /** Whose timesheet the entry lands on. Set when an admin is adding
@@ -53,6 +55,7 @@ type TimeEntryFormProps =
     }
   | {
       organisationId: string;
+      zone: string;
       mode: "edit";
       entry: TimeEntryListItem;
       forMembershipId?: undefined;
@@ -62,6 +65,7 @@ type TimeEntryFormProps =
 
 export function TimeEntryForm({
   organisationId,
+  zone,
   mode,
   entry,
   forMembershipId,
@@ -207,7 +211,7 @@ export function TimeEntryForm({
     setErrors(
       clash
         ? {
-            range: `Overlaps ${clash.projectName}, already tracked ${formatClockTime(clash.startedAt)}–${clash.endedAt ? formatClockTime(clash.endedAt) : "now"}.`,
+            range: `Overlaps ${clash.projectName}, already tracked ${formatTimeInZone(clash.startedAt, zone)}–${clash.endedAt ? formatTimeInZone(clash.endedAt, zone) : "now"}.`,
           }
         : {},
     );
@@ -274,6 +278,7 @@ export function TimeEntryForm({
           startedAt,
           endedAt: isTicking ? "" : endedAt,
         },
+        zone,
       );
       // Nothing to confirm when nothing moved — the backend treats such an
       // edit as a no-op too, writing no audit row for it.
@@ -367,6 +372,7 @@ export function TimeEntryForm({
         <TimeEntryTimeFields
           startedAt={startedAtDefault}
           endedAt={endedAtDefault}
+          zone={zone}
           isTicking={isTicking}
           errors={errors}
           onChange={handleTimesChange}
@@ -385,6 +391,7 @@ export function TimeEntryForm({
         {overlap && (
           <TimeEntryOverlapNotice
             conflict={overlap.conflict}
+            zone={zone}
             isPending={mutation.isPending}
             onMerge={overlap.merge}
           />

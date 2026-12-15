@@ -105,6 +105,7 @@ export function TimesheetTable({
       {editingEntry && (
         <TimeEntryFormModal
           organisationId={organisationId}
+          zone={zone}
           entry={editingEntry}
           existingEntries={entries}
           onClose={() => setEditingEntry(null)}

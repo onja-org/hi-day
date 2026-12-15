@@ -16,6 +16,8 @@ import { TimeEntryReasonField } from "./TimeEntryReasonField";
 type TimeEntryDeleteModalProps = {
   organisationId: string;
   entry: TimeEntryListItem;
+  /** The timesheet's zone, so the span reads as the row did. */
+  zone: string;
   onClose: () => void;
 };
 
@@ -30,6 +32,7 @@ type TimeEntryDeleteModalProps = {
 export function TimeEntryDeleteModal({
   organisationId,
   entry,
+  zone,
   onClose,
 }: TimeEntryDeleteModalProps) {
   const projectsEnabled = useProjectsEnabled();
@@ -43,6 +46,7 @@ export function TimeEntryDeleteModal({
     month: "short",
     day: "numeric",
     year: "numeric",
+    timeZone: zone,
   });
 
   return (
@@ -83,9 +87,9 @@ export function TimeEntryDeleteModal({
               Time span
             </span>
             <span className="text-slate-900">
-              {day} from {formatClockTimeWithSeconds(entry.startedAt)} to{" "}
+              {day} from {formatClockTimeWithSeconds(entry.startedAt, zone)} to{" "}
               {entry.endedAt
-                ? formatClockTimeWithSeconds(entry.endedAt)
+                ? formatClockTimeWithSeconds(entry.endedAt, zone)
                 : "not stopped yet"}
             </span>
           </div>
