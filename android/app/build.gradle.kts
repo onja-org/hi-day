@@ -1,8 +1,23 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
+}
+
+// The upload key, which signs what is sent to Google Play (Play App Signing
+// re-signs it for phones). Its details live outside the repo, in a
+// properties file: `-Phiday.uploadKey=<file>`, the HIDAY_UPLOAD_KEY
+// variable, or ~/keys/hiday-upload.properties. Without one, release builds
+// come out unsigned.
+val uploadKey: Properties? = listOfNotNull(
+    project.findProperty("hiday.uploadKey") as String?,
+    System.getenv("HIDAY_UPLOAD_KEY"),
+    "${System.getProperty("user.home")}/keys/hiday-upload.properties",
+).map(::file).firstOrNull { it.isFile }?.let { found ->
+    Properties().apply { found.inputStream().use(::load) }
 }
 
 android {
@@ -15,6 +30,17 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
+    }
+
+    signingConfigs {
+        if (uploadKey != null) {
+            create("upload") {
+                storeFile = file(uploadKey.getProperty("storeFile"))
+                storePassword = uploadKey.getProperty("storePassword")
+                keyAlias = uploadKey.getProperty("keyAlias")
+                keyPassword = uploadKey.getProperty("keyPassword")
+            }
+        }
     }
 
     buildTypes {
@@ -30,6 +56,7 @@ android {
             )
         }
         release {
+            signingConfig = signingConfigs.findByName("upload")
             buildConfigField("String", "DEFAULT_SERVER_URL", "\"https://api.hiday.io\"")
             buildConfigField("long", "REMINDER_HOUR_SECONDS", "3600L")
             // Not shrunk yet: kotlinx.serialization and WorkManager need
