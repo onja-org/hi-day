@@ -1,9 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- The brand palette, as in ui/Theme.kt. -->
+    <color name="ink">#121117</color>
+    <color name="ink_soft">#C9C6D1</color>
     <color name="chalk">#F8F6F1</color>
+    <color name="sun">#FFC72C</color>
     <color name="volt">#3D5AFE</color>
-    <color name="danger">#DC2626</color>
-    <color name="widget_surface">#F8F6F1</color>
-    <color name="widget_text">#121117</color>
-    <color name="widget_text_secondary">#6B6A73</color>
+    <color name="mint">#2BD99F</color>
+    <!-- The widget is the desktop's compact bar: Ink, whatever the theme. -->
+    <color name="widget_surface">#121117</color>
+    <color name="widget_text">#F8F6F1</color>
+    <color name="widget_text_secondary">#C9C6D1</color>
 </resources>

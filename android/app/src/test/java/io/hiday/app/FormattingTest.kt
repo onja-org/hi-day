@@ -20,9 +20,17 @@ class FormattingTest {
     }
 
     @Test
-    fun short() {
-        assertEquals("2h 05m", DurationFormat.short(7_500.0))
-        assertEquals("0h 00m", DurationFormat.short(59.0))
+    fun elapsed() {
+        assertEquals("00:00:00", DurationFormat.elapsed(0.0))
+        assertEquals("03:07:12", DurationFormat.elapsed(11_232.9))
+        assertEquals("00:00:00", DurationFormat.elapsed(-4.0))
+    }
+
+    @Test
+    fun hoursMinutes() {
+        assertEquals("2:05", DurationFormat.hoursMinutes(7_500.0))
+        assertEquals("0:00", DurationFormat.hoursMinutes(59.0))
+        assertEquals("12:30", DurationFormat.hoursMinutes(45_000.0))
     }
 
     @Test

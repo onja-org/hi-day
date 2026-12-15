@@ -12,7 +12,6 @@ import android.view.View
 import android.widget.RemoteViews
 import io.hiday.app.R
 import io.hiday.app.support.DurationFormat
-import io.hiday.app.support.ProjectColour
 import java.time.Instant
 
 /// The home-screen widget: the running Project and its clock, today's
@@ -89,7 +88,13 @@ class TimerWidget : AppWidgetProvider() {
                 },
             )
             views.setViewVisibility(R.id.dot, if (running) View.VISIBLE else View.GONE)
-            if (running) views.setInt(R.id.dot, "setColorFilter", ProjectColour.argb(glance.colour).toInt())
+            // Mint while running, as on the desktop's compact bar.
+            if (running) views.setInt(R.id.dot, "setColorFilter", context.getColor(R.color.mint))
+
+            // The clock is Sun while it counts, soft otherwise.
+            val clockColour = context.getColor(if (running) R.color.sun else R.color.ink_soft)
+            views.setTextColor(R.id.main_clock, clockColour)
+            views.setTextColor(R.id.main_static, clockColour)
 
             // The big clock: this phone's run, or else today's total.
             val bigFrom = if (running) since else todayFrom
@@ -124,6 +129,7 @@ class TimerWidget : AppWidgetProvider() {
                     views.setViewVisibility(R.id.hint, View.GONE)
                     views.setTextViewText(R.id.action, context.getString(R.string.stop))
                     views.setInt(R.id.action, "setBackgroundResource", R.drawable.widget_button_stop)
+                    views.setTextColor(R.id.action, context.getColor(R.color.chalk))
                     views.setOnClickPendingIntent(
                         R.id.action, TimerActionReceiver.pendingIntent(context, TimerActionReceiver.STOP),
                     )
@@ -133,6 +139,7 @@ class TimerWidget : AppWidgetProvider() {
                     views.setViewVisibility(R.id.hint, View.GONE)
                     views.setTextViewText(R.id.action, "▶  " + (glance.resumeLabel ?: context.getString(R.string.start)))
                     views.setInt(R.id.action, "setBackgroundResource", R.drawable.widget_button_start)
+                    views.setTextColor(R.id.action, context.getColor(R.color.ink))
                     views.setOnClickPendingIntent(
                         R.id.action, TimerActionReceiver.pendingIntent(context, TimerActionReceiver.RESUME),
                     )

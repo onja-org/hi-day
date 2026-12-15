@@ -36,6 +36,8 @@ data class OfflineSnapshot(
     /// What Play picks back up: see `TimerModel.resume`.
     val lastProjectId: String? = null,
     val lastTaskId: String? = null,
+    /// That Task's name, for the timer card. Null in older snapshots.
+    val lastTaskName: String? = null,
     /// Whether the organisation records where taps happen (ADR-0042), so a
     /// tap made offline still waits for its location. Null in a snapshot
     /// saved before this existed, which reads as off.
