@@ -28,5 +28,13 @@ export function useCurrentTimeEntry(organisationId: string) {
     // `closeWebEntriesThatWentAway`): a tab left behind another window must
     // keep polling, or a timer somebody is still using would be closed.
     refetchIntervalInBackground: true,
+    // Always ask the server, whatever the browser says about the network. A
+    // poll held back as "offline" can stay held after the computer wakes
+    // from sleep, and every later poll waits behind it, so the timer stayed
+    // "Not connected" until the page was reloaded.
+    networkMode: "always",
+    // A retry pauses while the tab is hidden and blocks later polls the same
+    // way. The next poll, 15 s later, is the retry.
+    retry: false,
   });
 }
