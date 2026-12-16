@@ -6,9 +6,14 @@ import { useInvalidateTimeEntryViews } from "@/hooks/useInvalidateTimeEntryViews
 import { useRequireTimeEntryReason } from "@/hooks/useRequireTimeEntryReason";
 import { cutTimeEntryRange } from "@/lib/cutTimeEntryRange";
 import { entryTitle } from "@/lib/entryProjectDisplay";
-import { formatClockTime } from "@/lib/formatClockTime";
 import { previewRangeCut } from "@/lib/previewRangeCut";
-import { toDatetimeLocalValue } from "@/lib/toDatetimeLocalValue";
+import {
+  formatTimeInZone,
+  timezoneAbbreviation,
+  timezoneTooltip,
+  wallClockInZone,
+  wallClockToInstant,
+} from "@/lib/timezone";
 import type { CutMode, TimeEntryListItem } from "@/types/timeEntry";
 import { ErrorMessage } from "./ErrorMessage";
 import { Modal } from "./Modal";
@@ -19,6 +24,8 @@ import { TimeEntryReasonField } from "./TimeEntryReasonField";
 type TimeEntrySplitModalProps = {
   organisationId: string;
   entry: TimeEntryListItem;
+  /** The timesheet's zone: the range is shown and typed in it. */
+  zone: string;
   onClose: () => void;
 };
 
@@ -27,11 +34,23 @@ const MODES: { value: CutMode; label: string }[] = [
   { value: "split", label: "Split into three entries" },
 ];
 
-/** A point `fraction` of the way through the entry, as an input value. */
-function pointIn(entry: TimeEntryListItem, endedAt: string, fraction: number): string {
+/** A point `fraction` of the way through the entry, as an input value on
+ * `zone`'s clock. */
+function pointIn(
+  entry: TimeEntryListItem,
+  endedAt: string,
+  fraction: number,
+  zone: string,
+): string {
   const start = new Date(entry.startedAt).getTime();
   const end = new Date(endedAt).getTime();
-  return toDatetimeLocalValue(new Date(start + (end - start) * fraction).toISOString());
+  return wallClockInZone(new Date(start + (end - start) * fraction), zone);
+}
+
+/** A typed `YYYY-MM-DDTHH:mm` as the instant it means in `zone`, or "" so
+ * the preview asks for it while the field is cleared. */
+function toInstant(wallClock: string, zone: string): string {
+  return wallClock === "" ? "" : wallClockToInstant(wallClock, zone).toISOString();
 }
 
 /**
@@ -40,18 +59,24 @@ function pointIn(entry: TimeEntryListItem, endedAt: string, fraction: number): s
  * into three. A preview shows what will be left before anything is saved,
  * since there is no undo.
  */
-export function TimeEntrySplitModal({ organisationId, entry, onClose }: TimeEntrySplitModalProps) {
+export function TimeEntrySplitModal({ organisationId, entry, zone, onClose }: TimeEntrySplitModalProps) {
   const endedAt = entry.endedAt ?? entry.startedAt;
   // Opens on the middle third, a range the preview always accepts.
-  const [from, setFrom] = useState(() => pointIn(entry, endedAt, 1 / 3));
-  const [to, setTo] = useState(() => pointIn(entry, endedAt, 2 / 3));
+  const [from, setFrom] = useState(() => pointIn(entry, endedAt, 1 / 3, zone));
+  const [to, setTo] = useState(() => pointIn(entry, endedAt, 2 / 3, zone));
   const [mode, setMode] = useState<CutMode>("remove");
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
   const isReasonRequired = useRequireTimeEntryReason();
   const invalidate = useInvalidateTimeEntryViews(organisationId);
 
-  const preview = previewRangeCut({ ...entry, endedAt }, from, to, mode);
+  const preview = previewRangeCut(
+    { ...entry, endedAt },
+    toInstant(from, zone),
+    toInstant(to, zone),
+    mode,
+  );
+  const zoneAt = new Date(entry.startedAt);
   const needsReason = mode === "remove" && isReasonRequired && reason.trim() === "";
 
   const cutMutation = useMutation({
@@ -76,7 +101,7 @@ export function TimeEntrySplitModal({ organisationId, entry, onClose }: TimeEntr
       <div className="flex w-full max-w-lg flex-col gap-5">
         <p className="text-sm text-slate-900">
           {entryTitle(entry) && `${entryTitle(entry)} · `}
-          {formatClockTime(entry.startedAt)} – {formatClockTime(endedAt)}
+          {formatTimeInZone(entry.startedAt, zone)} – {formatTimeInZone(endedAt, zone)}
         </p>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -96,6 +121,11 @@ export function TimeEntrySplitModal({ organisationId, entry, onClose }: TimeEntr
           ))}
         </div>
 
+        <p className="text-sm text-slate-900/60">
+          Times are in {timezoneAbbreviation(zone, zoneAt)}:{" "}
+          {timezoneTooltip(zone, zoneAt)}.
+        </p>
+
         <fieldset className="flex flex-wrap gap-5 text-sm">
           <legend className="sr-only">What to do with this time</legend>
           {MODES.map((option) => (
@@ -113,7 +143,7 @@ export function TimeEntrySplitModal({ organisationId, entry, onClose }: TimeEntr
         </fieldset>
 
         {preview.ok ? (
-          <TimeEntryRangeCutPreview pieces={preview.pieces} />
+          <TimeEntryRangeCutPreview pieces={preview.pieces} zone={zone} />
         ) : (
           <p className="text-sm text-error">{preview.message}</p>
         )}
