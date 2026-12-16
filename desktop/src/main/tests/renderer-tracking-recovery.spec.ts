@@ -715,7 +715,9 @@ function launch(scenario: Scenario) {
     clickPlay: () => document.getElementById('timer-toggle')!.click(),
     /** The toggle disables itself while a click is in flight and ignores clicks meanwhile. */
     playReady: () => !(document.getElementById('timer-toggle') as HTMLButtonElement).disabled,
-    close: () => dom.window.close(),
+    // A tick later, so work the app has in flight (a totals re-read after a
+    // stop, say) settles before its document goes away.
+    close: () => void settle(0).then(() => dom.window.close()),
   };
 }
 
