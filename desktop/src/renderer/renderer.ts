@@ -1691,8 +1691,12 @@ function totalsByProjectFrom(data: CompletedTotals): Map<string, number> {
  * stopped while the answer was on its way, since the server's split
  * between finished and running time no longer matches the clock's. The
  * next poll reads them again.
+ *
+ * Not read while an idle question waits for its answer: the idle minutes
+ * stay on the clock until then, and Keep or Discard re-reads the totals.
  */
 async function syncTodayTotalsFromServer(): Promise<void> {
+  if (idleHold) return;
   const versionAtStart = runningStateVersion;
   const dayStart = startOfToday();
   const result = await window.api.tracking.completedTotals(

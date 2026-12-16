@@ -1191,6 +1191,26 @@ describe("renderer's day total matches the dashboard", () => {
     app.close();
   });
 
+  it('keeps the idle minutes on the clock while the idle question waits', async () => {
+    const app = launch({
+      failingProjectLoads: 0,
+      idlePolicy: { handling: 'flag', thresholdMinutes: 20 },
+      startedMinutesAgo: 60,
+    });
+    await startTimer(app);
+    await waitFor(() => app.todayTotalSeconds() >= 60 * 60);
+
+    // The server books the 35 minutes before input stopped, but nothing is
+    // answered yet.
+    app.setIdleSeconds(25 * 60);
+    await waitFor(() => app.idlePromptVisible());
+    app.advanceClock(15_000);
+    await letPollsRun(app);
+
+    expect(app.todayTotalSeconds()).toBeGreaterThanOrEqual(60 * 60);
+    app.close();
+  });
+
   it("keeps this machine's count while the server can only be read from the cache", async () => {
     const app = launch({ failingProjectLoads: 0 });
     await startTimer(app);
