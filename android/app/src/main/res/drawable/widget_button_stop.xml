@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The desktop's toggle while running: Volt, outlined in Chalk. -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="@color/danger" />
-    <corners android:radius="18dp" />
+    <solid android:color="@color/volt" />
+    <stroke android:width="2dp" android:color="@color/chalk" />
+    <corners android:radius="12dp" />
 </shape>

@@ -14,7 +14,7 @@ import java.time.Instant
 
 sealed class ApiError(message: String) : Exception(message) {
     /// The request never reached the server (offline, timed out, DNS, TLS).
-    data object Unreachable : ApiError("hiday can't be reached. Check your connection and try again.")
+    data object Unreachable : ApiError("Hi Day can't be reached. Check your connection and try again.")
 
     /// The device session is gone: revoked by an admin, or signed out elsewhere.
     data class SignedOut(val text: String) : ApiError(text)

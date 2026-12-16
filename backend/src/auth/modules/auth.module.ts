@@ -43,8 +43,8 @@ import { JwtAuthModule } from './jwt-auth.module';
     JwtAuthModule,
     DevicesModule,
     TimeEntriesModule,
-    // `default` stays per-IP, which behind the proxy makes it a global
-    // ceiling; the named ones are per-actor. See throttler-trackers.util.ts.
+    // `default` stays per-IP, a global ceiling behind the proxy unless
+    // TRUST_PROXY_HOPS is set; the named ones are per-actor. See throttler-trackers.util.ts.
     ThrottlerModule.forRoot([
       { name: 'default', ttl: 15 * 60 * 1000, limit: 200 },
       {

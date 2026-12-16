@@ -70,7 +70,11 @@ The pending code is saved to disk, so a sign-in finishes even if Android kills h
 | `location/` | One fix for each tap made on hiday's screen, when the organisation records locations (ADR-0046). |
 | `signin/` | Pairing. |
 | `storage/` | The session, encrypted with a Keystore key. |
-| `ui/` | The Compose screens. |
+| `ui/` | The Compose screens, drawn in the desktop app's design: its palette, its three fonts (`res/font`, converted from `frontend/src/app/fonts`) and its parts (`Brand.kt`). Light is the desktop exactly; dark follows the phone's setting and turns the page to Ink, keeping the Sun title bar (`HidayColours` in `Theme.kt`). The app calls itself Hi Day, as the desktop does. |
+
+## Releasing to Google Play
+
+Release builds are signed with an upload key kept outside the repo, and they talk to `https://api.hiday.io`. [RELEASING.md](RELEASING.md) covers each release, the one-time Play Console setup, the Data safety answers, and what to do if the key is lost.
 
 ## What a phone can't do
 
@@ -83,4 +87,5 @@ As on iOS, the following stay desktop-only: window and URL tracking, screenshots
 - [x] An ongoing notification with a self-counting clock and Stop, and a home-screen widget with Start and Stop. Reminders go off while the phone dozes, and come back after a reboot (ADR-0045).
 - [x] Location stamps where the timer is started and stopped, with "while using the app" permission. Job site reminders are left out on Android: they would need background location (ADR-0042, ADR-0046).
 - [ ] Adding and editing time by hand.
-- [ ] Release signing and the Play Store.
+- [x] Release signing with an upload key and Play App Signing (see [RELEASING.md](RELEASING.md)).
+- [ ] On the Play Store.

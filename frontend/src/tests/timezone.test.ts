@@ -11,6 +11,8 @@ import {
   startOfDayInZone,
   timezoneLabel,
   timezoneTooltip,
+  wallClockInZone,
+  wallClockToInstant,
 } from "@/lib/timezone";
 
 const NAIROBI = "Africa/Nairobi"; // UTC+3, no DST
@@ -209,5 +211,55 @@ describe("timezoneTooltip", () => {
 
   it("writes UTC as +00:00", () => {
     expect(timezoneTooltip("UTC", winter)).toBe("UTC (+00:00)");
+  });
+});
+
+describe("wallClockInZone", () => {
+  // The ticket's case: one instant, two clocks five hours apart.
+  it("reads the same instant on each zone's own clock", () => {
+    const instant = "2026-12-07T06:00:00.000Z";
+
+    expect(wallClockInZone(instant, NAIROBI)).toBe("2026-12-07T09:00");
+    expect(wallClockInZone(instant, "Asia/Manila")).toBe("2026-12-07T14:00");
+  });
+
+  it("moves to the zone's date when the clock has passed midnight", () => {
+    expect(wallClockInZone("2026-12-06T22:30:00.000Z", NAIROBI)).toBe(
+      "2026-12-07T01:30",
+    );
+  });
+
+  it("drops the seconds, as a time field does", () => {
+    expect(wallClockInZone("2026-12-07T06:00:59.999Z", NAIROBI)).toBe(
+      "2026-12-07T09:00",
+    );
+  });
+});
+
+describe("wallClockToInstant", () => {
+  it("reads a typed time on the given zone's clock, not the runtime's", () => {
+    expect(wallClockToInstant("2026-12-07T09:00", NAIROBI).toISOString()).toBe(
+      "2026-12-07T06:00:00.000Z",
+    );
+    expect(
+      wallClockToInstant("2026-12-07T09:00", "Asia/Manila").toISOString(),
+    ).toBe("2026-12-07T01:00:00.000Z");
+  });
+
+  it("follows daylight saving", () => {
+    expect(wallClockToInstant("2026-01-15T09:00", NEW_YORK).toISOString()).toBe(
+      "2026-01-15T14:00:00.000Z",
+    );
+    expect(wallClockToInstant("2026-07-15T09:00", NEW_YORK).toISOString()).toBe(
+      "2026-07-15T13:00:00.000Z",
+    );
+  });
+
+  it("round-trips with wallClockInZone", () => {
+    for (const zone of [NAIROBI, NEW_YORK, "Asia/Manila", "UTC"]) {
+      const instant = wallClockToInstant("2026-03-08T12:45", zone);
+
+      expect(wallClockInZone(instant, zone)).toBe("2026-03-08T12:45");
+    }
   });
 });

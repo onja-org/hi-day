@@ -151,6 +151,7 @@ export function TimesheetEntryRow({
         <TimeEntryActionsMenu
           organisationId={organisationId}
           entry={entry}
+          zone={zone}
           onEdit={onEdit}
         />
       </td>

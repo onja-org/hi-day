@@ -4,6 +4,7 @@ import io.hiday.app.net.HttpRequest
 import io.hiday.app.net.HttpResponse
 import io.hiday.app.net.Load
 import io.hiday.app.net.Project
+import io.hiday.app.net.ProjectTask
 import io.hiday.app.offline.MemorySnapshotStore
 import io.hiday.app.offline.OfflineSnapshot
 import io.hiday.app.offline.PendingOp
@@ -121,6 +122,23 @@ class OfflineTimerModelTest {
         model.resume()
 
         assertEquals("p1", model.running?.projectId)
+    }
+
+    @Test
+    fun theLastTasksNameIsKeptForTheCardAndPlay() = runTest {
+        val snapshots = snapshotWithProjects()
+        val model = makeModel(snapshots = snapshots)
+        model.start(project, ProjectTask(id = "t1", name = "Homepage", status = "open"))
+        model.stop()
+
+        val reopened = makeModel(snapshots = snapshots)
+        assertEquals("t1", reopened.lastTaskId)
+        assertEquals("Homepage", reopened.lastTaskName)
+
+        reopened.resume()
+
+        assertEquals("t1", reopened.running?.taskId)
+        assertEquals("Homepage", reopened.lastTaskName)
     }
 
     @Test

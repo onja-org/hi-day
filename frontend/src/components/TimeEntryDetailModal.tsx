@@ -2,8 +2,8 @@
 
 import { useState } from "react";
 import { useCurrentOrganisation } from "@/hooks/useCurrentOrganisation";
-import { formatClockTime } from "@/lib/formatClockTime";
 import { formatElapsed } from "@/lib/formatElapsed";
+import { formatTimeInZone } from "@/lib/timezone";
 import { recordedOffline } from "@/lib/recordedOffline";
 import { StoppedByHiDayTag } from "./StoppedByHiDayTag";
 import {
@@ -20,6 +20,8 @@ import { TimeEntrySplitModal } from "./TimeEntrySplitModal";
 
 type TimeEntryDetailModalProps = {
   organisationId: string;
+  /** The calendar's zone: the card and the dialogs it opens show times in it. */
+  zone: string;
   entry: TimeEntryListItem;
   onClose: () => void;
 };
@@ -33,6 +35,7 @@ type OpenAction = "edit" | "split" | "delete" | null;
  */
 export function TimeEntryDetailModal({
   organisationId,
+  zone,
   entry,
   onClose,
 }: TimeEntryDetailModalProps) {
@@ -46,6 +49,7 @@ export function TimeEntryDetailModal({
     return (
       <TimeEntryFormModal
         organisationId={organisationId}
+        zone={zone}
         entry={entry}
         onClose={onClose}
       />
@@ -57,6 +61,7 @@ export function TimeEntryDetailModal({
       <TimeEntrySplitModal
         organisationId={organisationId}
         entry={entry}
+        zone={zone}
         onClose={onClose}
       />
     );
@@ -67,6 +72,7 @@ export function TimeEntryDetailModal({
       <TimeEntryDeleteModal
         organisationId={organisationId}
         entry={entry}
+        zone={zone}
         onClose={onClose}
       />
     );
@@ -91,8 +97,8 @@ export function TimeEntryDetailModal({
           </span>
           <span className="flex flex-col text-right">
             <span className="text-sm text-slate-900">
-              {formatClockTime(entry.startedAt)} –{" "}
-              {entry.endedAt ? formatClockTime(entry.endedAt) : "now"}
+              {formatTimeInZone(entry.startedAt, zone)} –{" "}
+              {entry.endedAt ? formatTimeInZone(entry.endedAt, zone) : "now"}
             </span>
             <span className="text-xs text-slate-900/60">
               {new Date(entry.startedAt).toLocaleDateString([], {
@@ -100,6 +106,7 @@ export function TimeEntryDetailModal({
                 month: "short",
                 day: "numeric",
                 year: "numeric",
+                timeZone: zone,
               })}
             </span>
           </span>

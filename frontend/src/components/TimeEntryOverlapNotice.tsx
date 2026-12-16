@@ -1,10 +1,12 @@
 import { useProjectsEnabled } from "@/hooks/useProjectsEnabled";
-import { formatClockTime } from "@/lib/formatClockTime";
+import { formatTimeInZone } from "@/lib/timezone";
 import type { OverlapConflict } from "@/types/timeEntry";
 import { Spinner } from "./Spinner";
 
 type TimeEntryOverlapNoticeProps = {
   conflict: OverlapConflict;
+  /** The timesheet's zone, so the clashing times read as the rows do. */
+  zone: string;
   isPending: boolean;
   onMerge: () => void;
 };
@@ -15,7 +17,7 @@ type TimeEntryOverlapNoticeProps = {
  * — on the project chosen in this form, when the organisation tracks
  * Projects — and time shared by the entries counts once.
  */
-export function TimeEntryOverlapNotice({ conflict, isPending, onMerge }: TimeEntryOverlapNoticeProps) {
+export function TimeEntryOverlapNotice({ conflict, zone, isPending, onMerge }: TimeEntryOverlapNoticeProps) {
   const projectsEnabled = useProjectsEnabled();
 
   return (
@@ -32,8 +34,8 @@ export function TimeEntryOverlapNotice({ conflict, isPending, onMerge }: TimeEnt
         {conflict.overlaps.map((overlap) => (
           <li key={overlap.id}>
             {overlap.projectName ?? "No project"} ·{" "}
-            {formatClockTime(overlap.startedAt)}–
-            {overlap.endedAt ? formatClockTime(overlap.endedAt) : "now"}
+            {formatTimeInZone(overlap.startedAt, zone)}–
+            {overlap.endedAt ? formatTimeInZone(overlap.endedAt, zone) : "now"}
           </li>
         ))}
       </ul>

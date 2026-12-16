@@ -1,4 +1,4 @@
-import { toDatetimeLocalValue } from "@/lib/toDatetimeLocalValue";
+import { wallClockInZone } from "@/lib/timezone";
 
 export type TimeRangeParts = {
   /** `YYYY-MM-DD` the entry is logged against. */
@@ -49,14 +49,16 @@ export function timeRangeFromParts({
   };
 }
 
-/** The same shape read back off an entry, for the form's starting values.
- * The date is the start's — an overnight end then re-derives itself. */
+/** The same shape read back off an entry, for the form's starting values,
+ * on `zone`'s clock — the timesheet's, so the form matches its rows. The
+ * date is the start's — an overnight end then re-derives itself. */
 export function timeRangeToParts(
-  startedAt?: string,
-  endedAt?: string | null,
+  startedAt: string | undefined,
+  endedAt: string | null | undefined,
+  zone: string,
 ): TimeRangeParts {
-  const start = startedAt ? toDatetimeLocalValue(startedAt) : "";
-  const end = endedAt ? toDatetimeLocalValue(endedAt) : "";
+  const start = startedAt ? wallClockInZone(startedAt, zone) : "";
+  const end = endedAt ? wallClockInZone(endedAt, zone) : "";
 
   return {
     date: start.slice(0, 10),
