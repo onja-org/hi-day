@@ -15,6 +15,9 @@ import { useProjectsEnabled } from "./useProjectsEnabled";
 import { useMyProjects } from "./useMyProjects";
 import { TIME_ENTRIES_QUERY_KEY_PREFIX, useTimeEntries } from "./useTimeEntries";
 
+/** A one-second tick arriving later than this means the page was asleep. */
+const WOKE_AFTER_GAP_MS = 5_000;
+
 /**
  * All the state and actions a timer control needs — shared by the
  * dashboard's full `RunningTimerWidget` and the header's compact
@@ -149,13 +152,29 @@ export function useRunningTimer(organisationId: string) {
   // clock stays frozen until it is stopped.
   const isPaused = entry?.pausedAt != null;
 
+  // When the page last came back from a sleep or a frozen tab: the time
+  // before it doesn't count towards "Not connected" (see isTimerDisconnected).
+  const [wokeAtMs, setWokeAtMs] = useState(0);
+  const refetchCurrent = currentQuery.refetch;
+
   // Ticks once a second so the clocks move between polls.
   useEffect(() => {
     if (!entry || isPaused) return;
 
-    const interval = setInterval(() => setLocalNowMs(Date.now()), 1000);
+    let lastTickMs = Date.now();
+    const interval = setInterval(() => {
+      const nowMs = Date.now();
+      // A tick this late means the page wasn't running: ask the server at
+      // once instead of waiting for the next poll.
+      if (nowMs - lastTickMs > WOKE_AFTER_GAP_MS) {
+        setWokeAtMs(nowMs);
+        void refetchCurrent();
+      }
+      lastTickMs = nowMs;
+      setLocalNowMs(nowMs);
+    }, 1000);
     return () => clearInterval(interval);
-  }, [entry, isPaused]);
+  }, [entry, isPaused, refetchCurrent]);
 
   /**
    * `elapsedMs` is the web timer's own time today — its entries only, so
@@ -178,12 +197,7 @@ export function useRunningTimer(organisationId: string) {
   const disconnected =
     entry !== null &&
     !isPaused &&
-    isTimerDisconnected(
-      currentQuery.dataUpdatedAt,
-      localNowMs,
-      currentQuery.isError,
-      currentQuery.fetchStatus === "paused",
-    );
+    isTimerDisconnected(currentQuery.dataUpdatedAt, localNowMs, wokeAtMs);
   const clockNowMs =
     disconnected && serverNow ? new Date(serverNow).getTime() : correctedNowMs;
 
@@ -230,8 +244,8 @@ export function useRunningTimer(organisationId: string) {
       projectsQuery.isLoading,
     /** The running timer can't reach the server, so it isn't recording. */
     disconnected,
-    // A failed poll after a good one is `disconnected`, not an error: the
-    // timer is still shown, with its clock stopped.
+    // A failed poll after a good one is not an error: the timer is still
+    // shown, and turns `disconnected` if no answer comes in time.
     isError:
       (currentQuery.isError && !currentQuery.data) ||
       organisationQuery.isError ||
