@@ -203,6 +203,7 @@ function showLoginView(errorMessage?: string): void {
   // After the stop, which folds the live entry into the totals.
   todaySecondsByProject = new Map();
   todayWorkedBaselineSeconds = null;
+  todayTotalsLoaded = false;
   clearTrackingError();
   timerDisplay.hidden = true;
   projectSearch.value = "";
@@ -745,6 +746,11 @@ let todaySecondsByProject = new Map<string, number>();
  * so only this has them. Null until the server has answered.
  */
 let todayWorkedBaselineSeconds: number | null = null;
+/**
+ * Whether today's totals have been read since sign-in. Until then Today is
+ * shown faded: a plain 0 reads as "your time is missing".
+ */
+let todayTotalsLoaded = false;
 /** The day `todaySecondsByProject` was read for, so a new day re-reads it. */
 let todaySecondsDayStart: number | null = null;
 /** Completed entries already folded into the totals, so a later read adds
@@ -1073,6 +1079,7 @@ let lastTrackedProjectId: string | null = null;
 
 function tick(): void {
   todayTotalEl.textContent = formatElapsed(todayTotalSeconds() * 1000);
+  todayTotalEl.classList.toggle("is-loading", !todayTotalsLoaded);
   updateSyncStatus();
 
   if (!runningEntry) {
@@ -1626,10 +1633,27 @@ function liveElapsedMs(): number {
   return accountWorkedMs + (Date.now() - (accountWorkedMsAt ?? Date.now()));
 }
 
+/**
+ * Shows today's total as last saved here, so a later open of the day starts
+ * from the real number instead of a faded 0. The server's figure replaces it
+ * when it lands, and wins if it lands first. Today only: the Project rows
+ * are drawn from the server's answer.
+ */
+async function showSavedTodayTotals(): Promise<void> {
+  const saved = await window.api.tracking.savedTodayTotals();
+  if (!saved || todayTotalsLoaded) return;
+  todayWorkedBaselineSeconds = saved.workedSeconds;
+  todayTotalsLoaded = true;
+  tick();
+}
+
 /** Re-reads today's per-Project totals from completed entries. */
 async function refreshTodayTotals(): Promise<void> {
   const from = new Date(startOfToday()).toISOString();
   const to = new Date().toISOString();
+  // Asked alongside the entries rather than after them: Today waits on one
+  // round trip, not two.
+  const totalsRequest = window.api.tracking.completedTotals(from, to);
   const result = await window.api.tracking.entriesBetween(from, to);
   if (!result.ok) return; // transient — keep whatever totals we already had
 
@@ -1638,11 +1662,20 @@ async function refreshTodayTotals(): Promise<void> {
     if (entry.durationSeconds === null) continue;
     counted.add(entry.id);
   }
-  const totals = await completedTotalsByProject(result.data, from, to);
+  const totals = await completedTotalsByProject(
+    result.data,
+    from,
+    to,
+    totalsRequest,
+  );
   todaySecondsByProject = totals;
   todaySecondsDayStart = startOfToday();
   countedEntryIds = counted;
   todaySecondsReconciledAt = Date.now();
+  todayTotalsLoaded = true;
+  // Now, not at the next second's tick: the faded 0 should give way to the
+  // real figure the moment it lands.
+  tick();
 }
 
 /**
@@ -1657,9 +1690,11 @@ async function completedTotalsByProject(
   entries: TrackedEntry[],
   from: string,
   to: string,
+  // Already on its way, when the caller asked for it alongside the entries.
+  totalsRequest = window.api.tracking.completedTotals(from, to),
 ): Promise<Map<string, number>> {
   const totals = new Map<string, number>();
-  const result = await window.api.tracking.completedTotals(from, to);
+  const result = await totalsRequest;
   if (result.ok) {
     todayWorkedBaselineSeconds = result.data.workedSeconds;
     // Without Projects the day is a single bucket, so the union is the figure.
@@ -1950,6 +1985,9 @@ async function loadProjects(): Promise<"ok" | "failed" | "signedOut"> {
     return "ok";
   }
 
+  // Read while the list loads rather than after it, so Today fills in
+  // sooner. Today's totals don't depend on the list.
+  const totalsLoad = refreshTodayTotals();
   const result = await window.api.tracking.listProjects();
   if (!result.ok) {
     handleTrackingFailure(result);
@@ -1958,7 +1996,7 @@ async function loadProjects(): Promise<"ok" | "failed" | "signedOut"> {
 
   projects = result.data;
   projectsLoaded = true;
-  await refreshTodayTotals();
+  await totalsLoad;
   renderProjects();
 
   if (projects.length > 0) {
@@ -2622,6 +2660,8 @@ function initTracking(): Promise<void> {
 async function runInitTracking(): Promise<void> {
   cancelTrackingRetry();
   clearTrackingError();
+  // Not awaited: it is local and quick, and must not hold up the server reads.
+  void showSavedTodayTotals();
   const projectsResult = await loadProjects();
   if (projectsResult === "signedOut") return; // already on the login screen
   if (projectsResult === "failed") {
