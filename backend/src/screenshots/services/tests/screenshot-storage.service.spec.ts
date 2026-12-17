@@ -56,6 +56,17 @@ describe('screenshot storage with nothing configured', () => {
       /not configured/i,
     );
   });
+
+  /** An install with no storage holds no screenshots, so purging an
+   * organisation there must not fail on the step that deletes them. */
+  it('has nothing to delete, so an organisation can still be purged', async () => {
+    const storage = new ScreenshotStorageService(configWith({}));
+
+    await expect(storage.deleteByPrefix('screenshots/org-1/')).resolves.toBe(0);
+    await expect(
+      storage.hasObjectsWithPrefix('screenshots/org-1/'),
+    ).resolves.toBe(false);
+  });
 });
 
 describe('screenshot storage with a bucket configured', () => {
