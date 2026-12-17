@@ -48,7 +48,6 @@ enum JobSiteReminders {
             region.notifyOnExit = !reminder.onArrival
 
             let content = UNMutableNotificationContent()
-            content.title = reminder.title
             content.body = reminder.body
             content.sound = .default
 

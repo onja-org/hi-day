@@ -317,9 +317,12 @@ final class TimerModel {
         let key = "\(limit.kind):\(limit.limitHours)"
         guard key != lastLimitKey else { return }
         lastLimitKey = key
-        let hours = limit.limitHours.formatted(.number.precision(.fractionLength(0...1)))
-        let period = limit.kind == "weekly" ? "weekly" : "daily"
-        limitMessage = "Your timer was stopped because you reached your organisation's \(period) limit of \(hours) hours."
+        // The desktop's wording (desktop/src/renderer/renderer.ts).
+        let allowed = DurationFormat.paddedClock(limit.limitHours * 3600)
+        let weekly = limit.kind == "weekly"
+        let period = weekly ? "this week" : "today"
+        let resets = weekly ? "when the week resets" : "tomorrow"
+        limitMessage = "You have tracked the \(allowed) your organisation allows \(period), so your timer was stopped. The time you tracked is saved. You can track again \(resets)."
     }
 
     private func updateReminders() {
