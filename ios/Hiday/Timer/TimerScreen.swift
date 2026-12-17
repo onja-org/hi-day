@@ -273,6 +273,13 @@ struct TimerScreen: View {
                 // Admins only. Deleting happens on the web, where the owner
                 // confirms it by email and the account and its data are
                 // erased; this phone is signed out when that's done.
+                if model.isAdmin, let url = webLink("/open/delete-account") {
+                    Button(role: .destructive) {
+                        openURL(url)
+                    } label: {
+                        Label("Delete account…", systemImage: "trash")
+                    }
+                }
                 Text("hi day \(AppInfo.version)")
             }
 
