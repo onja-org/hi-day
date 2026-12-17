@@ -234,6 +234,7 @@ declare global {
         lastProject: () => Promise<LastProject | null>;
         entriesBetween: (from: string, to: string) => Promise<TrackingResult<TrackedEntry[]>>;
         completedTotals: (from: string, to: string) => Promise<TrackingResult<CompletedTotals>>;
+        savedTodayTotals: () => Promise<CompletedTotals | null>;
         idlePolicy: () => Promise<TrackingResult<IdlePolicy>>;
         autoStartDue: () => Promise<boolean>;
         permissionStatus: () => Promise<TrackingResult<CapturePermissionStatus>>;

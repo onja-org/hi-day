@@ -351,6 +351,9 @@ const api = {
       ipcRenderer.invoke("tracking:completedTotals", from, to) as Promise<
         TrackingResult<CompletedTotals>
       >,
+    /** Today's totals as last saved on this machine, or null — no network. */
+    savedTodayTotals: (): Promise<CompletedTotals | null> =>
+      ipcRenderer.invoke("tracking:savedTodayTotals") as Promise<CompletedTotals | null>,
     /** Whether turning the machine on should start the timer — see auto-start.ts. */
     autoStartDue: (): Promise<boolean> =>
       ipcRenderer.invoke("tracking:autoStartDue") as Promise<boolean>,

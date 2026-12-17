@@ -3209,6 +3209,13 @@ async function registerIpcHandlers(): Promise<void> {
   );
 
   /**
+   * Today's totals as last saved on this machine, for Today to show the
+   * moment the app opens while the server's figure is on its way. Null on
+   * a new day, and after sign-out, which clears the cache.
+   */
+  ipcMain.handle("tracking:savedTodayTotals", () => offlineCache.todayTotals());
+
+  /**
    * Whether this launch should start the timer by itself. Asked by the
    * renderer once setup has settled and again when the machine wakes,
    * because starting a timer is its job and there must not be a second way
