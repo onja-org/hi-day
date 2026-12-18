@@ -49,12 +49,21 @@ final class PhoneLocator: NSObject, Locating {
         }
         let id = UUID()
         return await withCheckedContinuation { continuation in
-            waiting[id] = continuation
-            manager.requestLocation()
+            // Before Swift 6 this closure isn't on the main actor, so hop
+            // back to it before touching `waiting` or the manager.
             Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(timeout))
-                self?.finish(id, with: nil)
+                guard let self else { return continuation.resume(returning: nil) }
+                self.waiting[id] = continuation
+                self.manager.requestLocation()
+                self.giveUp(on: id, after: timeout)
             }
+        }
+    }
+
+    private func giveUp(on id: UUID, after timeout: TimeInterval) {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(timeout))
+            self?.finish(id, with: nil)
         }
     }
 

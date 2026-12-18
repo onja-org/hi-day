@@ -36,10 +36,23 @@ targets:
     info:
       path: Hiday/Info.plist
       properties:
-        CFBundleDisplayName: hiday
+        CFBundleDisplayName: hi day
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        UILaunchScreen: {}
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        # The brand typefaces (frontend/src/app/fonts), as static weights in
+        # Shared/Fonts. See Shared/Brand.swift.
+        UIAppFonts:
+          - BricolageGrotesque-Bold.ttf
+          - BricolageGrotesque-ExtraBold.ttf
+          - Figtree-Regular.ttf
+          - Figtree-Medium.ttf
+          - Figtree-SemiBold.ttf
+          - Figtree-Bold.ttf
+          - Figtree-ExtraBold.ttf
+          - JetBrainsMono-Medium.ttf
+          - JetBrainsMono-Bold.ttf
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         UIApplicationSceneManifest:
@@ -80,11 +93,23 @@ targets:
     info:
       path: HidayWidgets/Info.plist
       properties:
-        CFBundleDisplayName: hiday
+        CFBundleDisplayName: hi day
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
+        # The brand typefaces (frontend/src/app/fonts), as static weights in
+        # Shared/Fonts. See Shared/Brand.swift.
+        UIAppFonts:
+          - BricolageGrotesque-Bold.ttf
+          - BricolageGrotesque-ExtraBold.ttf
+          - Figtree-Regular.ttf
+          - Figtree-Medium.ttf
+          - Figtree-SemiBold.ttf
+          - Figtree-Bold.ttf
+          - Figtree-ExtraBold.ttf
+          - JetBrainsMono-Medium.ttf
+          - JetBrainsMono-Bold.ttf
     entitlements:
       path: HidayWidgets/HidayWidgets.entitlements
       properties:

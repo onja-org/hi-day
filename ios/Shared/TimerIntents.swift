@@ -11,8 +11,8 @@ import Foundation
 // extension's copy never runs; it compiles without the app's model.
 
 struct StopTimerIntent: LiveActivityIntent {
-    static let title: LocalizedStringResource = "Stop hiday timer"
-    static let description: IntentDescription? = IntentDescription("Stops the hiday timer running on this iPhone.")
+    static let title: LocalizedStringResource = "Stop hi day timer"
+    static let description: IntentDescription? = IntentDescription("Stops the hi day timer running on this iPhone.")
 
     init() {}
 
@@ -25,8 +25,8 @@ struct StopTimerIntent: LiveActivityIntent {
 }
 
 struct ResumeTimerIntent: LiveActivityIntent {
-    static let title: LocalizedStringResource = "Start hiday timer"
-    static let description: IntentDescription? = IntentDescription("Starts the hiday timer again on the Project this iPhone tracked last.")
+    static let title: LocalizedStringResource = "Start hi day timer"
+    static let description: IntentDescription? = IntentDescription("Starts the hi day timer again on the Project this iPhone tracked last.")
 
     init() {}
 
