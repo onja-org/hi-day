@@ -210,6 +210,9 @@ export class ScreenshotStorageService {
    * Throwing instead lets the purge fail, be logged, and retry next hour.
    */
   async deleteByPrefix(prefix: string): Promise<number> {
+    // No storage, no screenshots: nothing to delete. Without this an
+    // organisation on an install with no storage could never be purged.
+    if (!this.client) return 0;
     let deleted = 0;
     const attempts = new Map<string, number>();
     for (;;) {
@@ -237,6 +240,7 @@ export class ScreenshotStorageService {
 
   /** True if any object still exists under the prefix. */
   async hasObjectsWithPrefix(prefix: string): Promise<boolean> {
+    if (!this.client) return false;
     const result = await this.s3.send(
       new ListObjectsV2Command({
         Bucket: this.bucket,

@@ -33,6 +33,8 @@ struct OfflineSnapshot: Codable {
     /// Optional so a snapshot saved before ADR-0042 still loads.
     var locationTracking: Bool?
     var jobSites: [JobSite]?
+    /// Optional so a snapshot saved before "Delete account" still loads.
+    var isAdmin: Bool?
 }
 
 protocol SnapshotStore: AnyObject {

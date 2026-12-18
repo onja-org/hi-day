@@ -168,14 +168,16 @@ export class DeviceTrackingController {
       consent: { required: boolean };
       reminders: TrackingReminderSettings;
       webAppUrl: string;
+      isAdmin: boolean;
     }
   > {
-    const [captureSettings, reminders] = await Promise.all([
+    const [captureSettings, reminders, isAdmin] = await Promise.all([
       this.organisationsService.getCaptureSettings(
         request.organisationId,
         request.userId,
       ),
       this.organisationsService.getTrackingReminders(request.organisationId),
+      this.organisationsService.isAdmin(request.organisationId, request.userId),
     ]);
     const consentStatus = await this.resolveConsentStatus(
       request,
@@ -186,6 +188,8 @@ export class DeviceTrackingController {
       consent: { required: consentStatus.required },
       reminders,
       webAppUrl: this.configService.getOrThrow<string>('FRONTEND_URL'),
+      // Lets a phone offer admin-only links (Delete account) to admins only.
+      isAdmin,
     };
   }
 

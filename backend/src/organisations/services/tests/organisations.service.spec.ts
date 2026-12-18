@@ -5,6 +5,7 @@ import type { Entitlements } from '../../../entitlements/entitlements';
 import { AuditLogService } from '../../../audit-log/services/audit-log.service';
 import { Membership } from '../../../database/entities/membership.entity';
 import { MembershipRole } from '../../../database/entities/membership-role.enum';
+import { MembershipStatus } from '../../../database/entities/membership-status.enum';
 import { Organisation } from '../../../database/entities/organisation.entity';
 import { OrganisationRegion } from '../../../database/entities/organisation-region.enum';
 import { Team } from '../../../database/entities/team.entity';
@@ -487,6 +488,43 @@ describe('OrganisationsService', () => {
         delivery: 'notification',
         workingHoursPerDay: 8,
       });
+    });
+  });
+
+  describe('isAdmin', () => {
+    function makeService(exists: jest.Mock) {
+      return new OrganisationsService(
+        makeOrganisationsRepo(),
+        makeMembershipsRepo({ exists }),
+        makeTeamsRepo(),
+        makeAuditLogService().auditLogService,
+        makeTimeEntriesService(),
+        makeTrialService().trialService,
+      );
+    }
+
+    it('asks for an active admin Membership in this organisation only', async () => {
+      const exists = jest.fn().mockResolvedValue(true);
+
+      await expect(
+        makeService(exists).isAdmin('org-1', 'user-1'),
+      ).resolves.toBe(true);
+      expect(exists).toHaveBeenCalledWith({
+        where: {
+          userId: 'user-1',
+          organisationId: 'org-1',
+          status: MembershipStatus.ACTIVE,
+          role: MembershipRole.ADMIN,
+        },
+      });
+    });
+
+    it('is false for anyone without one', async () => {
+      const exists = jest.fn().mockResolvedValue(false);
+
+      await expect(
+        makeService(exists).isAdmin('org-1', 'user-2'),
+      ).resolves.toBe(false);
     });
   });
 

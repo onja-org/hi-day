@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { CURRENT_ORGANISATION_QUERY_KEY } from "@/hooks/useCurrentOrganisation";
 import { cancelOrganisationDeletion } from "@/lib/cancelOrganisationDeletion";
@@ -24,6 +24,15 @@ export function DeleteOrganisationSection({
   );
   const state = getDeletionState(organisation);
 
+  // The phone app's "Delete account" links here with #delete-organisation.
+  // This section only renders once the organisation has loaded, after the
+  // browser's own jump to the anchor, so scroll to it when it appears.
+  useEffect(() => {
+    if (organisation.isOwner && window.location.hash === "#delete-organisation") {
+      document.getElementById("delete-organisation")?.scrollIntoView();
+    }
+  }, [organisation.isOwner]);
+
   const cancelMutation = useMutation({
     mutationFn: () => cancelOrganisationDeletion(organisation.id),
     onSuccess: (result) => {
@@ -38,7 +47,7 @@ export function DeleteOrganisationSection({
   if (!organisation.isOwner) return null;
 
   return (
-    <div className="mt-9 max-w-6xl">
+    <div id="delete-organisation" className="mt-9 max-w-6xl scroll-mt-6">
       <SettingsSectionRow
         title="Delete organisation"
         description="Close this account and erase all of its data. Only the owner can do this."
