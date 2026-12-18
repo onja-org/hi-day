@@ -4,7 +4,12 @@ import { OsascriptRunner } from '../osascript-runner';
 
 const fakeOsascriptPath = join(__dirname, 'fake-osascript.mjs');
 
-function makeRunner(timeoutMs?: number): OsascriptRunner {
+// The production default (1.2s) is sized for a real osascript; the fake is a
+// cold Node process, which can take longer than that to boot when the whole
+// suite runs in parallel. Only the timeout test should ever hit the deadline.
+const GENEROUS_TIMEOUT_MS = 4_000;
+
+function makeRunner(timeoutMs = GENEROUS_TIMEOUT_MS): OsascriptRunner {
   return new OsascriptRunner({ command: fakeOsascriptPath, timeoutMs });
 }
 
@@ -30,7 +35,7 @@ describe('OsascriptRunner', () => {
   });
 
   it('bounds concurrency: a second call while one is in flight is rejected as busy', async () => {
-    const runner = makeRunner(2_000);
+    const runner = makeRunner();
     const first = runner.run('/tmp/succeed.applescript');
     const second = runner.run('/tmp/succeed.applescript');
 
