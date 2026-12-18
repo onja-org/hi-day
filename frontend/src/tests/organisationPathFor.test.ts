@@ -10,6 +10,12 @@ describe("organisationPathFor", () => {
     expect(organisationPathFor("notes", 7)).toBe("/organisations/7/activities/notes");
   });
 
+  it("sends the delete-account link to the organisation's Delete section", () => {
+    expect(organisationPathFor("delete-account", 7)).toBe(
+      "/organisations/7/settings/organization/company-information#delete-organisation",
+    );
+  });
+
   it("has no page for an unknown destination", () => {
     expect(organisationPathFor("constructor", 7)).toBeNull();
     expect(organisationPathFor("", 7)).toBeNull();

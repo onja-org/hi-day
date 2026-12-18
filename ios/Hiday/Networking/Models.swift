@@ -131,6 +131,10 @@ struct CaptureSettings: Decodable {
     let consent: Consent?
     let reminders: ReminderSettings?
     let webAppUrl: String?
+    /// Whether this person is an admin of the organisation, read fresh by the
+    /// server each time. Admins get "Delete account" in the menu. Missing on
+    /// a server that predates it, which reads as no.
+    let isAdmin: Bool?
     /// Whether to send where the phone was with each start and stop
     /// (ADR-0042). Missing on a server that predates it, which reads as off
     /// — such a server would refuse the extra field.

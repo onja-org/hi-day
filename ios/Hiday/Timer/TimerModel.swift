@@ -25,6 +25,8 @@ final class TimerModel {
     private(set) var allowedApps = "all"
     private(set) var disclosureText: String?
     private(set) var webAppURL: URL?
+    /// Admins can delete the account, on the web; see `TimerScreen`.
+    private(set) var isAdmin = false
     /// The organisation records where a phone starts and stops (ADR-0042).
     private(set) var locationTracking = false
     private(set) var jobSites: [JobSite] = []
@@ -220,6 +222,7 @@ final class TimerModel {
             }
             allowedApps = captureSettings.allowedApps ?? "all"
             webAppURL = captureSettings.webAppUrl.flatMap(URL.init(string:))
+            isAdmin = captureSettings.isAdmin == true
             locationTracking = captureSettings.locationTracking == true
             if locationTracking {
                 locator.requestPermission()
@@ -560,7 +563,8 @@ final class TimerModel {
             lastProjectId: lastProjectId,
             lastTaskId: lastTaskId,
             locationTracking: locationTracking,
-            jobSites: jobSites))
+            jobSites: jobSites,
+            isAdmin: isAdmin))
     }
 
     /// Shows the last known screen straight away, before any request — and
@@ -574,6 +578,7 @@ final class TimerModel {
             organisationZone = zone
         }
         webAppURL = snapshot.webAppURL
+        isAdmin = snapshot.isAdmin == true
         disclosureText = snapshot.disclosureText
         running = snapshot.running
         elsewhereRunning = snapshot.elsewhereRunning
