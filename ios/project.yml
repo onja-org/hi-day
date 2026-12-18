@@ -11,7 +11,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.1.0"
+    MARKETING_VERSION: "1.0.0"
     CURRENT_PROJECT_VERSION: "1"
     # Set to your Apple Developer team ID to run on a real iPhone.
     DEVELOPMENT_TEAM: ""
@@ -69,7 +69,10 @@ targets:
         # and job site reminders are delivered by iOS itself.
         # The running timer on the Lock Screen and in the Dynamic Island.
         NSSupportsLiveActivities: true
-        NSLocationWhenInUseUsageDescription: Your organisation records where you are when you start or stop the timer, and reminds you when you arrive at or leave a job site. hiday never tracks your location in between.
+        # Only standard HTTPS, which is exempt, so App Store Connect stops
+        # asking about export compliance on every upload.
+        ITSAppUsesNonExemptEncryption: false
+        NSLocationWhenInUseUsageDescription: Your organisation records where you are when you start or stop the timer, and reminds you when you arrive at or leave a job site. hi day never tracks your location in between.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.hiday.app

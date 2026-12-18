@@ -61,7 +61,7 @@ struct TimerWidgetView: View {
                 home(glance)
             }
         } else {
-            Text("Sign in to hiday to track time.")
+            Text("Sign in to hi day to track time.")
                 .font(.brand(13, .semibold, relativeTo: .footnote))
                 .foregroundStyle(family.isAccessory ? Color.secondary : Brand.inkSoft)
         }
@@ -158,7 +158,7 @@ struct TimerWidgetView: View {
                 Text(glance.label ?? "Tracking").font(.headline).lineLimit(1)
                 Text(since, style: .timer).monospacedDigit()
             } else {
-                Text(glance.state == .elsewhere ? "hiday · other device" : "hiday").font(.headline)
+                Text(glance.state == .elsewhere ? "hi day · other device" : "hi day").font(.headline)
                 HStack(spacing: 4) {
                     Text("Today")
                     TodayTotal(glance: glance, date: entry.date).monospacedDigit()
