@@ -795,8 +795,8 @@ function showTrackingError(message: string): void {
   setCompact(false);
   // And make sure it is seen: a refusal can only arrive while the window is
   // hidden if the action came from outside it, and an error nobody can see
-  // is an error nobody reads. A notification for someone busy elsewhere;
-  // the window comes forward only if they have stepped away.
+  // is an error nobody reads. It comes forward either way; someone busy
+  // elsewhere keeps their keyboard focus.
   void window.api.windowControls.surface({
     title: "Hi Day couldn't do that",
     body: message,
@@ -1292,8 +1292,8 @@ function showIdleBanner(hold: IdleHold): void {
   updateIdleStats(hold);
   idlePrompt.hidden = false;
   // Needs an answer, so it can't wait behind the compact bar or in the tray.
-  // It waits in the window: someone already back at work elsewhere gets a
-  // notification rather than having the window take their focus.
+  // It comes forward, but someone already back at work elsewhere keeps
+  // their keyboard focus rather than having the window take it.
   setCompact(false);
   void window.api.windowControls.surface({
     title: "Were you working?",
@@ -1337,8 +1337,8 @@ async function showAppStopNotice(): Promise<void> {
  * sleep the person is often still at the lock screen when this runs. So it
  * stays until dismissed or the timer runs again, shown in full: the passing
  * eight-second line, in a window that may be in the tray, left a stopped
- * timer with no explanation. Someone back at the keyboard elsewhere gets a
- * notification; the window comes forward for someone still away.
+ * timer with no explanation. The window comes forward; someone back at
+ * the keyboard elsewhere keeps their focus.
  */
 function showTimerStoppedNotice(message: string): void {
   stoppedNoticeMessage.textContent = message;
