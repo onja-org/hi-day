@@ -12,7 +12,7 @@ import Foundation
 
 struct StopTimerIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Stop hi day timer"
-    static let description: IntentDescription? = IntentDescription("Stops the hi day timer running on this iPhone.")
+    static let description: IntentDescription? = IntentDescription("Stops the hi day timer running on this phone.")
 
     init() {}
 
@@ -26,7 +26,7 @@ struct StopTimerIntent: LiveActivityIntent {
 
 struct ResumeTimerIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Start hi day timer"
-    static let description: IntentDescription? = IntentDescription("Starts the hi day timer again on the Project this iPhone tracked last.")
+    static let description: IntentDescription? = IntentDescription("Starts the hi day timer again on the Project this phone tracked last.")
 
     init() {}
 
