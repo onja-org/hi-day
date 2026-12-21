@@ -46,6 +46,37 @@ export function withoutStaleUpdate(
   return current;
 }
 
+/** What `autoUpdater.checkForUpdates()` resolves with, as far as it matters here. */
+interface UpdateCheck {
+  downloadPromise?: Promise<unknown> | null;
+}
+
+/**
+ * Runs one update check and reports any failure, including the download's.
+ *
+ * With `autoDownload` on, `checkForUpdates()` resolves as soon as the check
+ * is done and hands back the download as a separate `downloadPromise`. A
+ * failed download rejects that promise as well as firing the `error` event,
+ * so leaving it alone made the rejection unhandled, and main treats an
+ * unhandled rejection as a crash and relaunches. A Mac copy that Squirrel
+ * can't update in place (run from a dmg, or translocated out of Downloads:
+ * "Cannot update while running on a read-only volume") then failed the same
+ * way on every launch until the crash-loop guard gave up.
+ */
+export async function runUpdateCheck(
+  check: () => Promise<UpdateCheck | null>,
+  onFailure: (error: unknown) => void,
+): Promise<void> {
+  let result: UpdateCheck | null;
+  try {
+    result = await check();
+  } catch (error) {
+    onFailure(error);
+    return;
+  }
+  result?.downloadPromise?.catch(onFailure);
+}
+
 /**
  * electron-updater's silent download-and-install flow runs on all three
  * desktop platforms. On macOS it only *applies* the update because release
@@ -133,10 +164,13 @@ export function startAutoUpdater(logger: (line: string) => void): void {
   });
 
   const check = (): void => {
-    void autoUpdater.checkForUpdates().catch((error: unknown) => {
-      state = { phase: 'unsupported' };
-      logger(`[auto-update] check failed: ${String(error)}`);
-    });
+    void runUpdateCheck(
+      () => autoUpdater.checkForUpdates(),
+      (error) => {
+        state = { phase: 'unsupported' };
+        logger(`[auto-update] check failed: ${String(error)}`);
+      },
+    );
   };
   check();
   setInterval(check, CHECK_INTERVAL_MS);
@@ -149,11 +183,12 @@ export function startAutoUpdater(logger: (line: string) => void): void {
  */
 export async function checkForUpdatesNow(): Promise<AutoUpdateState> {
   if (!app.isPackaged || state.phase === 'unsupported') return getAutoUpdateState();
-  try {
-    await autoUpdater.checkForUpdates();
-  } catch {
-    state = { phase: 'unsupported' };
-  }
+  await runUpdateCheck(
+    () => autoUpdater.checkForUpdates(),
+    () => {
+      state = { phase: 'unsupported' };
+    },
+  );
   return getAutoUpdateState();
 }
 
