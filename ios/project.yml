@@ -70,6 +70,10 @@ targets:
         # The running timer on the Lock Screen and in the Dynamic Island.
         NSSupportsLiveActivities: true
         NSLocationWhenInUseUsageDescription: Your organisation records where you are when you start or stop the timer, and reminds you when you arrive at or leave a job site. hiday never tracks your location in between.
+        # Export compliance: the app's only encryption is the system's HTTPS,
+        # which is exempt. Without this, every TestFlight and App Store build
+        # waits on "Missing Compliance" until someone answers by hand.
+        ITSAppUsesNonExemptEncryption: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.hiday.app
