@@ -1,6 +1,6 @@
 # Rust agent ↔ Electron parity
 
-This file tracks which Electron desktop changes the Rust agent has caught up with. It was last checked on 2026-12-22, against origin/main `4f6f1c6b`. The previous sync point was `674967fe`, and the Rust branch merged main on 2026-11-11.
+This file tracks which Electron desktop changes the Rust agent has caught up with. It was last checked on 2026-12-22, against origin/main `4f6f1c6b`, and is updated as each group lands. The previous sync point was `674967fe`, and the Rust branch merged main on 2026-11-11.
 
 Status values: **done** (ported, or Rust does the same by construction) · **todo** (still to do) · **partial** · **n/a** · **blocked** (needs something we can't do from here).
 
@@ -10,17 +10,17 @@ Each row names Electron's spec files. Port their cases as Rust unit tests along 
 
 | Electron | What | Rust |
 |---|---|---|
-| 9d26a2a4 (#238) | **Idle stops:** an idle stop is dated `max(input stopped, entry start)`. Immediate stops name their entry, with one retry without the id on a 400. The backend now refuses an unnamed stop dated before its entry's start with a 409. | todo: the clamp is missing and `stop_at`/`pause_durably` send no `entryId`. An auto-started timer's idle stop is **refused**. Spec: `idle-hold.spec.ts`. |
-| 349d021d | **Entries started offline:** a stop names the start's `localEntryId` and is renamed once the start lands. A refused start takes its stops with it. A stop whose start is gone is dropped. | todo. Spec: `pending-timer-ops.spec.ts` "stops for an entry started offline". |
-| 5b186d67 | **Late start answers:** a start's answer only counts as running if that start is still the running entry. | todo: replaying `[start, stop]` leaves the start marked running. Spec: "when the lid closes during a slow flush". |
-| 75846fa8 | **Stale status:** a status answer older than the device's last action is ignored. | partial: clicks bump `generation`, but flushes outside `status()` don't. |
-| 349d021d | **Refusals:** every refusal is reported exactly once. The notice lists each refusal with date and time and offers "Resume timer". | partial: refusals met through a click or a hold flush are only logged, and the notice has a single line. |
+| 9d26a2a4 (#238) | **Idle stops:** an idle stop is dated `max(input stopped, entry start)`. Immediate stops name their entry, with one retry without the id on a 400. The backend now refuses an unnamed stop dated before its entry's start with a 409. | **done** (`aa0b201d`). The idle and sleep holds are clamped too. |
+| 349d021d | **Entries started offline:** a stop names the start's `localEntryId` and is renamed once the start lands. A refused start takes its stops with it. A stop whose start is gone is dropped. | **done** (`aa0b201d`) |
+| 5b186d67 | **Late start answers:** a start's answer only counts as running if that start is still the running entry. | **done** (`aa0b201d`) |
+| 75846fa8 | **Stale status:** a status answer older than the device's last action is ignored. | **done** (`aa0b201d`): every running-entry write counts. |
+| 349d021d | **Refusals:** every refusal is reported exactly once. The notice lists each refusal with date and time and offers "Resume timer". | partial: every refusal now reaches the person through one sink (`aa0b201d`). The notice is still one line, with no date list and no "Resume timer". |
 | 349d021d | **Auto-subtract notice:** the "Timer stopped… idle time was not counted" notice stays until dismissed and raises the window. | partial: the notice fades and doesn't raise. |
-| fc722ba9 | **Server clock:** the offset is taken from the midpoint of `GET current` and persisted. It is used for every stamp, `running_seen_at` included. | partial: the offset isn't persisted or measured at the midpoint, and `running_seen_at` uses the raw clock. Spec: `server-clock.spec.ts`. |
-| 349d021d, 5e8d009a | **Sleep:** the entry stays open through sleep (`timerRunning` hold). On wake it carries on under the idle threshold, or under 2 min with handling off; otherwise it ends at the sleep with a named stop. A repeated signal within 5 s is ignored. | todo: Rust still stops at sleep and restarts on wake. Spec: `sleep-hold.spec.ts`. |
-| ed627441, 5e8d009a | **Stop `reason`:** sent on every stop or pause Hi Day makes (`idle`, `sleep`, `shutdown`, `app_quit`, `app_update`, `app_closed_unexpectedly`) and kept on queued stops. | todo. Spec: `pending-timer-ops.spec.ts`, `stop-reason.spec.ts`. |
+| fc722ba9 | **Server clock:** the offset is taken from the midpoint of `GET current` and persisted. It is used for every stamp, `running_seen_at` included. | **done** (`e06b0a27`) |
+| 349d021d, 5e8d009a | **Sleep:** the entry stays open through sleep (`timerRunning` hold). On wake it carries on under the idle threshold, or under 2 min with handling off; otherwise it ends at the sleep with a named stop. A repeated signal within 5 s is ignored. | **done** (`4a19b246`, plus fixes). A status read before the wake settles keeps the local entry, and the midnight split waits. |
+| ed627441, 5e8d009a | **Stop `reason`:** sent on every stop or pause Hi Day makes (`idle`, `sleep`, `shutdown`, `app_quit`, `app_update`, `app_closed_unexpectedly`) and kept on queued stops. | **done** (`aa0b201d`). An old server's 400 drops `reason` first, then `entryId`. |
 | ed627441 | **Reminder after Hi Day's stops:** the not-tracking reminder now also follows Hi Day's own stops and leads with why ("Your timer stopped at HH:MM because…"). `last-stop.json` keeps the stop. After an idle stop it offers "I was working, keep that time". | todo. Spec: `reminder-message.spec.ts`, `last-stop.spec.ts`. |
-| 5e8d009a | **Update restart:** an update restart keeps the entry open and writes `pendingAppStop`. The next launch says why it stopped (update, shutdown or crash). | todo. Spec: `app-stop.spec.ts`. |
+| 5e8d009a | **Update restart:** an update restart keeps the entry open and writes `pendingAppStop`. The next launch says why it stopped (update, shutdown or crash). | todo. The stop already sends `app_update`, but the entry still ends at an update restart. Spec: `app-stop.spec.ts`. |
 | 5e8d009a | **Auto-start gates:** no auto-start on a day a timer already ran. An `id:` boot reading against an `at:` one isn't a new boot. Any recovered timer blocks auto-start. | todo. Spec: `auto-start.spec.ts`. |
 | 15da4657 | **Crash handler:** it leaves the timer for crash recovery. | done: nothing pauses on a panic. |
 | 1d4f3361 | **Switch:** a switch that starts new tracking checks work-time limits (backend). | done: a 403 shows and changes nothing. |
@@ -37,7 +37,7 @@ Each row names Electron's spec files. Port their cases as Rust unit tests along 
 
 | Electron | What | Rust |
 |---|---|---|
-| db97ba6c (#234) | **Backlog warning:** it never appears while the timer runs; it's checked when the timer stops. It shows in the window only, with a count. On quit it says "Saved for next time", except for power-event quits. Product decision 2026-12-07. | todo: Rust warns mid-work, notifies, and has no count and no quit state. |
+| db97ba6c (#234) | **Backlog warning:** it never appears while the timer runs; it's checked when the timer stops. It shows in the window only, with a count. On quit it says "Saved for next time", except for power-event quits. Product decision 2026-12-07. | **done** (`c6179dfb`). The warning is a banner only; Electron's focused-window dialog isn't ported. |
 | db97ba6c | **Getting attention:** if the window is focused, nothing. Input in the last 60 s gives a notification. Otherwise the window is raised. Covers limit stops, the idle question, notices and the Projects banner. | partial. |
 | 7f67bdf0 | **Failed update download:** it must not crash-loop. | done: `Result` on its own thread. Small gap: no manual-download fallback. |
 
@@ -55,9 +55,9 @@ Each row names Electron's spec files. Port their cases as Rust unit tests along 
 
 | Electron | What | Rust |
 |---|---|---|
-| 926b6e7b | **Address bars only on the clock:** no address bar is read while the timer is stopped. A reading that lands after a stop is dropped. Starting the timer reads the front window at once. | todo (privacy). |
+| 926b6e7b | **Address bars only on the clock:** no address bar is read while the timer is stopped. A reading that lands after a stop is dropped. Starting the timer reads the front window at once. | **done** (`ed848665`) |
 | f088a0ca | **Bus retries:** the side-car keeps retrying the accessibility bus every 30 s and sends a fresh `ready`. It starts `at-spi-bus-launcher` when there's none. | todo: one attempt, then off for the side-car's life. |
-| f088a0ca | **Devices page diagnosis:** the on-machine diagnosis for the Devices page is capped at 500 characters. | todo: no cap, so an overlong detail gets the **whole heartbeat refused**. |
+| f088a0ca | **Devices page diagnosis:** the on-machine diagnosis for the Devices page is capped at 500 characters. | partial: the 500-character cap is **done** (`ed848665`); the full diagnosis text is todo. |
 | f088a0ca | **Abstract bus on 20.04:** reaching an abstract-socket bus on Ubuntu 20.04. | n/a: zbus handles it. Needs a live check on a real 20.04 session. |
 | 385f00f6 | **Offline cutoff:** URL capture stops at the 7-day offline cutoff. | done: every loop polls `capture_trusted()`. |
 | b29df924 | **Resolver restarts:** the resolver survives stop and start all day. | done: a new manager each time. Tiny orphan race in the backoff thread. |

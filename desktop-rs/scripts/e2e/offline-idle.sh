@@ -63,7 +63,7 @@ echo "   expected new start ≈ $(date -d @"$(echo "$tback - 2" | bc)" +%T)"
 
 fi
 if want B; then
-step "B. Short sleep (< threshold) → resumes from where input stopped"
+step "B. Short sleep (< threshold) → the same entry carries on: no stop, no new entry"
 echo 0 > "$IDLE"; wait_s 1.5
 kill -USR1 "$pid"; wait_s 2; entries | tail -1 | sed 's/^/   db after sleep: /'
 wait_s 5; kill -USR2 "$pid"; wait_s 3
@@ -71,7 +71,7 @@ shows; entries | tail -2 | sed 's/^/   db after wake: /'
 
 fi
 if want C; then
-step "C. Long sleep (> threshold) → asks; Keep restarts from the sleep"
+step "C. Long sleep (> threshold) → the entry ends where input stopped (named, reason sleep); asks; Keep restarts from there"
 echo 0 > "$IDLE"; wait_s 1.5
 kill -USR1 "$pid"; wait_s 62; kill -USR2 "$pid"; wait_s 3
 shows
@@ -105,7 +105,7 @@ echo "   process alive: $(kill -0 "$pid" 2>/dev/null && echo yes || echo no)"; e
 
 fi
 if want B2; then
-step "B′. Sleep while the network is down, back before wake → still resumes seamlessly"
+step "B′. Sleep while the network is down, back before wake → the entry carries on, nothing queued"
 ensure_app
 ui click "$P1" >/dev/null; wait_s 3; echo 0 > "$IDLE"; wait_s 1.5
 proxy_down; kill -USR1 "$pid"; wait_s 2

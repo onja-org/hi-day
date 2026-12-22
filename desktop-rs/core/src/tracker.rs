@@ -40,6 +40,10 @@ pub struct Status {
     pub totals: Option<CompletedTotals>,
     /// The server stopped the timer at a work-time limit (recently).
     pub limit_reached: Option<crate::api::LimitReached>,
+    /// A sleep left the entry open and waking hasn't settled it yet: the
+    /// running entry shown is the local one (the server may have swept
+    /// it), and nothing should split or act on it until `settle_hold` has.
+    pub sleep_unsettled: bool,
 }
 
 /// The server's clock minus ours, from one request: its `now` is taken as
@@ -418,8 +422,10 @@ impl Tracker {
         let pending = self.pending();
         // A start/stop/hold landed while we fetched: the server's answer
         // predates it, so the local view of the running entry stands.
-        let raced = self.generation.load(Ordering::SeqCst) != generation || pending.has_pending();
-        let refused = self.take_refusals();
+        // A sleep not yet settled: the server's view (an entry swept while
+        // asleep, or a new day) mustn't replace the one the settle will end.
+        let sleep_unsettled = self.holds.load().is_some_and(|h| h.timer_running);
+        let raced = self.generation.load(Ordering::SeqCst) != generation || pending.has_pending() || sleep_unsettled;
         match fetched {
             Ok(Fetched { projects_enabled, projects, current, idle_policy, day_start_ms, totals, clock_offset_ms }) => {
                 if let Some(offset) = clock_offset_ms {
@@ -452,10 +458,11 @@ impl Tracker {
                     idle_policy: idle_policy.or(cached.idle_policy),
                     offline: false,
                     queued: pending.load().len(),
-                    refused,
+                    refused: self.take_refusals(),
                     day_start_ms,
                     totals,
                     limit_reached: current.limit_reached,
+                    sleep_unsettled,
                 })
             }
             Err(ApiError::Unreachable(_)) => {
@@ -475,7 +482,9 @@ impl Tracker {
                     idle_policy: c.idle_policy,
                     offline: true,
                     queued: pending.load().len(),
-                    refused,
+                    // Handed over only with a status that shows them.
+                    refused: self.take_refusals(),
+                    sleep_unsettled,
                 })
             }
             Err(other) => Err(other),
@@ -655,8 +664,8 @@ impl Tracker {
             for refused in pending.flush(self.token(), &self.parting_api).refused {
                 eprintln!("queued timer change refused: {}", refused.message);
             }
-            // Nobody is left to tell: signing out or quitting.
-            self.take_refusals();
+            // Left in the sink: a sign-out can still be cancelled, and the
+            // next status then tells the person.
         }
         pending.load().len()
     }
@@ -703,26 +712,28 @@ impl Tracker {
     /// While a hold exists the idle stretch is already being dealt with —
     /// after a wake, the idle reading still counts from before the sleep,
     /// and acting on it would overwrite the sleep hold or stop twice.
-    fn hold_waiting(&self) -> ApiResult<()> {
-        match self.holds.load() {
-            Some(_) => Err(ApiError::Http { status: 0, message: "An idle stretch is already waiting to be settled.".into() }),
-            None => Ok(()),
-        }
+    fn hold_waiting(&self) -> bool {
+        self.holds.load().is_some()
     }
 
-    /// `auto_subtract`: end the entry where input stopped.
-    pub fn auto_stop(&self, idle_seconds: u64) -> ApiResult<Settled> {
+    /// `auto_subtract`: end the entry where input stopped. `None` when a
+    /// hold already covers the stretch: nothing to do, nothing to say.
+    pub fn auto_stop(&self, idle_seconds: u64) -> ApiResult<Option<Settled>> {
         let _guard = self.act();
-        self.hold_waiting()?;
+        if self.hold_waiting() {
+            return Ok(None);
+        }
         let at = self.input_stopped_iso(idle_seconds);
-        self.pending().stop_at(self.token(), &self.api, Some(&at), Some(StopReason::Idle))
+        self.pending().stop_at(self.token(), &self.api, Some(&at), Some(StopReason::Idle)).map(Some)
     }
 
     /// `flag`: the hold is written first, so the stop that empties the timer
     /// can't also lose the question; it's withdrawn if the stop fails.
-    pub fn hold_at_timeout(&self, idle_seconds: u64) -> ApiResult<IdleHold> {
+    pub fn hold_at_timeout(&self, idle_seconds: u64) -> ApiResult<Option<IdleHold>> {
         let _guard = self.act();
-        self.hold_waiting()?;
+        if self.hold_waiting() {
+            return Ok(None);
+        }
         let pending = self.pending();
         let Some(running) = pending.current() else {
             return Err(ApiError::Http { status: 0, message: "No timer is currently running.".into() });
@@ -740,7 +751,7 @@ impl Tracker {
         };
         self.holds.save(&hold);
         match pending.stop_at(self.token(), &self.api, Some(&hold.idle_started_at), Some(StopReason::Idle)) {
-            Ok(_) => Ok(hold),
+            Ok(_) => Ok(Some(hold)),
             Err(e) => {
                 self.holds.clear();
                 Err(e)
@@ -1054,10 +1065,91 @@ mod sleep_tests {
         let t = offline_tracker(dir.path(), Some(IdleHandling::Flag));
         t.hold_for_sleep(local_now_ms() - 60 * MINUTE);
         let before = t.hold();
-        assert!(t.hold_at_timeout(3_600).is_err());
-        assert!(t.auto_stop(3_600).is_err());
+        assert_eq!(t.hold_at_timeout(3_600), Ok(None));
+        assert_eq!(t.auto_stop(3_600), Ok(None));
         assert_eq!(t.hold(), before);
         assert_eq!(t.queued(), 0);
+    }
+
+    #[test]
+    fn a_status_read_before_the_wake_is_settled_keeps_the_entry_the_settle_will_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = offline_tracker(dir.path(), Some(IdleHandling::Flag));
+        t.hold_for_sleep(local_now_ms() - 60 * MINUTE);
+        let status = t.status().unwrap();
+        assert!(status.sleep_unsettled);
+        assert_eq!(status.running.map(|e| e.id).as_deref(), Some("e1"));
+        // And the settle still ends it with the named, backdated stop.
+        assert!(matches!(t.settle_hold(), Some(HoldOutcome::Ask(_))));
+        assert!(matches!(t.pending().load().as_slice(), [PendingOp::Stop { entry_id: Some(e), .. }] if e == "e1"));
+        assert!(!t.status().unwrap().sleep_unsettled);
+    }
+
+    /// A server that answers "nothing running" (swept overnight) and
+    /// accepts any stop, logging each request line it gets.
+    fn sweeping_server() -> (String, std::sync::Arc<Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let log = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let seen = log.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                if reader.read_line(&mut request).is_err() {
+                    continue;
+                }
+                let mut length = 0;
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).unwrap_or(0) == 0 || header == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0; length];
+                let _ = reader.read_exact(&mut body);
+                let path = request.split_whitespace().nth(1).unwrap_or("").to_owned();
+                seen.lock().unwrap().push(format!("{} {}", request.trim(), String::from_utf8_lossy(&body)));
+                let now = idle::iso_from_ms(local_now_ms());
+                let (status, json) = if path.starts_with("/device/projects-setting") {
+                    (200, r#"{"projectsEnabled":false}"#.to_owned())
+                } else if path.starts_with("/device/time-entries/current") {
+                    (200, format!(r#"{{"entry":null,"now":"{now}"}}"#))
+                } else if path.starts_with("/device/idle-policy") {
+                    (200, r#"{"handling":"flag","thresholdMinutes":5}"#.to_owned())
+                } else if path.starts_with("/device/time-entries/stop") {
+                    (200, format!(r#"{{"id":"e1","projectId":"p1","taskId":null,"startedAt":"{now}","endedAt":"{now}","pausedAt":null,"pausedSeconds":0}}"#))
+                } else {
+                    (404, r#"{"message":"Not Found"}"#.to_owned())
+                };
+                let mut out = stream;
+                let _ = write!(out, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}", json.len());
+            }
+        });
+        (base, log)
+    }
+
+    #[test]
+    fn a_server_that_swept_the_entry_overnight_still_gets_the_named_stop_after_the_wake() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, log) = sweeping_server();
+        let t = offline_tracker(dir.path(), Some(IdleHandling::Flag));
+        let t = Tracker { api: ApiClient::new(&base), parting_api: ApiClient::new(&base), ..t };
+        t.hold_for_sleep(local_now_ms() - 60 * MINUTE);
+        let slept_at = t.hold().unwrap().idle_started_at;
+        // A refresh lands before the wake is settled: the server says
+        // nothing runs, but the local entry stands for the settle to end.
+        let status = t.status().unwrap();
+        assert!(status.sleep_unsettled && !status.offline);
+        assert_eq!(status.running.map(|e| e.id).as_deref(), Some("e1"));
+        assert!(matches!(t.settle_hold(), Some(HoldOutcome::Ask(_))));
+        let stop = log.lock().unwrap().iter().find(|l| l.contains("/device/time-entries/stop")).cloned().expect("a stop was sent");
+        let stop: String = stop.split_whitespace().collect();
+        assert!(stop.contains(r#""entryId":"e1""#) && stop.contains(&format!(r#""endedAt":"{slept_at}""#)) && stop.contains(r#""reason":"sleep""#), "{stop}");
     }
 
     #[test]

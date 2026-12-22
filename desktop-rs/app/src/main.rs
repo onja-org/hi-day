@@ -597,7 +597,10 @@ fn apply_status(status: Status, now_ms: i64, last_project: Option<(String, Optio
     // Offline the server's clock is unknown: ours, offset as last seen, is the best guess.
     let now = status.server_now.unwrap_or_else(|| idle::iso_from_ms(now_ms));
     let running = RunningTimer::from_current(&CurrentTimer { entry: status.running, now, limit_reached: None });
-    let crossed_midnight = running.as_ref().is_some_and(|r| !r.is_paused() && timer::started_before(&r.entry, status.day_start_ms));
+    // Not while a sleep is unsettled: splitting at now would leave the
+    // night inside the old entry, and the settle would end the new one.
+    let crossed_midnight = !status.sleep_unsettled
+        && running.as_ref().is_some_and(|r| !r.is_paused() && timer::started_before(&r.entry, status.day_start_ms));
     with_state(|s| {
         // Started or stopped elsewhere (the web, another device) restarts
         // the reminder clock too.
@@ -1112,7 +1115,9 @@ fn check_idle() {
                 IdleAction::Nothing => {}
                 IdleAction::AutoStop { idle_seconds } => {
                     with_tracker(move |t| t.auto_stop(idle_seconds), move |result| match result {
-                        Ok(_) => {
+                        // A hold already covers this stretch.
+                        Ok(None) => {}
+                        Ok(Some(_)) => {
                             with_state(|s| {
                                 s.running = None;
                                 s.stopped_by_agent = true;
@@ -1126,7 +1131,8 @@ fn check_idle() {
                 }
                 IdleAction::Hold { idle_seconds } => {
                     with_tracker(move |t| t.hold_at_timeout(idle_seconds), |result| match result {
-                        Ok(hold) => {
+                        Ok(None) => {}
+                        Ok(Some(hold)) => {
                             with_state(|s| s.stopped_by_agent = true);
                             show_hold(hold);
                         }
@@ -1161,8 +1167,13 @@ fn show_hold_outcome(outcome: Option<HoldOutcome>, now_ms: i64) {
             with_state(|s| s.running = running_from(settled.entry, now_ms));
             render_timer();
         }
-        Some(HoldOutcome::Ask(hold)) => show_hold(hold),
+        Some(HoldOutcome::Ask(hold)) => {
+            // The sleep ended the entry: Hi Day stopped it, not the person.
+            stopped_by_hold();
+            show_hold(hold);
+        }
         Some(HoldOutcome::StayedStopped { away_seconds }) => {
+            stopped_by_hold();
             hide_hold();
             show_notice(format!(
                 "Timer stopped after {} min away; the idle time was not counted.",
@@ -1181,15 +1192,21 @@ fn show_hold_outcome(outcome: Option<HoldOutcome>, now_ms: i64) {
     }
 }
 
-/// A sleep ended the timer outright: "Your timer stopped at 08:50 when the
-/// computer went to sleep."
-fn stopped_for_sleep(at: &str) {
+/// Settling a hold found the timer ended by Hi Day (a sleep past the
+/// idle limit): not by the person, so the reminder says why.
+fn stopped_by_hold() {
     with_state(|s| {
         if s.running.take().is_some() {
             s.stopped_by_agent = true;
         }
     });
     render_timer();
+}
+
+/// A sleep ended the timer outright: "Your timer stopped at 08:50 when the
+/// computer went to sleep."
+fn stopped_for_sleep(at: &str) {
+    stopped_by_hold();
     show_notice(format!("Your timer stopped at {} when the computer went to sleep.", clock_time(at)));
 }
 

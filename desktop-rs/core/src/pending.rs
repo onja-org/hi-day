@@ -759,9 +759,10 @@ fn send_start(
     }
 }
 
-/// As `send_start`, for a backend that hasn't heard of `entryId` or
-/// `reason`: the retry drops both, since a server older than one may be
-/// older than the other, and hours matter more than either annotation.
+/// As `send_start`, for a backend that hasn't heard of `reason` or
+/// `entryId`. `reason` is the newer, so it goes first: a server that knows
+/// `entryId` keeps getting the stop named (unnamed, it could end another
+/// entry). Only a second 400 drops the name too. Same op id throughout.
 fn send_stop(
     api: &impl TimerApi,
     token: &str,
@@ -770,11 +771,15 @@ fn send_stop(
     entry_id: Option<&str>,
     reason: Option<&str>,
 ) -> ApiResult<TimeEntry> {
-    let result = api.stop_timer(token, at, op_id, entry_id, reason);
-    match (&result, entry_id.or(reason)) {
-        (Err(ApiError::Http { status: 400, .. }), Some(_)) => api.stop_timer(token, at, op_id, None, None),
-        _ => result,
+    let refused = |r: &ApiResult<TimeEntry>| matches!(r, Err(ApiError::Http { status: 400, .. }));
+    let mut result = api.stop_timer(token, at, op_id, entry_id, reason);
+    if refused(&result) && reason.is_some() {
+        result = api.stop_timer(token, at, op_id, entry_id, None);
     }
+    if refused(&result) && entry_id.is_some() {
+        result = api.stop_timer(token, at, op_id, None, None);
+    }
+    result
 }
 
 /// As `send_stop`, for a pause carrying a `reason`.
@@ -1225,7 +1230,7 @@ mod tests {
     }
 
     #[test]
-    fn asks_again_without_the_entry_or_the_reason_when_an_older_backend_refuses_them() {
+    fn asks_again_without_the_reason_and_keeps_the_entry_named_for_a_backend_that_knows_entry_ids() {
         let dir = tempfile::tempdir().unwrap();
         let running = MemRunning::default();
         running.write(Some(entry("e1", T8, None)));
@@ -1233,9 +1238,22 @@ mod tests {
         let r = ops(dir.path(), running, T9).stop_at("t", &older, Some("2026-10-30T08:30:00.000Z"), Some(StopReason::Idle)).unwrap();
         assert!(!r.queued);
         let calls = older.calls.borrow();
-        assert!(matches!(&calls[1], Call::Stop { entry_id: None, reason: None, at: Some(_), .. }));
+        assert_eq!(calls.len(), 2);
+        assert!(matches!(&calls[1], Call::Stop { entry_id: Some(e), reason: None, at: Some(_), .. } if e == "e1"));
         let (Call::Stop { op_id: a, .. }, Call::Stop { op_id: b, .. }) = (&calls[0], &calls[1]) else { panic!() };
         assert_eq!(a, b, "the retry is the same op");
+
+        // A backend older still refuses the name too: the third try drops it.
+        let dir = tempfile::tempdir().unwrap();
+        let running = MemRunning::default();
+        running.write(Some(entry("e1", T8, None)));
+        let oldest = FakeApi::answering(vec![
+            Err(http(400, "property reason should not exist")),
+            Err(http(400, "property entryId should not exist")),
+            Ok(entry("e1", T8, Some(T9))),
+        ]);
+        ops(dir.path(), running, T9).stop_at("t", &oldest, Some("2026-10-30T08:30:00.000Z"), Some(StopReason::Idle)).unwrap();
+        assert!(matches!(&oldest.calls.borrow()[2], Call::Stop { entry_id: None, reason: None, .. }));
 
         // A durable pause carrying a reason gets the same second chance.
         let dir = tempfile::tempdir().unwrap();
