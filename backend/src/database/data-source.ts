@@ -23,6 +23,7 @@ import { TwoFactorRecoveryCode } from './entities/two-factor-recovery-code.entit
 import { TwoFactorTrustedBrowser } from './entities/two-factor-trusted-browser.entity';
 import { SavedReport } from './entities/saved-report.entity';
 import { SummaryEmailSend } from './entities/summary-email-send.entity';
+import { SmartAlertSettingsVersion } from './entities/smart-alert-settings.entity';
 import { Screenshot } from './entities/screenshot.entity';
 import { Subscription } from './entities/subscription.entity';
 import { Task } from './entities/task.entity';
@@ -75,6 +76,7 @@ export default new DataSource({
     Note,
     SavedReport,
     SummaryEmailSend,
+    SmartAlertSettingsVersion,
     Subscription,
   ],
   // Both extensions, so the one data source serves the TypeScript CLI in
