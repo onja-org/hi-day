@@ -27,6 +27,7 @@ pub mod sqlite_file;
 pub mod recovery;
 pub mod reminder;
 #[cfg(target_os = "linux")]
+pub mod screen;
 pub mod screencast;
 pub mod screenshot;
 pub mod server;

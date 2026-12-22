@@ -32,7 +32,18 @@ const INTERACTIVE_TIMEOUT: Duration = Duration::from_secs(60);
 const SILENT_TIMEOUT: Duration = Duration::from_secs(3);
 const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 const SETUP_STATE_FILE: &str = "setup-state.json";
-const TOKEN_KEY: &str = "waylandScreenCastToken";
+/// From before tokens were kept per screen setup.
+const LEGACY_TOKEN_KEY: &str = "waylandScreenCastToken";
+/// One per screen setup (`screen::current_setup_key`): GNOME remembers a
+/// choice as one particular screen, so each setup keeps its own.
+const TOKENS_KEY: &str = "waylandScreenCastTokens";
+/// Rejections in a row before a setup's choice is given up. One isn't
+/// enough: GNOME answers a good token with the picker just after the lid
+/// opens (its portal has crashed doing it), so dropping it on the first sent
+/// the person back to "Grant Access" after every lid close. A token that's
+/// really gone (the grant revoked, the monitor replaced) still goes after
+/// three ticks.
+const REJECTIONS_BEFORE_DROPPING: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
@@ -56,19 +67,32 @@ fn read_state(data_dir: &Path) -> serde_json::Value {
         .unwrap_or_else(|| serde_json::json!({}))
 }
 
-pub fn token(data_dir: &Path) -> Option<String> {
-    read_state(data_dir).get(TOKEN_KEY)?.as_str().map(str::to_owned).filter(|t| !t.is_empty())
+/// The remembered choice for one screen setup. Until one is saved under a
+/// setup, the single token an earlier version kept answers for any: the
+/// setup in use when the update lands is the likeliest to be its own.
+pub fn token(data_dir: &Path, setup: &str) -> Option<String> {
+    let state = read_state(data_dir);
+    let found = match state.get(TOKENS_KEY).filter(|t| t.is_object()) {
+        Some(tokens) => tokens.get(setup),
+        None => state.get(LEGACY_TOKEN_KEY),
+    };
+    found?.as_str().map(str::to_owned).filter(|t| !t.is_empty())
 }
 
-fn save_token(data_dir: &Path, token: Option<&str>) {
+fn save_token(data_dir: &Path, setup: &str, token: Option<&str>) {
     let mut state = read_state(data_dir);
+    let mut tokens = state.get(TOKENS_KEY).filter(|t| t.is_object()).cloned().unwrap_or_else(|| serde_json::json!({}));
     match token {
-        Some(t) => state[TOKEN_KEY] = t.into(),
+        Some(t) => tokens[setup] = t.into(),
         None => {
-            if let Some(fields) = state.as_object_mut() {
-                fields.remove(TOKEN_KEY);
+            if let Some(fields) = tokens.as_object_mut() {
+                fields.remove(setup);
             }
         }
+    }
+    state[TOKENS_KEY] = tokens;
+    if let Some(fields) = state.as_object_mut() {
+        fields.remove(LEGACY_TOKEN_KEY);
     }
     if let Err(e) = crate::write_atomic(&data_dir.join(SETUP_STATE_FILE), state.to_string().as_bytes()) {
         eprintln!("could not save the screen-capture grant: {e}");
@@ -77,29 +101,44 @@ fn save_token(data_dir: &Path, token: Option<&str>) {
 
 // --- What a capture and a grant do with the token ---------------------------------
 
-/// A silent capture, if a grant exists: each answer may carry a fresh token
-/// (kept), a rejected one is dropped so the grant is asked for again.
-pub fn capture_silently(data_dir: &Path) -> Option<Vec<u8>> {
-    capture_with(data_dir, available(), screencast)
+/// Rejections in a row, per screen setup like the tokens themselves.
+pub type Rejections = std::sync::Mutex<HashMap<String, u32>>;
+
+/// A silent capture, if this screen setup was granted: only its own choice
+/// is tried, since one made for a screen not connected would show the
+/// picker and GNOME would then forget it. Each answer may carry a fresh
+/// token (kept); one rejected three ticks in a row is dropped so the grant
+/// is asked for again.
+pub fn capture_silently(data_dir: &Path, setup: &str) -> Option<Vec<u8>> {
+    static REJECTIONS: OnceLock<Rejections> = OnceLock::new();
+    capture_with(data_dir, setup, available(), REJECTIONS.get_or_init(Rejections::default), screencast)
 }
 
-fn capture_with(data_dir: &Path, available: bool, cast: impl Fn(Option<&str>) -> Outcome) -> Option<Vec<u8>> {
-    let token = token(data_dir)?;
+fn capture_with(data_dir: &Path, setup: &str, available: bool, rejections: &Rejections, cast: impl Fn(Option<&str>) -> Outcome) -> Option<Vec<u8>> {
+    let token = token(data_dir, setup)?;
     if !available {
         return None;
     }
-    match cast(Some(&token)) {
+    let outcome = cast(Some(&token));
+    let mut rejections = rejections.lock().unwrap_or_else(|e| e.into_inner());
+    match outcome {
         Outcome::Captured { jpeg, restore_token } => {
-            save_token(data_dir, restore_token.as_deref());
+            rejections.remove(setup);
+            save_token(data_dir, setup, restore_token.as_deref());
             Some(jpeg)
         }
         Outcome::TokenRejected => {
-            save_token(data_dir, None);
+            let count = rejections.entry(setup.to_owned()).or_default();
+            *count += 1;
+            if *count >= REJECTIONS_BEFORE_DROPPING {
+                rejections.remove(setup);
+                save_token(data_dir, setup, None);
+            }
             None
         }
         // Never started: the old token still stands.
         Outcome::Failed { restore_token: Some(t) } => {
-            save_token(data_dir, t.as_deref());
+            save_token(data_dir, setup, t.as_deref());
             None
         }
         _ => None,
@@ -114,24 +153,24 @@ pub enum Grant {
 }
 
 /// The one interactive step, only ever from a click: the picker, then a
-/// token every later capture presents.
-pub fn grant(data_dir: &Path) -> Grant {
-    grant_with(data_dir, available(), screencast)
+/// token every later capture in this screen setup presents.
+pub fn grant(data_dir: &Path, setup: &str) -> Grant {
+    grant_with(data_dir, setup, available(), screencast)
 }
 
-fn grant_with(data_dir: &Path, available: bool, cast: impl Fn(Option<&str>) -> Outcome) -> Grant {
+fn grant_with(data_dir: &Path, setup: &str, available: bool, cast: impl Fn(Option<&str>) -> Outcome) -> Grant {
     if !available {
         return Grant::Unavailable;
     }
     match cast(None) {
         Outcome::Cancelled => Grant::Cancelled,
         Outcome::Captured { jpeg, restore_token: Some(t) } => {
-            save_token(data_dir, Some(&t));
+            save_token(data_dir, setup, Some(&t));
             Grant::Granted(jpeg)
         }
         // Granted and remembered, but no frame this time: kept for the ticks.
         Outcome::Failed { restore_token: Some(Some(t)) } => {
-            save_token(data_dir, Some(&t));
+            save_token(data_dir, setup, Some(&t));
             Grant::Unavailable
         }
         _ => Grant::Unavailable,
@@ -328,41 +367,77 @@ mod tests {
         vec![0xff, 0xd8]
     }
 
+    const LAPTOP: &str = "monitors:LEN 0x40ba port eDP-1";
+    const DESK: &str = "monitors:DEL U2419H ABC123";
+
     #[test]
     fn a_capture_needs_a_grant_and_keeps_the_newest_token() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(capture_with(dir.path(), true, |_| panic!("no grant, no portal call")), None);
-        save_token(dir.path(), Some("t1"));
-        let got = capture_with(dir.path(), true, |t| {
+        let r = Rejections::default();
+        assert_eq!(capture_with(dir.path(), LAPTOP, true, &r, |_| panic!("no grant, no portal call")), None);
+        save_token(dir.path(), LAPTOP, Some("t1"));
+        let got = capture_with(dir.path(), LAPTOP, true, &r, |t| {
             assert_eq!(t, Some("t1"));
             Outcome::Captured { jpeg: jpeg(), restore_token: Some("t2".into()) }
         });
         assert_eq!(got, Some(jpeg()));
-        assert_eq!(token(dir.path()).as_deref(), Some("t2"));
+        assert_eq!(token(dir.path(), LAPTOP).as_deref(), Some("t2"));
     }
 
     #[test]
-    fn a_rejected_token_is_dropped_and_a_session_that_never_started_keeps_it() {
+    fn each_screen_setup_keeps_its_own_choice_and_only_that_one_is_tried() {
         let dir = tempfile::tempdir().unwrap();
-        save_token(dir.path(), Some("t1"));
-        capture_with(dir.path(), true, |_| Outcome::Failed { restore_token: None });
-        assert_eq!(token(dir.path()).as_deref(), Some("t1"));
-        capture_with(dir.path(), true, |_| Outcome::TokenRejected);
-        assert_eq!(token(dir.path()), None);
+        let r = Rejections::default();
+        save_token(dir.path(), LAPTOP, Some("laptop"));
+        // The lid closed on a monitor never granted: no picker, the banner.
+        assert_eq!(capture_with(dir.path(), DESK, true, &r, |_| panic!("another setup's token tried")), None);
+        save_token(dir.path(), DESK, Some("desk"));
+        assert_eq!(token(dir.path(), LAPTOP).as_deref(), Some("laptop"));
+        assert_eq!(token(dir.path(), DESK).as_deref(), Some("desk"));
+    }
+
+    #[test]
+    fn the_single_token_from_before_answers_for_any_setup_until_one_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(SETUP_STATE_FILE), r#"{"waylandScreenCastToken":"old","pendingAppStop":{"reason":"update"}}"#).unwrap();
+        assert_eq!(token(dir.path(), DESK).as_deref(), Some("old"));
+        save_token(dir.path(), DESK, Some("new"));
+        assert_eq!(token(dir.path(), LAPTOP), None);
+        let state = read_state(dir.path());
+        assert!(state.get(LEGACY_TOKEN_KEY).is_none() && state["pendingAppStop"]["reason"] == "update");
+    }
+
+    #[test]
+    fn a_token_is_dropped_only_after_three_rejections_in_a_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Rejections::default();
+        save_token(dir.path(), LAPTOP, Some("t1"));
+        capture_with(dir.path(), LAPTOP, true, &r, |_| Outcome::Failed { restore_token: None });
+        assert_eq!(token(dir.path(), LAPTOP).as_deref(), Some("t1"));
+        capture_with(dir.path(), LAPTOP, true, &r, |_| Outcome::TokenRejected);
+        capture_with(dir.path(), LAPTOP, true, &r, |_| Outcome::TokenRejected);
+        // Just after the lid opened: a success starts the count again.
+        capture_with(dir.path(), LAPTOP, true, &r, |_| Outcome::Captured { jpeg: jpeg(), restore_token: Some("t2".into()) });
+        for _ in 0..2 {
+            capture_with(dir.path(), LAPTOP, true, &r, |_| Outcome::TokenRejected);
+        }
+        assert_eq!(token(dir.path(), LAPTOP).as_deref(), Some("t2"));
+        capture_with(dir.path(), LAPTOP, true, &r, |_| Outcome::TokenRejected);
+        assert_eq!(token(dir.path(), LAPTOP), None);
     }
 
     #[test]
     fn granting_stores_the_token_and_returns_the_first_frame() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(grant_with(dir.path(), false, |_| panic!()), Grant::Unavailable);
-        assert_eq!(grant_with(dir.path(), true, |_| Outcome::Cancelled), Grant::Cancelled);
-        assert_eq!(token(dir.path()), None);
-        let granted = grant_with(dir.path(), true, |t| {
+        assert_eq!(grant_with(dir.path(), LAPTOP, false, |_| panic!()), Grant::Unavailable);
+        assert_eq!(grant_with(dir.path(), LAPTOP, true, |_| Outcome::Cancelled), Grant::Cancelled);
+        assert_eq!(token(dir.path(), LAPTOP), None);
+        let granted = grant_with(dir.path(), LAPTOP, true, |t| {
             assert_eq!(t, None, "a grant always asks");
             Outcome::Captured { jpeg: jpeg(), restore_token: Some("t9".into()) }
         });
         assert_eq!(granted, Grant::Granted(jpeg()));
-        assert_eq!(token(dir.path()).as_deref(), Some("t9"));
+        assert_eq!(token(dir.path(), LAPTOP).as_deref(), Some("t9"));
     }
 
     /// Needs a GNOME Wayland session and a person to click Share in the
@@ -374,13 +449,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         println!("silent capture available: {}", available());
         let started = Instant::now();
-        match grant(dir.path()) {
+        let setup = crate::screen::current_setup_key();
+        match grant(dir.path(), &setup) {
             Grant::Granted(jpeg) => println!("granted in {:?}: first frame {} bytes, {:?}", started.elapsed(), jpeg.len(), dimensions(&jpeg)),
             other => panic!("not granted: {other:?}"),
         }
         for i in 1..=3 {
             let started = Instant::now();
-            let jpeg = capture_silently(dir.path()).expect("a silent capture");
+            let jpeg = capture_silently(dir.path(), &setup).expect("a silent capture");
             println!("silent capture {i}: {} bytes, {:?}, in {:?}", jpeg.len(), dimensions(&jpeg), started.elapsed());
         }
     }
@@ -392,8 +468,8 @@ mod tests {
     #[test]
     fn a_grant_with_no_frame_still_keeps_its_token_for_the_ticks() {
         let dir = tempfile::tempdir().unwrap();
-        let r = grant_with(dir.path(), true, |_| Outcome::Failed { restore_token: Some(Some("t3".into())) });
+        let r = grant_with(dir.path(), LAPTOP, true, |_| Outcome::Failed { restore_token: Some(Some("t3".into())) });
         assert_eq!(r, Grant::Unavailable);
-        assert_eq!(token(dir.path()).as_deref(), Some("t3"));
+        assert_eq!(token(dir.path(), LAPTOP).as_deref(), Some("t3"));
     }
 }

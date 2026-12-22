@@ -265,9 +265,15 @@ impl Agent {
                             if quota.has_room(now_ms, interval.as_millis() as i64) {
                                 let captured_at = crate::now_iso();
                                 #[cfg(target_os = "linux")]
-                                let jpeg = if wayland {
-                                    // Silently where granted; the shutter-sound portal otherwise.
-                                    crate::screencast::capture_silently(&data_dir).or_else(|| {
+                                let jpeg = if wayland && crate::screen::locked() {
+                                    // Nothing worth capturing behind a lock screen, and asking
+                                    // the portal then is what lost the grant: GNOME answers a
+                                    // remembered choice with the picker while locked.
+                                    None
+                                } else if wayland {
+                                    // Silently where this screen setup was granted; the
+                                    // shutter-sound portal otherwise.
+                                    crate::screencast::capture_silently(&data_dir, &crate::screen::current_setup_key()).or_else(|| {
                                         screenshot::wayland_grant_given(&data_dir).then(|| screenshot::capture_portal(false)).flatten()
                                     })
                                 } else {
@@ -512,7 +518,9 @@ impl Agent {
         }
         #[cfg(target_os = "linux")]
         {
-            if crate::screencast::token(&self.data_dir).is_some() {
+            // For the screens connected now: a setup never granted (the lid
+            // closed on a monitor, say) is offered "Grant Access" for itself.
+            if crate::screencast::token(&self.data_dir, &crate::screen::current_setup_key()).is_some() {
                 return ScreenshotGrant::NotNeeded;
             }
             if !screenshot::wayland_grant_given(&self.data_dir) {
@@ -550,11 +558,12 @@ pub struct ScreenshotGranter {
 impl ScreenshotGranter {
     pub fn grant(&self) -> bool {
         let captured_at = crate::now_iso();
-        let jpeg = match crate::screencast::grant(&self.data_dir) {
+        let setup = crate::screen::current_setup_key();
+        let jpeg = match crate::screencast::grant(&self.data_dir, &setup) {
             crate::screencast::Grant::Granted(jpeg) => jpeg,
             crate::screencast::Grant::Cancelled => return false,
             crate::screencast::Grant::Unavailable => {
-                if crate::screencast::token(&self.data_dir).is_some() {
+                if crate::screencast::token(&self.data_dir, &setup).is_some() {
                     return true; // granted, just no frame this time
                 }
                 let Some(jpeg) = screenshot::capture_portal(true) else { return false };

@@ -405,6 +405,24 @@ fn handle_api_error(err: ApiError) {
     }
 }
 
+/// Whether the screen-access banner shows. Asked again when the screens
+/// change: a grant is kept per screen setup, so closing the lid on a monitor
+/// never granted needs "Grant Access", and opening it again doesn't.
+fn refresh_screenshot_grant() {
+    // Off the UI thread: the first answer asks GStreamer and the portal.
+    background(
+        || {
+            use hiday_core::agent::ScreenshotGrant;
+            AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(ScreenshotGrant::NotNeeded, |a| a.screenshot_grant())
+        },
+        |grant| {
+            use hiday_core::agent::ScreenshotGrant;
+            window().set_screenshots_need_grant(grant != ScreenshotGrant::NotNeeded);
+            window().set_screenshots_noisy(grant == ScreenshotGrant::Noisy);
+        },
+    );
+}
+
 /// Settings changed. `mobile_only` leaves this agent nothing to track:
 /// the server has already ended the entry, and starting is refused.
 fn apply_capture_settings(settings: &CaptureSettings) {
@@ -423,18 +441,7 @@ fn apply_capture_settings(settings: &CaptureSettings) {
     if with_state(|s| s.screenshots_on.replace(enabled) == Some(false)) && enabled {
         surface_screenshots_enabled();
     }
-    // Off the UI thread: the first answer asks GStreamer and the portal.
-    background(
-        || {
-            use hiday_core::agent::ScreenshotGrant;
-            AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(ScreenshotGrant::NotNeeded, |a| a.screenshot_grant())
-        },
-        |grant| {
-            use hiday_core::agent::ScreenshotGrant;
-            window().set_screenshots_need_grant(grant != ScreenshotGrant::NotNeeded);
-            window().set_screenshots_noisy(grant == ScreenshotGrant::Noisy);
-        },
-    );
+    refresh_screenshot_grant();
     #[cfg(target_os = "macos")]
     refresh_mac_permissions();
     let notice = capture::allowed_apps_notice(settings.allowed_apps);
@@ -2375,6 +2382,12 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     }) {
         eprintln!("no screensaver on the session bus: website time won't pause behind a lock screen");
+    }
+    #[cfg(target_os = "linux")]
+    if hiday_core::agent::is_wayland() {
+        hiday_core::screen::watch_monitor_changes(|| {
+            let _ = slint::invoke_from_event_loop(refresh_screenshot_grant);
+        });
     }
     #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
     if !hiday_core::os::watch_power(on_power_event) {
