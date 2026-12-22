@@ -366,4 +366,22 @@ describe('DashboardService', () => {
 
     expect(summary.workingHoursPerDayTarget).toBe(6);
   });
+
+  it("uses the person's own Expected daily hours when set", async () => {
+    const service = new DashboardService(
+      makeTimeEntriesRepo([], [], []),
+      makePausesRepo(),
+      makeMembershipsRepo({
+        findOne: jest.fn().mockResolvedValue({
+          id: 'membership-1',
+          expectedDailyHours: '4.00',
+        }),
+      }),
+      makeOrganisationsService(6),
+    );
+
+    const summary = await service.getSummary('org-1', 'user-1');
+
+    expect(summary.workingHoursPerDayTarget).toBe(4);
+  });
 });

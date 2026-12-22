@@ -49,6 +49,18 @@ export type WorkTimeLimits = {
   dailyLimitHours: number | null;
 };
 
+/** What Settings › Work time limits edits for the organisation: the
+ * limits plus Expected daily hours, stored as `workingHoursPerDay`.
+ * `null` only while the field is being retyped; it can't be saved. */
+export type WorkTimeDefaults = WorkTimeLimits & {
+  expectedDailyHours: number | null;
+};
+
+/** One member's overrides; each `null` inherits the organisation's. */
+export type WorkTimeOverrides = Partial<WorkTimeLimits> & {
+  expectedDailyHours?: number | null;
+};
+
 export type TrackingReminderDelivery = "notification" | "alert";
 
 export type TrackingReminders = {

@@ -6,16 +6,16 @@ import { useDebouncedCallback } from "@/hooks/useDebouncedCallback";
 import { describeWorkDays } from "@/lib/describeWorkDays";
 import { getInitials } from "@/lib/getInitials";
 import type { ActiveMemberListItem } from "@/types/membership";
-import type { WorkTimeLimits } from "@/types/organisation";
+import type { WorkTimeDefaults, WorkTimeOverrides } from "@/types/organisation";
 import { Spinner } from "@/components/Spinner";
 import { HoursField } from "./HoursField";
 
 type WorkTimeLimitsMemberRowProps = {
   member: ActiveMemberListItem;
   /** Shown where the member has no override of their own. */
-  organisationDefaults: WorkTimeLimits;
+  organisationDefaults: WorkTimeDefaults;
   isSaving: boolean;
-  onChange: (patch: Partial<WorkTimeLimits>) => void;
+  onChange: (patch: WorkTimeOverrides) => void;
 };
 
 /** Long enough to absorb a run of stepper clicks, short enough that a
@@ -33,10 +33,10 @@ export function WorkTimeLimitsMemberRow({
   // Deliberately never cleared: clearing on *fire* reverted the field to
   // the stale value for the length of the round trip, which is the jump.
   // Once the response lands the two agree, so it stops mattering.
-  const [typed, setTyped] = useState<Partial<WorkTimeLimits>>({});
+  const [typed, setTyped] = useState<WorkTimeOverrides>({});
   const save = useDebouncedCallback(onChange, SAVE_DELAY_MS);
 
-  const edit = (patch: Partial<WorkTimeLimits>) => {
+  const edit = (patch: WorkTimeOverrides) => {
     setTyped((previous) => ({ ...previous, ...patch }));
     save(patch);
   };
@@ -76,6 +76,17 @@ export function WorkTimeLimitsMemberRow({
         </div>
       </td>
 
+      <td className="px-4 py-3">
+        <HoursField
+          compact
+          max={24}
+          label={`Expected daily hours for ${who}`}
+          unit="day"
+          placeholder={String(organisationDefaults.expectedDailyHours ?? "")}
+          value={shown.expectedDailyHours}
+          onChange={(expectedDailyHours) => edit({ expectedDailyHours })}
+        />
+      </td>
       <td className="px-4 py-3">
         <HoursField
           compact

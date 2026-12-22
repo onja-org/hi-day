@@ -21,6 +21,7 @@ function member(overrides: Partial<ActiveMemberListItem> = {}): ActiveMemberList
   expectedWorkDays: null,
   trackingDisabledDays: null,
   expectedWeeklyHours: null,
+  expectedDailyHours: null,
   weeklyLimitHours: null,
   dailyLimitHours: null,
   screenshotFrequencySeconds: null,

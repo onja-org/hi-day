@@ -2,13 +2,13 @@
 
 import { Toggle } from "@/components/Toggle";
 import { describeWorkDays } from "@/lib/describeWorkDays";
-import type { WorkTimeLimits } from "@/types/organisation";
+import type { WorkTimeDefaults } from "@/types/organisation";
 import { HoursField } from "./HoursField";
 import { WorkDayPills } from "./WorkDayPills";
 
 type WorkTimeLimitsDefaultsProps = {
-  draft: WorkTimeLimits;
-  onChange: (next: WorkTimeLimits) => void;
+  draft: WorkTimeDefaults;
+  onChange: (next: WorkTimeDefaults) => void;
 };
 
 /** The "Default settings" half: the organisation's own values. */
@@ -71,6 +71,24 @@ export function WorkTimeLimitsDefaults({
       </section>
 
       <section className="flex max-w-sm flex-col gap-6">
+        <div className="flex flex-col gap-2">
+          <h3 className="text-xs font-semibold tracking-wider text-slate-900/60 uppercase">
+            Expected daily hours
+          </h3>
+          <p className="text-sm text-slate-900">
+            Set the hours members are expected to work on each work day
+          </p>
+          <HoursField
+            label="Expected daily hours"
+            unit="hrs/day"
+            max={24}
+            value={draft.expectedDailyHours}
+            onChange={(expectedDailyHours) =>
+              onChange({ ...draft, expectedDailyHours })
+            }
+          />
+        </div>
+
         <div className="flex flex-col gap-2">
           <h3 className="text-xs font-semibold tracking-wider text-slate-900/60 uppercase">
             Expected weekly work hours
