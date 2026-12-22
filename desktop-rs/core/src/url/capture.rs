@@ -3,10 +3,12 @@
 //! `heartbeat-scheduler.ts`, `power-adapter.ts` (its idle half) and
 //! `resolver-health.ts` / `url-capture-health.ts`.
 //!
-//! A focus event from the side-car reports `FocusChanged` and resolves the
-//! window at once; then every 5s while a browser is focused (single-page
-//! apps change the address bar without a focus change — this is how
-//! they're caught). Readings are normalized, then fed to the engine with
+//! A focus event from the side-car reports `FocusChanged` and, while the
+//! timer runs, resolves the window at once; then every 5s while a browser
+//! is focused (single-page apps change the address bar without a focus
+//! change — this is how they're caught). Off the clock no address bar is
+//! read at all: focus is still heard, so starting the timer can read the
+//! window already in front straight away (Electron's 926b6e7b). Readings are normalized, then fed to the engine with
 //! the real clock; whatever it emits goes to the store, which syncs.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -78,6 +80,8 @@ pub struct UrlCapture {
     manager: Mutex<Option<ResolverManager>>,
     focus: Mutex<Option<(i64, i64, String)>>,
     browser_focused: AtomicBool,
+    /// Address bars are read only while this is set.
+    timer_running: AtomicBool,
     health: Mutex<Health>,
     stopped: AtomicBool,
     platform_source: Source,
@@ -99,6 +103,7 @@ impl UrlCapture {
             manager: Mutex::new(None),
             focus: Mutex::new(None),
             browser_focused: AtomicBool::new(false),
+            timer_running: AtomicBool::new(timer_running),
             health: Mutex::new(Health { state: Lifecycle::Starting, caps: None, last_error_detail: None }),
             stopped: AtomicBool::new(false),
             platform_source: Source::Atspi,
@@ -115,7 +120,7 @@ impl UrlCapture {
         });
         *capture.manager.lock().unwrap_or_else(|e| e.into_inner()) = Some(manager);
 
-        // Heartbeat re-read, only while a browser is focused.
+        // Heartbeat re-read, only while a browser is focused on the clock.
         let weak = Arc::downgrade(&capture);
         std::thread::spawn(move || loop {
             std::thread::sleep(HEARTBEAT);
@@ -124,7 +129,7 @@ impl UrlCapture {
                 return;
             }
             capture.report(Event::Heartbeat);
-            if capture.browser_focused.load(Ordering::SeqCst) {
+            if capture.browser_focused.load(Ordering::SeqCst) && capture.may_read() {
                 capture.resolve_focused();
             }
         });
@@ -193,7 +198,27 @@ impl UrlCapture {
     }
 
     pub fn set_timer_running(&self, running: bool) {
+        let was = self.timer_running.swap(running, Ordering::SeqCst);
         self.report(Event::TimerStateChanged { running });
+        // The window already in front is read as soon as the clock starts,
+        // not at the next focus change or heartbeat.
+        if running && !was && self.browser_focused.load(Ordering::SeqCst) {
+            self.resolve_in_background();
+        }
+    }
+
+    /// Whether an address bar may be read now: on the clock, with a
+    /// side-car that hasn't been given up on.
+    fn may_read(&self) -> bool {
+        self.timer_running.load(Ordering::SeqCst)
+            && !self.stopped.load(Ordering::SeqCst)
+            && self.health.lock().unwrap_or_else(|e| e.into_inner()).state != Lifecycle::Degraded
+    }
+
+    fn resolve_in_background(&self) {
+        if let Some(capture) = self.this.lock().unwrap_or_else(|e| e.into_inner()).upgrade() {
+            std::thread::spawn(move || capture.resolve_focused());
+        }
     }
 
     pub fn set_awake(&self, awake: bool) {
@@ -226,8 +251,8 @@ impl UrlCapture {
                 self.browser_focused.store(true, Ordering::SeqCst);
                 // Never on this thread: it's the manager's stdout reader, the
                 // only one that can deliver the reply this resolve waits for.
-                if let Some(capture) = self.this.lock().unwrap_or_else(|e| e.into_inner()).upgrade() {
-                    std::thread::spawn(move || capture.resolve_focused());
+                if self.may_read() {
+                    self.resolve_in_background();
                 }
             }
             ManagerEvent::Error { detail, .. } => {
@@ -243,9 +268,17 @@ impl UrlCapture {
     }
 
     fn resolve_focused(&self) {
+        if !self.may_read() {
+            return;
+        }
         let Some((pid, hwnd, app)) = self.focus.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
         let Some(manager) = self.manager.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
-        match manager.resolve(pid, hwnd) {
+        let result = manager.resolve(pid, hwnd);
+        // A reading that comes back after the timer stopped is dropped.
+        if !self.may_read() {
+            return;
+        }
+        match result {
             Ok(resolved) => {
                 let normalized = match normalize(&resolved.url, QueryPolicy::Keep) {
                     Ok(n) => n,
@@ -348,6 +381,80 @@ mod tests {
     fn blind_browsers_are_named_in_the_devices_page_detail() {
         assert!(blind_detail(&["Chrome".into()]).starts_with("Chrome is running without website tracking, usually because it was"));
         assert!(blind_detail(&["Chrome".into(), "Brave".into(), "Firefox".into()]).starts_with("Chrome, Brave and Firefox are running"));
+    }
+
+    /// A side-car that announces itself and one focused browser, then
+    /// writes every request it gets to `log` and answers each resolve with
+    /// a reading.
+    #[cfg(unix)]
+    fn fake_sidecar(dir: &std::path::Path) -> (SpawnConfig, std::path::PathBuf) {
+        let log = dir.join("requests.log");
+        let script = format!(
+            r#"echo '{{"ev":"ready","platform":"linux","caps":["focus","url"]}}'
+echo '{{"ev":"focus","pid":7,"hwnd":0,"app":"google-chrome","title":"","ts":0}}'
+while read -r line; do
+  echo "$line" >> '{log}'
+  id=$(echo "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+  echo '{{"id":'$id',"ok":true,"url":"https://example.com/a","title":"A","browser":"chrome","private":false,"source":"atspi","confidence":"displayed","ms":1}}'
+done"#,
+            log = log.display()
+        );
+        (SpawnConfig { command: "sh".into(), args: vec!["-c".into(), script] }, log)
+    }
+
+    #[cfg(unix)]
+    fn resolves(log: &std::path::Path) -> usize {
+        std::fs::read_to_string(log).unwrap_or_default().lines().filter(|l| l.contains("\"resolve\"")).count()
+    }
+
+    #[cfg(unix)]
+    fn wait_for(mut done: impl FnMut() -> bool) -> bool {
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until {
+            if done() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_no_address_bar_while_the_timer_is_stopped_but_keeps_hearing_about_focus() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, log) = fake_sidecar(dir.path());
+        let capture = UrlCapture::start(dir.path(), "dev", "me@example.com", config, false).unwrap();
+        assert!(wait_for(|| capture.browser_focused.load(Ordering::SeqCst)), "focus is still heard");
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(resolves(&log), 0, "no address bar read off the clock");
+        capture.stop();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_the_window_already_in_front_as_soon_as_the_timer_starts_and_stops_once_it_stops() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, log) = fake_sidecar(dir.path());
+        let capture = UrlCapture::start(dir.path(), "dev", "me@example.com", config, false).unwrap();
+        assert!(wait_for(|| capture.browser_focused.load(Ordering::SeqCst)));
+        capture.set_timer_running(true);
+        assert!(wait_for(|| resolves(&log) == 1), "read at once when the clock starts");
+        capture.set_timer_running(false);
+        let before = resolves(&log);
+        capture.resolve_focused();
+        assert_eq!(resolves(&log), before, "nothing read once the timer stops");
+        capture.stop();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_at_focus_when_started_on_the_clock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, log) = fake_sidecar(dir.path());
+        let capture = UrlCapture::start(dir.path(), "dev", "me@example.com", config, true).unwrap();
+        assert!(wait_for(|| resolves(&log) >= 1));
+        capture.stop();
     }
 
     #[test]

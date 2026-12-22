@@ -309,6 +309,21 @@ pub fn describe_display_session(session_type: Option<&str>, desktop: Option<&str
     }
 }
 
+/// The server refuses the whole heartbeat when a detail is longer
+/// (`HeartbeatDto`'s `@MaxLength`), so details are cut to fit.
+const MAX_DETAIL_CHARS: usize = 500;
+const MAX_SESSION_CHARS: usize = 100;
+
+/// `text` cut to `max` characters, ending in "…" when it was longer.
+fn fit(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let mut cut: String = text.chars().take(max - 1).collect();
+    cut.push('…');
+    cut
+}
+
 /// The heartbeat body: version always, capture fields when known.
 pub fn heartbeat_body(
     app_version: &str,
@@ -319,14 +334,14 @@ pub fn heartbeat_body(
     let mut body = serde_json::json!({ "appVersion": app_version });
     if let Some(h) = app_capture {
         body["appCaptureStatus"] = h.status.into();
-        body["appCaptureDetail"] = h.detail.clone().into();
+        body["appCaptureDetail"] = h.detail.as_deref().map(|d| fit(d, MAX_DETAIL_CHARS)).into();
     }
     if let Some(h) = url_capture {
         body["urlCaptureStatus"] = h.status.into();
-        body["urlCaptureDetail"] = h.detail.clone().into();
+        body["urlCaptureDetail"] = h.detail.as_deref().map(|d| fit(d, MAX_DETAIL_CHARS)).into();
     }
     if let Some(session) = display_session {
-        body["displaySession"] = session.into();
+        body["displaySession"] = fit(session, MAX_SESSION_CHARS).into();
     }
     body
 }
@@ -339,6 +354,20 @@ mod tests {
         Focus { app_name: app.into(), title: title.into() }
     }
     const AT: &str = "2026-10-30T08:00:00.000Z";
+
+    #[test]
+    fn heartbeat_details_stay_within_what_the_server_accepts() {
+        let long = CaptureHealth { status: "unavailable", detail: Some("é".repeat(800)) };
+        let short = CaptureHealth { status: "ok", detail: Some("fine".into()) };
+        let body = heartbeat_body("1.0.0", Some(&long), Some(&short), Some(&"x".repeat(150)));
+        let detail = body["appCaptureDetail"].as_str().unwrap();
+        assert_eq!(detail.chars().count(), 500);
+        assert!(detail.ends_with('…'));
+        assert_eq!(body["urlCaptureDetail"], "fine");
+        assert_eq!(body["displaySession"].as_str().unwrap().chars().count(), 100);
+        let none = CaptureHealth { status: "ok", detail: None };
+        assert!(heartbeat_body("1.0.0", Some(&none), None, None)["appCaptureDetail"].is_null());
+    }
 
     // An older server, or a cache written before the setting, recorded
     // activity for everyone: absence must not switch it off.
