@@ -39,8 +39,7 @@ const TASK_PANEL_SETTLE: Duration = Duration::from_millis(400);
 const STATUS_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 /// As the Electron renderer's `IDLE_POLL_INTERVAL_MS`; overridable for tests.
 fn idle_poll_interval() -> Duration {
-    std::env::var("HIDAY_IDLE_POLL_MS")
-        .ok()
+    hiday_core::dev_env("HIDAY_IDLE_POLL_MS")
         .and_then(|v| v.parse().ok())
         .map(Duration::from_millis)
         .unwrap_or(Duration::from_secs(10))
@@ -1728,7 +1727,7 @@ fn quit_for(kind: QuitKind) {
     show_drain(0, 0);
     show_window();
     let shown_at = Instant::now();
-    let limit = std::env::var("HIDAY_QUIT_DRAIN_LIMIT_MS").ok().and_then(|v| v.parse().ok()).map_or(QUIT_DRAIN_LIMIT, Duration::from_millis);
+    let limit = hiday_core::dev_env("HIDAY_QUIT_DRAIN_LIMIT_MS").and_then(|v| v.parse().ok()).map_or(QUIT_DRAIN_LIMIT, Duration::from_millis);
     let deadline = shown_at + limit;
     background(
         move || {
@@ -2151,12 +2150,14 @@ fn on_power_event(event: hiday_core::os::PowerEvent) {
 
 /// SIGTERM/SIGINT — what logging out and most shutdowns send rather than a
 /// quit — take the same pause-then-exit path as Quit, or the process dies
-/// with the timer running. With `HIDAY_DEBUG_POWER` set (a test hook),
-/// SIGUSR1/SIGUSR2 stand in for logind's sleep/wake.
+/// with the timer running. With `HIDAY_DEBUG_POWER` set (a test hook, in a
+/// build that takes overrides), SIGUSR1/SIGUSR2 stand in for logind's
+/// sleep/wake.
 #[cfg(unix)]
 fn watch_signals() {
     use signal_hook::consts::{SIGINT, SIGTERM, SIGUSR1, SIGUSR2};
-    let debug_power = std::env::var_os("HIDAY_DEBUG_POWER").is_some();
+    // Faked sleeps settle the timer, so only where overrides count.
+    let debug_power = hiday_core::DEV_OVERRIDES && std::env::var_os("HIDAY_DEBUG_POWER").is_some();
     let mut wanted = vec![SIGTERM, SIGINT];
     if debug_power {
         wanted.extend([SIGUSR1, SIGUSR2]);
@@ -2224,7 +2225,11 @@ fn main() -> Result<(), slint::PlatformError> {
     };
     // From here on a panic, on any thread, relaunches the app.
     hiday_core::crash::install(hiday_core::data_dir());
-    if let Some(ms) = std::env::var("HIDAY_DEBUG_PANIC_AFTER_MS").ok().and_then(|v| v.parse().ok()) {
+    let ignored = hiday_core::ignored_dev_overrides();
+    if !ignored.is_empty() {
+        eprintln!("ignored in this build (developer overrides): {}", ignored.join(", "));
+    }
+    if let Some(ms) = hiday_core::dev_env("HIDAY_DEBUG_PANIC_AFTER_MS").and_then(|v| v.parse().ok()) {
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(ms));
             panic!("HIDAY_DEBUG_PANIC_AFTER_MS");
@@ -2582,7 +2587,7 @@ fn start_updater() {
     if installation == Installation::Development {
         return;
     }
-    let first_wait = std::env::var("HIDAY_UPDATE_FIRST_CHECK_MS").ok().and_then(|v| v.parse().ok()).map_or(Duration::from_secs(60), Duration::from_millis);
+    let first_wait = hiday_core::dev_env("HIDAY_UPDATE_FIRST_CHECK_MS").and_then(|v| v.parse().ok()).map_or(Duration::from_secs(60), Duration::from_millis);
     std::thread::spawn(move || {
         std::thread::sleep(first_wait);
         let mut announced: Option<String> = None;

@@ -5,6 +5,11 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# The developer overrides (`dev_env`) in a release build: for the e2e runs,
+# never for a build that's handed out.
+dev-overrides = []
+
 [dependencies]
 # Blocking HTTP with rustls: no tokio runtime, no OpenSSL version to match on 20.04.
 ureq = { version = "3", features = ["json"] }

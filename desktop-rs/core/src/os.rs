@@ -144,7 +144,7 @@ pub fn watch_screen_lock(on_change: impl Fn(bool) + Send + Sync + 'static) -> bo
             }
         })
     };
-    if let Some(path) = std::env::var_os("HIDAY_FAKE_LOCK_FILE") {
+    if let Some(path) = crate::dev_env_os("HIDAY_FAKE_LOCK_FILE") {
         std::thread::spawn(move || loop {
             if let Ok(text) = std::fs::read_to_string(&path) {
                 report(text.trim() == "1");
@@ -341,7 +341,7 @@ pub fn system_idle() -> Option<Duration> {
 /// Seconds since the last input. `HIDAY_FAKE_IDLE_FILE` (a test hook,
 /// off unless set) reads them from a file instead of the OS.
 pub fn idle_seconds() -> Option<u64> {
-    if let Some(path) = std::env::var_os("HIDAY_FAKE_IDLE_FILE") {
+    if let Some(path) = crate::dev_env_os("HIDAY_FAKE_IDLE_FILE") {
         return std::fs::read_to_string(path).ok()?.trim().parse().ok();
     }
     system_idle().map(|d| d.as_secs())

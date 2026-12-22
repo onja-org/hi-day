@@ -48,13 +48,64 @@ use std::path::{Path, PathBuf};
 
 pub(crate) const DEV_API_URL: &str = "http://localhost:3001";
 
-/// `DESKTOP_API_URL` always wins, as in the Electron agent. Otherwise this
+/// Whether this build listens to the developer overrides: a debug build, or
+/// a release built with the `dev-overrides` feature for the e2e runs. A
+/// build that's handed out ignores them. Someone who installed it could
+/// otherwise stop every upload (`HIDAY_QUEUE_FLUSH_MS`), fake never being
+/// idle (`HIDAY_FAKE_IDLE_FILE`), space screenshots out, or point the
+/// device's token at another server (`DESKTOP_API_URL`). The app's hours
+/// feed payroll, and a variable a person can set must not change what
+/// reaches the server. Decided when it's built: the Electron agent asks
+/// whether it's packaged, which copying the files out of the package undoes.
+pub const DEV_OVERRIDES: bool = cfg!(any(debug_assertions, feature = "dev-overrides"));
+
+/// Every override `dev_env` reads. The logging switches (`HIDAY_DEBUG_*`)
+/// aren't among them: they change nothing that's sent.
+pub const DEV_OVERRIDE_NAMES: [&str; 15] = [
+    "DESKTOP_API_URL",
+    "HIDAY_URL_RESOLVER",
+    "HIDAY_UPDATE_CHANNEL",
+    "HIDAY_UPDATE_PUBLIC_KEY",
+    "HIDAY_UPDATE_FIRST_CHECK_MS",
+    "HIDAY_SCREENSHOT_INTERVAL_MS",
+    "HIDAY_RESOLVER_SLOW_MS",
+    "HIDAY_QUIT_DRAIN_LIMIT_MS",
+    "HIDAY_QUEUE_FLUSH_MS",
+    "HIDAY_IDLE_POLL_MS",
+    "HIDAY_FAKE_LOCK_FILE",
+    "HIDAY_FAKE_IDLE_FILE",
+    "HIDAY_DEBUG_PANIC_AFTER_MS",
+    "HIDAY_BACKLOG_WARNING_MS",
+    "HIDAY_ACTIVITY_SEGMENT_MS",
+];
+
+/// A developer override, where this build listens to them (`DEV_OVERRIDES`).
+pub fn dev_env(name: &str) -> Option<String> {
+    debug_assert!(DEV_OVERRIDE_NAMES.contains(&name), "{name} is not listed in DEV_OVERRIDE_NAMES");
+    if DEV_OVERRIDES { std::env::var(name).ok() } else { None }
+}
+
+pub fn dev_env_os(name: &str) -> Option<std::ffi::OsString> {
+    debug_assert!(DEV_OVERRIDE_NAMES.contains(&name), "{name} is not listed in DEV_OVERRIDE_NAMES");
+    if DEV_OVERRIDES { std::env::var_os(name) } else { None }
+}
+
+/// The overrides set in this environment that this build ignores, so the
+/// log says why one did nothing.
+pub fn ignored_dev_overrides() -> Vec<&'static str> {
+    if DEV_OVERRIDES {
+        return Vec::new();
+    }
+    DEV_OVERRIDE_NAMES.into_iter().filter(|n| std::env::var_os(n).is_some()).collect()
+}
+
+/// `DESKTOP_API_URL` wins where overrides count (`DEV_OVERRIDES`). Otherwise this
 /// spike talks to a local backend, release build or not: it has no
 /// activity capture yet, so it must never default to production
 /// (`https://api.hiday.io`). Restore the packaged → production
 /// default before shipping.
 pub fn api_base_url() -> String {
-    std::env::var("DESKTOP_API_URL").unwrap_or_else(|_| DEV_API_URL.to_owned())
+    dev_env("DESKTOP_API_URL").unwrap_or_else(|| DEV_API_URL.to_owned())
 }
 
 /// Per-user data directory (`~/.config/hiday` on Linux). Separate from the

@@ -39,7 +39,7 @@ pub struct Config {
 
 /// Both a channel and a key, or no updates at all.
 pub fn config() -> Option<Config> {
-    let pick = |env: &str, built_in: Option<&str>| std::env::var(env).ok().filter(|v| !v.is_empty()).or(built_in.map(str::to_owned));
+    let pick = |env: &str, built_in: Option<&str>| crate::dev_env(env).filter(|v| !v.is_empty()).or(built_in.map(str::to_owned));
     Some(Config { channel: pick("HIDAY_UPDATE_CHANNEL", CHANNEL)?, public_key: pick("HIDAY_UPDATE_PUBLIC_KEY", PUBLIC_KEY)? })
 }
 

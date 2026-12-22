@@ -484,7 +484,7 @@ mod linux {
         // the host has stopped waiting for it anyway.
         {
             let (latest, out, bus, last_focus) = (latest.clone(), out.clone(), bus.clone(), last_focus.clone());
-            let slow = std::env::var("HIDAY_RESOLVER_SLOW_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis);
+            let slow = crate::dev_env("HIDAY_RESOLVER_SLOW_MS").and_then(|v| v.parse().ok()).map(Duration::from_millis);
             std::thread::spawn(move || {
                 let mut bars = AddressBars::default();
                 loop {

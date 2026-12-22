@@ -5,6 +5,11 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# `docker/build-linux.sh build --release --features dev-overrides`: see
+# `hiday_core::dev_env`.
+dev-overrides = ["hiday-core/dev-overrides"]
+
 [dependencies]
 hiday-core = { path = "../core" }
 # Software renderer only, no OpenGL. With the GL renderer, a window hidden

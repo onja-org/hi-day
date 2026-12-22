@@ -15,7 +15,7 @@ pub fn default_url() -> &'static str {
 }
 
 fn env_override() -> Option<String> {
-    std::env::var("DESKTOP_API_URL").ok().filter(|v| !v.is_empty())
+    crate::dev_env("DESKTOP_API_URL").filter(|v| !v.is_empty())
 }
 
 pub fn remembered(data_dir: &Path) -> Option<String> {
@@ -177,7 +177,7 @@ mod tests {
     // login screen on a server that doesn't exist.
     #[test]
     fn saves_only_what_answers_and_resets_to_the_default() {
-        if std::env::var_os("DESKTOP_API_URL").is_some() {
+        if env_override().is_some() {
             return;
         }
         let dir = tempfile::tempdir().unwrap();

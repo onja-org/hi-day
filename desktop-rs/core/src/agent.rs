@@ -26,7 +26,7 @@ const URL_SYNC_INTERVAL: Duration = Duration::from_secs(30);
 /// The URL side-car: this same binary in `--resolver` mode, or — a test
 /// hook — whatever `HIDAY_URL_RESOLVER` names ("command arg arg").
 fn resolver_spawn_config() -> Option<SpawnConfig> {
-    if let Ok(spec) = std::env::var("HIDAY_URL_RESOLVER") {
+    if let Some(spec) = crate::dev_env("HIDAY_URL_RESOLVER") {
         let mut parts = spec.split_whitespace();
         let command = parts.next()?.into();
         return Some(SpawnConfig { command, args: parts.map(str::to_owned).collect() });
@@ -135,8 +135,7 @@ impl Agent {
 
         // The activity sampler, shared by its thread, the settings poll and
         // the power/quit paths.
-        let segment = std::env::var("HIDAY_ACTIVITY_SEGMENT_MS")
-            .ok()
+        let segment = crate::dev_env("HIDAY_ACTIVITY_SEGMENT_MS")
             .and_then(|v| v.parse().ok())
             .map(Duration::from_millis)
             .unwrap_or(crate::activity::SEGMENT);
@@ -242,7 +241,7 @@ impl Agent {
                 (stopped.clone(), settings.clone(), tracker.clone(), queue.clone(), owner.clone());
             #[cfg(target_os = "linux")]
             let data_dir = data_dir.to_path_buf();
-            let interval_override = std::env::var("HIDAY_SCREENSHOT_INTERVAL_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis);
+            let interval_override = crate::dev_env("HIDAY_SCREENSHOT_INTERVAL_MS").and_then(|v| v.parse().ok()).map(Duration::from_millis);
             std::thread::spawn(move || {
                 // Settled here, off the UI thread, before anyone asks.
                 #[cfg(target_os = "linux")]
@@ -405,8 +404,7 @@ impl Agent {
         // Upload tick.
         {
             let (stopped, queue) = (stopped.clone(), queue.clone());
-            let interval = std::env::var("HIDAY_QUEUE_FLUSH_MS")
-                .ok()
+            let interval = crate::dev_env("HIDAY_QUEUE_FLUSH_MS")
                 .and_then(|v| v.parse().ok())
                 .map(Duration::from_millis)
                 .unwrap_or(queue::DEFAULT_FLUSH_INTERVAL);

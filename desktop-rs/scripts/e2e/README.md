@@ -8,6 +8,14 @@ Drives the real binary over AT-SPI (Linux, a desktop session):
 4. Compare the on-screen clock with the server.
 5. Stop, then Sign out.
 
+The scripts set developer overrides (`HIDAY_IDLE_POLL_MS`, `HIDAY_FAKE_IDLE_FILE`, `DESKTOP_API_URL`, …). A release build ignores them unless it was built for testing, so build the binary they run with the feature:
+
+```bash
+docker/build-linux.sh build --release --features dev-overrides
+```
+
+`packaging/build-linux-packages.sh` rebuilds without it, so build again after packaging. A run against a build that ignores the overrides logs `ignored in this build (developer overrides): …`.
+
 ```bash
 # The backend running on :3001, then:
 export PGPASSWORD=…                         # local Postgres password

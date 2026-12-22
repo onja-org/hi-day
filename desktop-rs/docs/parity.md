@@ -31,7 +31,7 @@ Each row names Electron's spec files. Port their cases as Rust unit tests along 
 | Electron | What | Rust |
 |---|---|---|
 | 07be1229, 322df23c | **Sealed queue:** the offline queue is sealed (encrypted). A plain file that appears later is set aside. With no keyring it stays plain until a launch that can seal. | todo. Rust writes plain `pending-timer-ops.json`. |
-| 07be1229 | **Installed builds ignore dev overrides:** intervals, simulate-offline, API URL. | todo. `HIDAY_*` tuning, `HIDAY_DEBUG_POWER` and `DESKTOP_API_URL` are honoured in every build. |
+| 07be1229 | **Installed builds ignore dev overrides:** intervals, simulate-offline, API URL. | **done** (`dev_env`), decided at build time: a release ignores them unless built with `--features dev-overrides`, which the e2e runs use. Ignored ones are named in the log. The logging-only `HIDAY_DEBUG_*` switches stay on; `HIDAY_DEBUG_POWER`'s fake sleep signals are gated. |
 
 ## Uploads and getting attention
 

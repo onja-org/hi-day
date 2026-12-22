@@ -133,7 +133,7 @@ pub fn backlog_message(waiting_records: usize) -> String {
 /// The wait before warning; `HIDAY_BACKLOG_WARNING_MS` shortens it for
 /// tests (Electron's WM_BACKLOG_WARNING_MS).
 pub fn backlog_warning_after_ms() -> i64 {
-    std::env::var("HIDAY_BACKLOG_WARNING_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(BACKLOG_WARNING_AFTER_MS)
+    crate::dev_env("HIDAY_BACKLOG_WARNING_MS").and_then(|v| v.parse().ok()).unwrap_or(BACKLOG_WARNING_AFTER_MS)
 }
 
 /// `silent_for_ms`: since the server last answered; `None` when it never has.
