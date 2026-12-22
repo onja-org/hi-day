@@ -202,6 +202,9 @@ struct State {
     task_query: String,
     /// The project search box.
     project_query: String,
+    /// Minimised from the title bar's –: Wayland can't un-minimise a
+    /// window, so bringing it back maps it afresh (see show_window).
+    minimised: bool,
     /// When the server last answered a status refresh: the status bar's "Synced …".
     last_synced: Option<Instant>,
     /// When the task panel last opened: its rows appear right over the task
@@ -1750,6 +1753,12 @@ fn surface_screenshots_enabled() {
 fn show_window() {
     set_mode("full");
     let w = window();
+    // winit's un-minimise is a no-op on Wayland (the protocol has no such
+    // request), so a window minimised from the title bar comes back by
+    // being hidden and shown: a fresh map is never minimised.
+    if with_state(|s| std::mem::take(&mut s.minimised)) {
+        let _ = w.hide();
+    }
     let _ = w.show();
     w.window().set_minimized(false);
 }
@@ -2054,7 +2063,10 @@ fn main() -> Result<(), slint::PlatformError> {
         with_state(|s| s.project_query = query.to_string());
         render_projects();
     });
-    main_window.on_minimise(|| window().window().set_minimized(true));
+    main_window.on_minimise(|| {
+        with_state(|s| s.minimised = true);
+        window().window().set_minimized(true);
+    });
     main_window.on_task_search(|query| {
         with_state(|s| s.task_query = query.to_string());
         render_task_items();
