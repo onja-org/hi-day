@@ -1,0 +1,91 @@
+# Rust agent ↔ Electron parity
+
+This file tracks which Electron desktop changes the Rust agent has caught up with. It was last checked on 2026-12-22, against origin/main `4f6f1c6b`. The previous sync point was `674967fe`, and the Rust branch merged main on 2026-11-11.
+
+Status values: **done** (ported, or Rust does the same by construction) · **todo** (still to do) · **partial** · **n/a** · **blocked** (needs something we can't do from here).
+
+Each row names Electron's spec files. Port their cases as Rust unit tests along with the change.
+
+## Timer correctness and lost time
+
+| Electron | What | Rust |
+|---|---|---|
+| 9d26a2a4 (#238) | **Idle stops:** an idle stop is dated `max(input stopped, entry start)`. Immediate stops name their entry, with one retry without the id on a 400. The backend now refuses an unnamed stop dated before its entry's start with a 409. | todo: the clamp is missing and `stop_at`/`pause_durably` send no `entryId`. An auto-started timer's idle stop is **refused**. Spec: `idle-hold.spec.ts`. |
+| 349d021d | **Entries started offline:** a stop names the start's `localEntryId` and is renamed once the start lands. A refused start takes its stops with it. A stop whose start is gone is dropped. | todo. Spec: `pending-timer-ops.spec.ts` "stops for an entry started offline". |
+| 5b186d67 | **Late start answers:** a start's answer only counts as running if that start is still the running entry. | todo: replaying `[start, stop]` leaves the start marked running. Spec: "when the lid closes during a slow flush". |
+| 75846fa8 | **Stale status:** a status answer older than the device's last action is ignored. | partial: clicks bump `generation`, but flushes outside `status()` don't. |
+| 349d021d | **Refusals:** every refusal is reported exactly once. The notice lists each refusal with date and time and offers "Resume timer". | partial: refusals met through a click or a hold flush are only logged, and the notice has a single line. |
+| 349d021d | **Auto-subtract notice:** the "Timer stopped… idle time was not counted" notice stays until dismissed and raises the window. | partial: the notice fades and doesn't raise. |
+| fc722ba9 | **Server clock:** the offset is taken from the midpoint of `GET current` and persisted. It is used for every stamp, `running_seen_at` included. | partial: the offset isn't persisted or measured at the midpoint, and `running_seen_at` uses the raw clock. Spec: `server-clock.spec.ts`. |
+| 349d021d, 5e8d009a | **Sleep:** the entry stays open through sleep (`timerRunning` hold). On wake it carries on under the idle threshold, or under 2 min with handling off; otherwise it ends at the sleep with a named stop. A repeated signal within 5 s is ignored. | todo: Rust still stops at sleep and restarts on wake. Spec: `sleep-hold.spec.ts`. |
+| ed627441, 5e8d009a | **Stop `reason`:** sent on every stop or pause Hi Day makes (`idle`, `sleep`, `shutdown`, `app_quit`, `app_update`, `app_closed_unexpectedly`) and kept on queued stops. | todo. Spec: `pending-timer-ops.spec.ts`, `stop-reason.spec.ts`. |
+| ed627441 | **Reminder after Hi Day's stops:** the not-tracking reminder now also follows Hi Day's own stops and leads with why ("Your timer stopped at HH:MM because…"). `last-stop.json` keeps the stop. After an idle stop it offers "I was working, keep that time". | todo. Spec: `reminder-message.spec.ts`, `last-stop.spec.ts`. |
+| 5e8d009a | **Update restart:** an update restart keeps the entry open and writes `pendingAppStop`. The next launch says why it stopped (update, shutdown or crash). | todo. Spec: `app-stop.spec.ts`. |
+| 5e8d009a | **Auto-start gates:** no auto-start on a day a timer already ran. An `id:` boot reading against an `at:` one isn't a new boot. Any recovered timer blocks auto-start. | todo. Spec: `auto-start.spec.ts`. |
+| 15da4657 | **Crash handler:** it leaves the timer for crash recovery. | done: nothing pauses on a panic. |
+| 1d4f3361 | **Switch:** a switch that starts new tracking checks work-time limits (backend). | done: a 403 shows and changes nothing. |
+| c2617d35 | **Edited start:** a running entry's start edited on the web is followed. | done: every status poll replaces the entry. |
+
+## Anti-fraud
+
+| Electron | What | Rust |
+|---|---|---|
+| 07be1229, 322df23c | **Sealed queue:** the offline queue is sealed (encrypted). A plain file that appears later is set aside. With no keyring it stays plain until a launch that can seal. | todo. Rust writes plain `pending-timer-ops.json`. |
+| 07be1229 | **Installed builds ignore dev overrides:** intervals, simulate-offline, API URL. | todo. `HIDAY_*` tuning, `HIDAY_DEBUG_POWER` and `DESKTOP_API_URL` are honoured in every build. |
+
+## Uploads and getting attention
+
+| Electron | What | Rust |
+|---|---|---|
+| db97ba6c (#234) | **Backlog warning:** it never appears while the timer runs; it's checked when the timer stops. It shows in the window only, with a count. On quit it says "Saved for next time", except for power-event quits. Product decision 2026-12-07. | todo: Rust warns mid-work, notifies, and has no count and no quit state. |
+| db97ba6c | **Getting attention:** if the window is focused, nothing. Input in the last 60 s gives a notification. Otherwise the window is raised. Covers limit stops, the idle question, notices and the Projects banner. | partial. |
+| 7f67bdf0 | **Failed update download:** it must not crash-loop. | done: `Result` on its own thread. Small gap: no manual-download fallback. |
+
+## Robustness
+
+| Electron | What | Rust |
+|---|---|---|
+| 121f6e51 | **Corrupt databases:** a corrupt queue or URL database is deleted and recreated. Any other failure to open the URL database turns URL capture off until the next sign-in. | todo: a corrupt file stays corrupt forever, and URL start is retried every second. |
+| (Rust-only) | **Failed deletes:** a failed DELETE or `mark_synced` must stop draining. | todo: it can re-send the same batch in a tight loop on a full disk. |
+| 121f6e51, 397087d9 | **Crash relaunch:** relaunch on a crash, at most 3 in 60 s, then the "Hi Day keeps closing unexpectedly" dialog. | todo: a panic ends the app silently, or kills one worker thread. |
+| 32348699 | **X11 connection loss:** a lost X11 connection marks the window source down. | partial: BadWindow is safe, but a dead connection still reports Up. |
+| 349d021d | **Timer log:** `logs/timer.log` with JSON lines, rotated at 1 MB. | todo (diagnostics). |
+
+## Website (URL) capture
+
+| Electron | What | Rust |
+|---|---|---|
+| 926b6e7b | **Address bars only on the clock:** no address bar is read while the timer is stopped. A reading that lands after a stop is dropped. Starting the timer reads the front window at once. | todo (privacy). |
+| f088a0ca | **Bus retries:** the side-car keeps retrying the accessibility bus every 30 s and sends a fresh `ready`. It starts `at-spi-bus-launcher` when there's none. | todo: one attempt, then off for the side-car's life. |
+| f088a0ca | **Devices page diagnosis:** the on-machine diagnosis for the Devices page is capped at 500 characters. | todo: no cap, so an overlong detail gets the **whole heartbeat refused**. |
+| f088a0ca | **Abstract bus on 20.04:** reaching an abstract-socket bus on Ubuntu 20.04. | n/a: zbus handles it. Needs a live check on a real 20.04 session. |
+| 385f00f6 | **Offline cutoff:** URL capture stops at the 7-day offline cutoff. | done: every loop polls `capture_trusted()`. |
+| b29df924 | **Resolver restarts:** the resolver survives stop and start all day. | done: a new manager each time. Tiny orphan race in the backoff thread. |
+| 6bed79ac | **node:sqlite store** | n/a |
+| 308cee54 | **Windows publish folder:** empty it before publishing. | n/a: build-windows.sh copies the JSON files itself. |
+
+## Screenshots, input, display
+
+| Electron | What | Rust |
+|---|---|---|
+| ef106470 | **Wayland grant:** no screenshot while locked (logind `LockedHint` plus both ScreenSaver interfaces). One token per screen setup, dropped after 3 rejections in a row. The banner is re-checked when the screens change. | todo: one token, dropped on the first rejection. |
+| 56764730 | **Screen setup key:** from GNOME `DisplayConfig` (maker, model, serial), falling back to names and sizes. | todo. |
+| b77cffab | **Input counts:** keystrokes, clicks and mouse travel per activity period. A period not fully counted sends null. | todo: needs OS input hooks (XInput2, low-level hooks on Windows, CGEventTap on macOS; null on Wayland). Old servers answer 400 to the fields, so retry without them. |
+| 90fb5bf8 | **Scale changes:** the window stays usable after a screen-scale change. | check by hand: winit may already handle it. |
+
+## Backend contract
+
+The current backend refuses none of Rust's request shapes. Things to know:
+
+- **Unnamed stops:** see #238 above.
+- **Inactive membership:** a device session whose membership is no longer active gets a 401, and Rust signs out.
+- **Org choice at pairing (9c0a212d):** this happens in the browser, so the device flow is unchanged.
+- **App-event runs (9ef29760):** `sampleCount` on app-events is optional and lets a client send about 10× fewer rows. Electron doesn't send it either.
+- **Clock-ahead stops (2cde7b47):** a device stop dated in the future is now clamped to now.
+- **Old self-hosted servers:** these answer 400 (`forbidNonWhitelisted`) to any new field. Every new field needs a strip-and-retry, like `send_stop`'s.
+
+## Blocked here
+
+- Porting the Windows URL reader to Rust: it needs a real Windows machine with Chrome and Edge.
+- Real-machine Windows and macOS testing: `testing-windows-mac.md`.
+- Mac signing, where builds are hosted, the updater key and channel, and the Slint licence choice.
