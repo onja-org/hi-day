@@ -657,6 +657,10 @@ fn auto_start_if_due() {
 fn recover_interrupted_timer() {
     use hiday_core::recovery::Action;
     let Some(t) = tracker() else { return };
+    // Why the last process went, when it went by itself: said once.
+    if let Some(notice) = t.take_launch_notice() {
+        show_notice(hiday_core::app_stop::message(notice.reason, &hiday_core::last_stop::time_label(&notice.at, hiday_core::localtime::now())));
+    }
     let Some((action, recovered)) = t.take_recovery() else { return };
     if std::env::var_os("HIDAY_DEBUG_TIMER").is_some() {
         eprintln!("{} recovered timer: {action:?} after {} s", unix_now(), recovered.silent_for_ms / 1000);
@@ -669,7 +673,9 @@ fn recover_interrupted_timer() {
                 .map(|d| hiday_core::localtime::to_local(&d).format("%H:%M").to_string())
                 .unwrap_or_default();
             let w = window();
-            w.set_recovery_message(hiday_core::recovery::question(&at, recovered.silent_for_ms).into());
+            let (title, message) = hiday_core::app_stop::recovered_copy(t.went_away(), &at, recovered.silent_for_ms);
+            w.set_recovery_title(title.into());
+            w.set_recovery_message(message.into());
             with_state(|s| s.recovery = Some(recovered));
             show_window();
         }
@@ -1690,13 +1696,22 @@ fn quit_for(kind: QuitKind) {
         move || {
             // Capture stops first: nothing new is queued while it drains.
             stop_capture();
+            let restarting = matches!(kind, QuitKind::Person) && RESTART_AFTER_QUIT.load(Ordering::SeqCst);
+            if matches!(kind, QuitKind::SessionEnding) {
+                t.note_shutdown();
+            }
+            // An update restart keeps the entry open: the new version's
+            // crash recovery carries it on after the short gap.
+            let kept_open = restarting && t.prepare_update_restart();
             let reason = match kind {
                 QuitKind::SessionEnding => StopReason::Shutdown,
-                QuitKind::Person if RESTART_AFTER_QUIT.load(Ordering::SeqCst) => StopReason::AppUpdate,
+                QuitKind::Person if restarting => StopReason::AppUpdate,
                 QuitKind::Person => StopReason::AppQuit,
             };
-            if let Err(e) = t.pause_durably(at, reason) {
-                eprintln!("pause on quit failed: {}", e.message());
+            if !kept_open {
+                if let Err(e) = t.pause_durably(at, reason) {
+                    eprintln!("pause on quit failed: {}", e.message());
+                }
             }
             let unsent = |t: &Tracker| t.queued() + agent_unsent();
             if let Some(agent) = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
@@ -2018,6 +2033,7 @@ fn on_power_event(event: hiday_core::os::PowerEvent) {
         }
         PowerEvent::ShuttingDown => {
             stop_capture();
+            t.note_shutdown();
             if let Err(e) = t.pause_durably(at, StopReason::Shutdown) {
                 eprintln!("pause on shutdown failed: {}", e.message());
             }

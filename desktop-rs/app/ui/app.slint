@@ -898,6 +898,7 @@ export component AppWindow inherits Window {
     in property <bool> drain-left;
     callback drain-close();
     /// A timer a crash left running: the question about the gap.
+    in property <string> recovery-title: "Hi Day stopped unexpectedly";
     in property <string> recovery-message;
     callback recovery-keep();
     callback recovery-end();
@@ -2129,7 +2130,7 @@ export component AppWindow inherits Window {
 
     if root.recovery-message != "": Scrim {
         Card {
-            title: "Hi Day stopped unexpectedly";
+            title: root.recovery-title;
             CardText { text: root.recovery-message; }
             CardActions {
                 Button {

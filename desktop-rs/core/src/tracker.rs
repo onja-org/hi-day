@@ -259,6 +259,10 @@ pub struct Tracker {
     owner: String,
     /// A timer left running by a crash, read before anything overwrites it.
     recovered: Mutex<Option<crate::recovery::Recovered>>,
+    /// Why the last process went, when it went by itself (an update
+    /// restart, a shutdown): what recovery names an ended entry.
+    went_away: Option<crate::app_stop::WentAway>,
+    launch_notice: Mutex<Option<crate::app_stop::Notice>>,
     /// Refusals any replay met, until the next status hands them over.
     refusals: Mutex<Vec<RefusedOp>>,
     /// Held while a sleep is settled, so two can't send two stops.
@@ -313,7 +317,15 @@ impl Tracker {
         // the sleep hold knows better than crash recovery where it ended.
         let slept_open = IdleHoldStore::new(data_dir).load().is_some_and(|h| h.timer_running);
         let recovered = crate::recovery::recovered(&cached, local_now_ms() + offset).filter(|_| !slept_open);
+        // How the last process went, if it went by itself: said once.
+        let went_away = crate::app_stop::take(data_dir);
+        let launch_notice = crate::app_stop::launch_notice(
+            went_away.as_ref(),
+            recovered.as_ref().map(|r| (r, crate::recovery::action_for(r.silent_for_ms, crate::recovery::floor_ms(), crate::recovery::window_ms()))),
+        );
         Self {
+            went_away: went_away.map(|w| w.reason),
+            launch_notice: Mutex::new(launch_notice),
             owner,
             backoff: Mutex::default(),
             recovered: Mutex::new(recovered),
@@ -542,12 +554,43 @@ impl Tracker {
     /// "No, stop it there": the entry ends where the app was last alive.
     pub fn end_recovered(&self, recovered: &crate::recovery::Recovered) -> ApiResult<Settled> {
         let _guard = self.act();
-        let reason = StopReason::AppClosedUnexpectedly;
+        let reason = crate::app_stop::recovered_stop_reason(self.went_away);
         let settled = self.pending().stop_at(self.token(), &self.api, Some(&recovered.last_seen_at), Some(reason));
         if settled.is_ok() {
             self.remember_stop(reason, &recovered.last_seen_at, Some(&recovered.entry), None);
         }
         settled
+    }
+
+    /// What the last process going away left to say, once.
+    pub fn take_launch_notice(&self) -> Option<crate::app_stop::Notice> {
+        self.launch_notice.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    pub fn went_away(&self) -> Option<crate::app_stop::WentAway> {
+        self.went_away
+    }
+
+    /// "Restart to update" with a timer running: the entry stays open across
+    /// the restart (crash recovery picks it up, usually carrying on without
+    /// a word), and the next launch knows why it went. `false` when nothing
+    /// runs, so the quit goes on as usual.
+    pub fn prepare_update_restart(&self) -> bool {
+        let _guard = self.act();
+        if !self.pending().current().is_some_and(|e| e.paused_at.is_none()) {
+            return false;
+        }
+        // Fresh, so the gap recovery measures is the restart alone.
+        self.touch_running();
+        crate::app_stop::remember(&self.data_dir, &crate::app_stop::PendingAppStop { reason: crate::app_stop::WentAway::Update, at: crate::now_iso() });
+        true
+    }
+
+    /// The machine is going down with a timer running: the next launch says so.
+    pub fn note_shutdown(&self) {
+        if self.pending().current().is_some_and(|e| e.paused_at.is_none()) {
+            crate::app_stop::remember(&self.data_dir, &crate::app_stop::PendingAppStop { reason: crate::app_stop::WentAway::Shutdown, at: crate::now_iso() });
+        }
     }
 
     // --- Why Hi Day last stopped the timer ----------------------------------
@@ -1162,6 +1205,55 @@ mod sleep_tests {
             Some(PendingOp::Start { at, idle_seconds: Some(secs), project_id: Some(p), .. })
                 if *at == stop.at && (12 * 60..12 * 60 + 5).contains(secs) && p == "p1"), "{queued:?}");
         assert!(t.keep_since_stop().is_err(), "nothing left to keep");
+    }
+
+    fn relaunch(dir: &Path, t: Tracker) -> Tracker {
+        let session = t.session.clone();
+        drop(t);
+        Tracker::new("http://127.0.0.1:9", dir, session)
+    }
+
+    #[test]
+    fn an_update_restart_keeps_the_entry_open_and_the_next_launch_carries_it_on_without_a_word() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = offline_tracker(dir.path(), Some(IdleHandling::Flag));
+        assert!(t.prepare_update_restart());
+        assert_eq!(t.queued(), 0, "nothing stopped");
+        let t = relaunch(dir.path(), t);
+        assert_eq!(t.went_away(), Some(crate::app_stop::WentAway::Update));
+        assert_eq!(t.take_launch_notice(), None);
+        let (action, recovered) = t.take_recovery().expect("picked up");
+        assert_eq!((action, recovered.entry.id.as_str()), (crate::recovery::Action::Keep, "e1"));
+        // Had the gap been long, the stop would name the update, not a crash.
+        t.end_recovered(&recovered).unwrap();
+        assert!(matches!(t.pending().load().as_slice(), [PendingOp::Stop { reason: Some(r), .. }] if r == "app_update"));
+        assert_eq!(t.last_stop().map(|s| s.reason), Some(StopReason::AppUpdate));
+        // Said once.
+        let t = relaunch(dir.path(), t);
+        assert_eq!(t.went_away(), None);
+    }
+
+    #[test]
+    fn a_shutdown_is_said_at_the_next_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = offline_tracker(dir.path(), Some(IdleHandling::Flag));
+        t.note_shutdown();
+        t.pause_durably(local_now_ms(), StopReason::Shutdown).unwrap();
+        let t = relaunch(dir.path(), t);
+        assert!(t.take_recovery().is_none(), "the stop was written down");
+        assert!(matches!(t.take_launch_notice(), Some(crate::app_stop::Notice { reason: crate::app_stop::NoticeReason::Shutdown, .. })));
+        assert_eq!(t.take_launch_notice(), None);
+    }
+
+    #[test]
+    fn nothing_running_means_nothing_to_keep_open_or_explain() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = offline_tracker(dir.path(), Some(IdleHandling::Flag));
+        t.cache.update(|c| c.running_entry = None);
+        assert!(!t.prepare_update_restart());
+        t.note_shutdown();
+        let t = relaunch(dir.path(), t);
+        assert_eq!((t.went_away(), t.take_launch_notice()), (None, None));
     }
 
     #[test]

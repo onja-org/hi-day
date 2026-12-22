@@ -67,14 +67,6 @@ pub fn needs_reopening(server_answered: bool, server_running: bool) -> bool {
     server_answered && !server_running
 }
 
-/// What the prompt says.
-pub fn question(last_seen_local: &str, silent_for_ms: i64) -> String {
-    let minutes = (silent_for_ms as f64 / 60_000.0).round().max(1.0) as i64;
-    format!(
-        "Your timer was still running when Hi Day stopped, at {last_seen_local}. Were you still working for the {minutes} minute{} since then?",
-        if minutes == 1 { "" } else { "s" }
-    )
-}
 
 #[cfg(test)]
 mod tests {
@@ -115,7 +107,5 @@ mod tests {
         assert!(!needs_reopening(true, true));
         assert!(needs_reopening(true, false));
         assert!(!needs_reopening(false, false), "no answer: carry on as it is");
-        assert_eq!(question("09:50", 10 * 60_000), "Your timer was still running when Hi Day stopped, at 09:50. Were you still working for the 10 minutes since then?");
-        assert!(question("09:50", 20_000).contains("the 1 minute since"));
     }
 }

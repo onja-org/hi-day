@@ -4,6 +4,7 @@
 pub mod activity;
 pub mod autostart;
 pub mod agent;
+pub mod app_stop;
 #[cfg(target_os = "linux")]
 pub mod atspi;
 #[cfg(target_os = "linux")]
