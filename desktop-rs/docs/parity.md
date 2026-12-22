@@ -56,8 +56,8 @@ Each row names Electron's spec files. Port their cases as Rust unit tests along 
 | Electron | What | Rust |
 |---|---|---|
 | 926b6e7b | **Address bars only on the clock:** no address bar is read while the timer is stopped. A reading that lands after a stop is dropped. Starting the timer reads the front window at once. | **done** (`ed848665`) |
-| f088a0ca | **Bus retries:** the side-car keeps retrying the accessibility bus every 30 s and sends a fresh `ready`. It starts `at-spi-bus-launcher` when there's none. | todo: one attempt, then off for the side-car's life. |
-| f088a0ca | **Devices page diagnosis:** the on-machine diagnosis for the Devices page is capped at 500 characters. | partial: the 500-character cap is **done** (`ed848665`); the full diagnosis text is todo. |
+| f088a0ca | **Bus retries:** the side-car keeps retrying the accessibility bus every 30 s and sends a fresh `ready`. It starts `at-spi-bus-launcher` when there's none. | **done**: three start-up attempts, then one every 30 s (2 s after starting the launcher). A failure is reported only when its reason changes. |
+| f088a0ca | **Devices page diagnosis:** the on-machine diagnosis for the Devices page is capped at 500 characters. | **done** (`url::a11y_diagnosis`): Electron's headlines and fact line, with dpkg looked up for `hiday-rs`. The abstract-socket and stdio-bridge cases don't apply, since zbus opens abstract sockets itself. |
 | f088a0ca | **Abstract bus on 20.04:** reaching an abstract-socket bus on Ubuntu 20.04. | n/a: zbus handles it. Needs a live check on a real 20.04 session. |
 | 385f00f6 | **Offline cutoff:** URL capture stops at the 7-day offline cutoff. | done: every loop polls `capture_trusted()`. |
 | b29df924 | **Resolver restarts:** the resolver survives stop and start all day. | done: a new manager each time; the backoff thread's orphan race is closed. |

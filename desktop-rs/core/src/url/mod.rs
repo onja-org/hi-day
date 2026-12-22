@@ -3,6 +3,7 @@
 //! platform work only in side-car resolver processes; every reading
 //! carries `source` and `confidence`; private URLs never stored).
 
+pub mod a11y_diagnosis;
 pub mod capture;
 pub mod darwin;
 pub mod engine;

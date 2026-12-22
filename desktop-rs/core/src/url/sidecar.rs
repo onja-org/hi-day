@@ -265,19 +265,23 @@ mod linux {
         let connected = Arc::new(std::sync::atomic::AtomicBool::new(false));
         {
             let (out, latest, connected) = (out.clone(), latest.clone(), connected.clone());
-            std::thread::spawn(move || match connect_with_retry(&START_RETRY_DELAYS, std::thread::sleep) {
-                Ok((bus, signals)) => {
+            std::thread::spawn(move || {
+                let mut reporter = FailureReporter::default();
+                let connection = match connect_with_retry(&START_RETRY_DELAYS, std::thread::sleep) {
+                    Ok(connection) => Some(connection),
+                    Err(failure) => {
+                        reporter.report(&out, &failure);
+                        // Soon after starting the launcher, else at the usual pace.
+                        let first = if reporter.launcher_tried { Duration::from_secs(2) } else { BACKGROUND_RETRY };
+                        keep_connecting(first, BACKGROUND_RETRY, std::thread::sleep, &failure, || connect_with_retry(&[], std::thread::sleep), |f| {
+                            reporter.report(&out, f)
+                        })
+                        .inspect(|_| eprintln!("[linux-resolver] accessibility bus reached; website tracking is on"))
+                    }
+                };
+                if let Some((bus, signals)) = connection {
                     serve(out, latest, bus, signals);
                     connected.store(true, std::sync::atomic::Ordering::SeqCst);
-                }
-                Err(failure) => {
-                    eprintln!("[linux-resolver] accessibility unavailable: {failure:?}");
-                    send(&out, serde_json::json!({ "ev": "ready", "platform": "linux", "caps": ["focus"] }));
-                    let (code, detail) = match &failure {
-                        ConnectFailure::Registration => ("event-registration-failed", super::event_registration_failed_reason()),
-                        ConnectFailure::Bus(error) => ("a11y-bus-unavailable", super::bus_unavailable_reason(Some(error))),
-                    };
-                    send(&out, serde_json::json!({ "ev": "error", "code": code, "detail": detail }));
                 }
             });
         }
@@ -309,6 +313,81 @@ mod linux {
     /// one attempt made that a whole session without website tracking.
     /// Short and finite: after that it works or is genuinely missing.
     const START_RETRY_DELAYS: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(3), Duration::from_secs(6)];
+
+    /// How often to try again once the start-up attempts have failed.
+    /// Giving up after those left website tracking off until Hi Day was
+    /// restarted, however soon the cause went away: a login slower than ten
+    /// seconds, at-spi2-core installed by a `.deb` update moments later, the
+    /// launcher this side-car just started. Nobody restarts an app that looks
+    /// fine. One GetAddress call every 30 s costs nothing.
+    pub(super) const BACKGROUND_RETRY: Duration = Duration::from_secs(30);
+
+    /// Keeps trying until the bus answers; every failure goes to
+    /// `on_failure`. `None` when the registry refused the subscription,
+    /// which retrying can't change (`last` included).
+    pub(super) fn keep_connecting<T>(
+        first: Duration,
+        every: Duration,
+        wait: impl Fn(Duration),
+        last: &ConnectFailure,
+        mut attempt: impl FnMut() -> Result<T, ConnectFailure>,
+        mut on_failure: impl FnMut(&ConnectFailure),
+    ) -> Option<T> {
+        if matches!(last, ConnectFailure::Registration) {
+            return None;
+        }
+        let mut next = first;
+        loop {
+            wait(next);
+            next = every;
+            match attempt() {
+                Ok(connected) => return Some(connected),
+                Err(failure) => {
+                    on_failure(&failure);
+                    if matches!(failure, ConnectFailure::Registration) {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Says website tracking is off, and why: again only when the reason
+    /// changes. Starts the launcher once, when that's what's missing.
+    #[derive(Default)]
+    struct FailureReporter {
+        reported: Option<String>,
+        launcher_tried: bool,
+    }
+
+    impl FailureReporter {
+        fn report(&mut self, out: &Out, failure: &ConnectFailure) {
+            use crate::url::a11y_diagnosis as diagnosis;
+            let (code, detail, error) = match failure {
+                ConnectFailure::Registration => ("event-registration-failed", super::event_registration_failed_reason(), None),
+                ConnectFailure::Bus(error) => {
+                    let facts = diagnosis::read_system_facts();
+                    ("a11y-bus-unavailable", diagnosis::diagnose(error, &facts), Some((error, facts)))
+                }
+            };
+            if self.reported.as_deref() != Some(detail.as_str()) {
+                eprintln!("[linux-resolver] accessibility unavailable: {failure:?}");
+                eprintln!("[linux-resolver] {detail}");
+                if self.reported.is_none() {
+                    send(out, serde_json::json!({ "ev": "ready", "platform": "linux", "caps": ["focus"] }));
+                }
+                send(out, serde_json::json!({ "ev": "error", "code": code, "detail": detail }));
+                self.reported = Some(detail);
+            }
+            if let Some((error, facts)) = error.filter(|_| !self.launcher_tried) {
+                let launcher = diagnosis::find_launcher(&|p| p.exists());
+                if diagnosis::should_start_launcher(error, &facts, launcher) {
+                    self.launcher_tried = true;
+                    diagnosis::start_launcher(launcher.unwrap_or_default());
+                }
+            }
+        }
+    }
 
     #[derive(Debug)]
     pub(super) enum ConnectFailure {
@@ -428,31 +507,7 @@ mod linux {
     }
 }
 
-/// Why website tracking is off when the accessibility bus can't be used.
-/// Only an unknown `org.a11y.Bus` means at-spi2-core is missing (the name
-/// is activatable): that was once said for every failure, telling machines
-/// that had the package — or were started outside their session — to
-/// install it.
-pub fn bus_unavailable_reason(error: Option<&str>) -> String {
-    let error = error.unwrap_or_default();
-    let lower = error.to_lowercase();
-    if ["dbus_session_bus_address", "session bus", "enoent", "econnrefused", "connection refused", "no such file"].iter().any(|w| lower.contains(w)) {
-        return "The desktop session bus could not be reached, so website tracking is off. \
-                This usually means Hi Day was started outside your desktop session — \
-                quit it and open it again from your applications menu."
-            .into();
-    }
-    if !error.is_empty() && !error.contains("ServiceUnknown") && !error.contains("NameHasNoOwner") {
-        return format!(
-            "The accessibility service could not be reached, so website tracking is off. \
-             Sign out and back in; if it persists, report this: {error}"
-        );
-    }
-    "The accessibility service is not running, so website tracking is off. \
-     Install and start at-spi2-core (Debian/Ubuntu: `sudo apt install at-spi2-core`), \
-     then sign out and back in."
-        .into()
-}
+// Why the bus couldn't be used is worked out on the machine: `a11y_diagnosis`.
 
 pub fn event_registration_failed_reason() -> String {
     "The accessibility service did not accept this app as a listener for window changes, \
@@ -493,12 +548,34 @@ mod tests {
     }
 
     #[test]
-    fn each_bus_failure_gets_its_own_explanation() {
-        assert!(bus_unavailable_reason(Some("I/O error: No such file or directory (os error 2)")).starts_with("The desktop session bus could not be reached"));
-        assert!(bus_unavailable_reason(Some("org.freedesktop.DBus.Error.ServiceUnknown: The name org.a11y.Bus was not provided")).contains("sudo apt install at-spi2-core"));
-        assert!(bus_unavailable_reason(None).contains("sudo apt install at-spi2-core"));
-        let other = bus_unavailable_reason(Some("org.freedesktop.DBus.Error.AccessDenied: nope"));
-        assert!(other.starts_with("The accessibility service could not be reached") && other.ends_with("report this: org.freedesktop.DBus.Error.AccessDenied: nope"));
+    #[cfg(target_os = "linux")]
+    fn keeps_trying_every_thirty_seconds_until_the_bus_answers_but_not_past_a_refused_listener() {
+        use std::cell::{Cell, RefCell};
+        use std::time::Duration;
+        let waits = RefCell::new(Vec::new());
+        let tries = Cell::new(0);
+        let failures = Cell::new(0);
+        let missing = linux::ConnectFailure::Bus("ServiceUnknown".into());
+        let got = linux::keep_connecting(
+            Duration::from_secs(2),
+            linux::BACKGROUND_RETRY,
+            |d| waits.borrow_mut().push(d),
+            &missing,
+            || {
+                tries.set(tries.get() + 1);
+                if tries.get() < 3 { Err(linux::ConnectFailure::Bus("ServiceUnknown".into())) } else { Ok("bus") }
+            },
+            |_| failures.set(failures.get() + 1),
+        );
+        assert_eq!(got, Some("bus"));
+        assert_eq!(*waits.borrow(), vec![Duration::from_secs(2), Duration::from_secs(30), Duration::from_secs(30)]);
+        assert_eq!(failures.get(), 2);
+        // A refused listener is final, whether it came first or later.
+        let refused = linux::ConnectFailure::Registration;
+        assert_eq!(linux::keep_connecting(Duration::ZERO, Duration::ZERO, |_| {}, &refused, || -> Result<(), _> { panic!("not retried") }, |_| {}), None);
+        tries.set(0);
+        let gave_up = linux::keep_connecting(Duration::ZERO, Duration::ZERO, |_| {}, &missing, || -> Result<(), _> { Err(linux::ConnectFailure::Registration) }, |_| {});
+        assert_eq!(gave_up, None);
     }
 
     #[test]
