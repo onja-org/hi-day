@@ -126,6 +126,7 @@ describe('HoursCheckService', () => {
         periodStart: '2026-12-21',
         expectedSeconds: 8 * HOUR,
         workedSeconds: 5 * HOUR,
+        details: null,
       },
     ]);
     // The flag, then the "done" mark.

@@ -12,7 +12,8 @@ import type {
  * rules can be tested without a database; `HoursCheckService` feeds it.
  */
 
-export type SmartAlertKind = 'under_hours' | 'over_hours';
+export type SmartAlertKind = 'under_hours' | 'over_hours' | 'non_work';
+export type HoursAlertKind = Exclude<SmartAlertKind, 'non_work'>;
 export type CheckPeriod = 'daily' | 'weekly';
 
 /** What a person is expected to work, before any period is applied. */
@@ -91,7 +92,7 @@ export function inScope(
 export function activeHoursAlerts(
   settings: SmartAlertSettings,
   period: CheckPeriod,
-): { alert: SmartAlertKind; settings: HoursAlertSettings }[] {
+): { alert: HoursAlertKind; settings: HoursAlertSettings }[] {
   return [
     { alert: 'under_hours' as const, settings: settings.underHours },
     { alert: 'over_hours' as const, settings: settings.overHours },
@@ -124,7 +125,7 @@ export interface HoursCheckMember {
 
 export interface HoursFlag {
   membershipId: string;
-  alert: SmartAlertKind;
+  alert: HoursAlertKind;
   expectedSeconds: number;
   workedSeconds: number;
 }

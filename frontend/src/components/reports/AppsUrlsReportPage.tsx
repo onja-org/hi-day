@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { ErrorMessage } from "@/components/ErrorMessage";
 import { ExportButtons } from "@/components/ExportButtons";
 import { useAppsUrlsReportData } from "@/hooks/useAppsUrlsReportData";
@@ -13,6 +14,7 @@ import { useProjects } from "@/hooks/useProjects";
 import { useSavedReportPersist } from "@/hooks/useSavedReportPersist";
 import { useTimeActivityReportControls } from "@/hooks/useTimeActivityReportControls";
 import { APPS_URLS_GROUPINGS, appsUrlsColumns } from "@/lib/appsUrlsReportConfig";
+import { appsUrlsLinkSettings } from "@/lib/appsUrlsLinkSettings";
 import { appsUrlsRangeError } from "@/lib/appsUrlsRangeError";
 import { buildAppsUrlsRows } from "@/lib/buildAppsUrlsRows";
 import { buildReportTableAttachment } from "@/lib/buildReportTableAttachment";
@@ -55,8 +57,13 @@ const SAVED_GROUPINGS: Record<AppsUrlsGrouping, "day" | "project" | "member"> = 
 /** Reuses the Time and activity report's date and filter controls over the Activity tabs' app and website data. */
 export function AppsUrlsReportPage({ organisationId, savedReport }: AppsUrlsReportPageProps) {
   const organisationQuery = useCurrentOrganisation();
+  const searchParams = useSearchParams();
+  // A link (a smart alert email's) can open one person on one day.
+  const [linkSettings] = useState(() =>
+    appsUrlsLinkSettings({ membershipId: searchParams.get("membershipId"), date: searchParams.get("date") }),
+  );
   const { scope, setScope, preset, setPreset, filters, setFilters, setCustomDays, zone, range } =
-    useTimeActivityReportControls(savedReport?.settings, organisationQuery.data?.timezone);
+    useTimeActivityReportControls(savedReport?.settings ?? linkSettings, organisationQuery.data?.timezone);
   const [grouping, setGrouping] = useState<AppsUrlsGrouping>(
     () => APPS_URLS_GROUPINGS.find((option) => SAVED_GROUPINGS[option.value] === savedReport?.settings.grouping)?.value ?? "date",
   );

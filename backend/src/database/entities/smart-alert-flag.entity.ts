@@ -11,6 +11,7 @@ import type {
   CheckPeriod,
   SmartAlertKind,
 } from '../../smart-alerts/hours-check.util';
+import type { NonWorkFlagDetails } from '../../smart-alerts/non-work-check.util';
 import { Membership } from './membership.entity';
 import { Organisation } from './organisation.entity';
 
@@ -69,13 +70,20 @@ export class SmartAlertFlag {
   @Column({ type: 'varchar', length: 10 })
   periodStart: string;
 
-  /** What they were expected to work over the period. */
-  @Column({ type: 'integer' })
-  expectedSeconds: number;
+  /** Hours alerts: what they were expected to work over the period;
+   * `null` for a non-work flag. */
+  @Column({ type: 'integer', nullable: true })
+  expectedSeconds: number | null;
 
-  /** What they worked, counted the way reports count it. */
-  @Column({ type: 'integer' })
-  workedSeconds: number;
+  /** Hours alerts: what they worked, counted the way reports count it;
+   * `null` for a non-work flag. */
+  @Column({ type: 'integer', nullable: true })
+  workedSeconds: number | null;
+
+  /** Non-work flags: the non-work time, the day's app and site time, and
+   * the top non-work apps and websites. `null` for an hours flag. */
+  @Column({ type: 'jsonb', nullable: true })
+  details: NonWorkFlagDetails | null;
 
   @CreateDateColumn({ type: 'timestamptz' })
   createdAt: Date;

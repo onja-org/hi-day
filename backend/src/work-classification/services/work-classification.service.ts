@@ -19,7 +19,8 @@ import { SetWorkLabelDto, WorkLabelChoice } from '../dto/set-work-label.dto';
 import {
   APP_SAMPLE_SECONDS,
   labelKey,
-  splitWorkTime,
+  nonCoreBreakdown,
+  NonCoreItem,
   WorkLabels,
   WorkTimeSplit,
 } from '../work-classification.util';
@@ -146,6 +147,19 @@ export class WorkClassificationService {
     start: Date,
     end: Date,
   ): Promise<WorkTimeSplit> {
+    return (
+      await this.nonCoreForMember(organisationId, membershipId, start, end)
+    ).split;
+  }
+
+  /** `splitForMember`, plus the non-core apps and websites behind the
+   * non-core time, most time first. */
+  async nonCoreForMember(
+    organisationId: string,
+    membershipId: string,
+    start: Date,
+    end: Date,
+  ): Promise<{ split: WorkTimeSplit; nonCoreItems: NonCoreItem[] }> {
     const [runs, visits, entries, labels] = await Promise.all([
       this.appEvents.find({
         select: { appName: true, sampledAt: true, sampleCount: true },
@@ -178,7 +192,7 @@ export class WorkClassificationService {
     // One reading per sample: a merged run splits exactly as its samples
     // sent one by one would.
     const readings = expandAppEventSamples(runs, { start, end });
-    return splitWorkTime(readings, visits, entries, labels);
+    return nonCoreBreakdown(readings, visits, entries, labels);
   }
 
   private async labelsFor(organisationId: string): Promise<WorkLabels> {
