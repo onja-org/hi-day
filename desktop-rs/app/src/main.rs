@@ -2200,11 +2200,17 @@ fn main() -> Result<(), slint::PlatformError> {
             attributes.with_drag_and_drop(false)
         })
         .select()?;
+    // Started by the crash handler after it gave up relaunching.
+    if std::env::args().nth(1).as_deref() == Some(hiday_core::crash::CRASH_LOOP_ARG) {
+        return explain_crash_loop();
+    }
     // One agent per person: a second launch shows the first one's window
-    // and leaves — before it sweeps launchers or touches anything else.
+    // and leaves — before it sweeps launchers or touches anything else. A
+    // copy relaunched after a crash waits for the one it replaces to go.
     let instance = {
         use hiday_core::instance::{self, Claim};
-        match instance::claim(&instance::dir(&hiday_core::data_dir()), instance::SHOW) {
+        let wait = if std::env::var_os(hiday_core::crash::RELAUNCHED_ENV).is_some() { Duration::from_secs(10) } else { Duration::ZERO };
+        match instance::claim_waiting(&instance::dir(&hiday_core::data_dir()), instance::SHOW, wait) {
             Ok(Claim::Second) => {
                 eprintln!("Hi Day is already running: showing its window instead.");
                 std::process::exit(0);
@@ -2216,6 +2222,14 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         }
     };
+    // From here on a panic, on any thread, relaunches the app.
+    hiday_core::crash::install(hiday_core::data_dir());
+    if let Some(ms) = std::env::var("HIDAY_DEBUG_PANIC_AFTER_MS").ok().and_then(|v| v.parse().ok()) {
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(ms));
+            panic!("HIDAY_DEBUG_PANIC_AFTER_MS");
+        });
+    }
     // Start at login — only as an install, never as a build being worked on.
     // Only when asked for, while this is a preview beside Electron.
     hiday_core::autostart::sync_at_start(&hiday_core::data_dir(), std::env::var("HIDAY_LAUNCH_AT_LOGIN").is_ok_and(|v| v == "1"));
@@ -2225,7 +2239,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // before a sweep that wrote anything (a fresh install) were orphaned by
     // it: they're offered a restart, once.
     #[cfg(target_os = "linux")]
-    let restart_offer = std::panic::catch_unwind(|| {
+    let restart_offer = hiday_core::crash::catching(|| {
         use hiday_core::browsers;
         let env = browsers::Environment::from_process();
         let open_before = browsers::find_running(&env);
@@ -2532,6 +2546,26 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     }
     ran
+}
+
+/// The crash handler stopped relaunching after three crashes in a minute:
+/// exiting in silence left an app that had vanished for good, with nothing
+/// to say why or that it could be started again. "Try again" starts with a
+/// clean slate, so the count doesn't refuse it.
+fn explain_crash_loop() -> Result<(), slint::PlatformError> {
+    let dialog = CrashLoopWindow::new()?;
+    dialog.set_window_icon(window_icon());
+    dialog.on_try_again(|| {
+        hiday_core::crash::clear_history(&hiday_core::data_dir());
+        if let Err(e) = hiday_core::crash::relaunch(&[]) {
+            eprintln!("could not start again: {e}");
+        }
+        let _ = slint::quit_event_loop();
+    });
+    dialog.on_quit(|| {
+        let _ = slint::quit_event_loop();
+    });
+    dialog.run()
 }
 
 /// Set by "Restart to update": start the new version once this one is done.

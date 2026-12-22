@@ -47,7 +47,7 @@ Each row names Electron's spec files. Port their cases as Rust unit tests along 
 |---|---|---|
 | 121f6e51 | **Corrupt databases:** a corrupt queue or URL database is deleted and recreated. Any other failure to open the URL database turns URL capture off until the next sign-in. | **done**: a corrupt file is started afresh, and a URL capture that can't start stays off until the next sign-in. |
 | (Rust-only) | **Failed deletes:** a failed DELETE or `mark_synced` must stop draining. | **done**: the drain and the URL sync stop. |
-| 121f6e51, 397087d9 | **Crash relaunch:** relaunch on a crash, at most 3 in 60 s, then the "Hi Day keeps closing unexpectedly" dialog. | todo: a panic ends the app silently, or kills one worker thread. |
+| 121f6e51, 397087d9 | **Crash relaunch:** relaunch on a crash, at most 3 in 60 s, then the "Hi Day keeps closing unexpectedly" dialog. | **done** (`crash`): any panic, on any thread, relaunches once per process, using Electron's `crash-relaunch-history.json` and `$APPIMAGE` when set. The new copy waits up to 10 s for the lock. A fourth crash in a minute starts a `--crash-loop` copy that shows Electron's dialog, where "Try again" clears the history. Panics caught on purpose (the launcher sweep) are left alone. |
 | 32348699 | **X11 connection loss:** a lost X11 connection marks the window source down. | partial: BadWindow is safe, but a dead connection still reports Up. |
 | 349d021d | **Timer log:** `logs/timer.log` with JSON lines, rotated at 1 MB. | todo (diagnostics). |
 

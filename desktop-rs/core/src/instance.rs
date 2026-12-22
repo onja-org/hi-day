@@ -59,9 +59,22 @@ fn bind(dir: &Path) -> std::io::Result<Listener> {
 }
 
 pub fn claim(dir: &Path, message: &str) -> std::io::Result<Claim> {
+    claim_waiting(dir, message, std::time::Duration::ZERO)
+}
+
+/// As `claim`, but waits up to `wait` for the lock to come free first: a
+/// copy relaunched after a crash starts while the one it replaces is still
+/// exiting, and must take over rather than hand over to it.
+pub fn claim_waiting(dir: &Path, message: &str, wait: std::time::Duration) -> std::io::Result<Claim> {
     std::fs::create_dir_all(dir)?;
     let lock = File::options().create(true).truncate(false).write(true).open(dir.join("hiday.lock"))?;
-    match lock.try_lock() {
+    let until = std::time::Instant::now() + wait;
+    let mut taken = lock.try_lock();
+    while matches!(taken, Err(std::fs::TryLockError::WouldBlock)) && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        taken = lock.try_lock();
+    }
+    match taken {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => {
             // Best effort: the first may still be starting up its listener.

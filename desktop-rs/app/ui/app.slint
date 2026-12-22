@@ -734,6 +734,49 @@ export component AboutWindow inherits Window {
     }
 }
 
+/// After three crashes in a minute the app stops relaunching itself and
+/// says so. "Quit" exits without the usual stop: a timer left running is
+/// ended where Hi Day was last seen, by crash recovery at the next start or
+/// by the server once the device has been silent for half an hour.
+export component CrashLoopWindow inherits Window {
+    default-font-family: "Figtree";
+    default-font-size: 14px;
+    title: "Hi Day";
+    in property <image> window-icon;
+    icon: root.window-icon;
+    callback try-again();
+    callback quit();
+    width: 400px;
+    background: Theme.chalk;
+    init => { Palette.color-scheme = ColorScheme.light; }
+    VerticalLayout {
+        padding: 24px;
+        spacing: 12px;
+        Text {
+            text: "Hi Day keeps closing unexpectedly";
+            font-size: 18px;
+            font-weight: 800;
+            color: Theme.ink;
+            wrap: word-wrap;
+        }
+        Text {
+            text: "It crashed several times in a short while, so it has stopped restarting itself. Nothing you tracked is lost. If your timer was running and you don't start Hi Day again, it stops at the time Hi Day closed.";
+            color: Theme.ink;
+            wrap: word-wrap;
+        }
+        Text {
+            text: "If this keeps happening, please let us know.";
+            color: Theme.ink-muted;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            Button { text: "Try again"; kind: "primary"; clicked => { root.try-again(); } }
+            Button { text: "Quit"; kind: "secondary"; clicked => { root.quit(); } }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     default-font-family: "Figtree";
     default-font-size: 14px;
