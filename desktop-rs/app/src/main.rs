@@ -285,6 +285,15 @@ fn clear_error() {
     window().set_error(with_state(|s| s.blocked).unwrap_or("").into());
 }
 
+/// Hi Day ended the timer the person didn't stop: said until dismissed,
+/// since someone away comes back to it, and surfaced.
+fn show_stopped_notice(message: String) {
+    let w = window();
+    w.set_stopped_notice(message.clone().into());
+    set_mode("full");
+    get_attention("Timer stopped", &message);
+}
+
 fn show_notice(message: impl Into<SharedString>) {
     window().set_notice(message.into());
     with_state(|s| s.notice_until = Some(Instant::now() + NOTICE_DWELL));
@@ -435,7 +444,7 @@ fn apply_capture_settings(settings: &CaptureSettings) {
         if notice.is_some() {
             // The server ended the timer: the next reminder says so.
             with_tracker(|t| t.remember_server_stop(StopReason::AppNotAllowed), |_| {});
-            notify(notice.unwrap_or_default());
+            get_attention("Time tracking stopped", notice.unwrap_or_default());
             refresh_status();
         }
     }
@@ -554,7 +563,7 @@ fn reminder_tick() {
                 // The reminder says why now; the stopped notice saying it
                 // too would put the same sentence on screen twice.
                 if because.is_some() {
-                    w.set_notice("".into());
+                    w.set_stopped_notice("".into());
                 }
                 w.set_reminder(text.into());
                 w.set_reminder_can_start(!signed_out);
@@ -581,7 +590,9 @@ fn apply_status(status: Status, now_ms: i64, last_project: Option<(String, Optio
             w.set_stopped_title("Projects are now off".into());
             w.set_stopped_message("Your admin turned Projects off. Time is now tracked without a Project.".into());
         }
-        show_window();
+        // The card lives in the full window.
+        set_mode("full");
+        get_attention(&w.get_stopped_title(), &w.get_stopped_message());
     }
     let w = window();
     w.set_projects_enabled(status.projects_enabled);
@@ -659,7 +670,7 @@ fn recover_interrupted_timer() {
     let Some(t) = tracker() else { return };
     // Why the last process went, when it went by itself: said once.
     if let Some(notice) = t.take_launch_notice() {
-        show_notice(hiday_core::app_stop::message(notice.reason, &hiday_core::last_stop::time_label(&notice.at, hiday_core::localtime::now())));
+        show_stopped_notice(hiday_core::app_stop::message(notice.reason, &hiday_core::last_stop::time_label(&notice.at, hiday_core::localtime::now())));
     }
     let Some((action, recovered)) = t.take_recovery() else { return };
     if std::env::var_os("HIDAY_DEBUG_TIMER").is_some() {
@@ -712,8 +723,10 @@ fn show_limit_stop(limit: Option<hiday_core::api::LimitReached>) {
     window().set_stopped_action("Dismiss".into());
     window().set_stopped_title("Your timer has stopped".into());
     window().set_stopped_message(message.clone().into());
-    notify_titled("Time tracking stopped", &message);
-    show_window();
+    set_mode("full");
+    // Reaching someone working elsewhere is a notification, not the window
+    // taking over their screen.
+    get_attention("Time tracking stopped", &message);
 }
 
 /// The running entry began before the organisation's day did: it's split
@@ -851,10 +864,14 @@ fn render_timer() {
     w.set_clock_visible(visible);
     match (with_state(|s| std::mem::replace(&mut s.was_running, running)), running) {
         (true, false) => check_backlog(),
-        // Never while it runs: a warning left up from before goes.
-        (false, true) if w.get_backlog() != "" => {
-            w.set_backlog("".into());
-            with_state(|s| s.backlog_shown.clear());
+        (false, true) => {
+            // Running again, whoever started it: the stop it explained is over.
+            w.set_stopped_notice("".into());
+            // Never while it runs: a warning left up from before goes.
+            if w.get_backlog() != "" {
+                w.set_backlog("".into());
+                with_state(|s| s.backlog_shown.clear());
+            }
         }
         _ => {}
     }
@@ -1078,6 +1095,9 @@ fn show_hold(hold: IdleHold) {
         s.running = None;
     });
     render_timer();
+    // It waits in the window: someone already back at work elsewhere gets
+    // a notification rather than having the window take their focus.
+    get_attention("Were you working?", "Hi Day noticed you were away. Open it to keep or discard that time.");
 }
 
 fn hide_hold() {
@@ -1135,7 +1155,7 @@ fn check_idle() {
                                 s.untracked_since_ms = Some(chrono_now_ms());
                             });
                             render_timer();
-                            show_notice(format!("Timer stopped automatically after {} min idle.", idle_seconds / 60));
+                            show_stopped_notice(format!("Timer stopped automatically after {} min idle.", idle_seconds / 60));
                         }
                         Err(err) => handle_api_error(err),
                     });
@@ -1183,10 +1203,7 @@ fn show_hold_outcome(outcome: Option<HoldOutcome>, now_ms: i64) {
         Some(HoldOutcome::StayedStopped { away_seconds }) => {
             stopped_by_hold();
             hide_hold();
-            show_notice(format!(
-                "Timer stopped after {} min away; the idle time was not counted.",
-                away_seconds / 60
-            ));
+            show_stopped_notice(format!("Timer stopped after {} min away; the idle time was not counted.", away_seconds / 60));
         }
         Some(HoldOutcome::TrackingElsewhere { uncounted_seconds }) => {
             hide_hold();
@@ -1211,7 +1228,7 @@ fn stopped_by_hold() {
 /// computer went to sleep."
 fn stopped_for_sleep(at: &str) {
     stopped_by_hold();
-    show_notice(format!("Your timer stopped at {} when the computer went to sleep.", clock_time(at)));
+    show_stopped_notice(format!("Your timer stopped at {} when the computer went to sleep.", clock_time(at)));
 }
 
 /// When the last sleep and wake signals arrived, to drop repeats.
@@ -1871,18 +1888,36 @@ fn continue_to_session() {
 /// having a window pushed in front of what they're doing.
 const SURFACE_ACTIVE_SECONDS: u64 = 60;
 
-/// "Screenshot capture has been enabled by your admin" — a notification
-/// for someone busy, the window (with its grant card) for someone who
-/// isn't. Slint can't say whether the window has focus, so it's never
-/// assumed to be in front.
-fn surface_screenshots_enabled() {
-    background(hiday_core::os::idle_seconds, |idle| {
-        if idle.is_some_and(|s| s < SURFACE_ACTIVE_SECONDS) {
-            notify("Screenshot capture has been enabled by your admin.");
-        } else {
+/// The one place that knows how to get someone's attention (Electron's
+/// `getAttention`), so nothing takes over the screen while they work:
+/// nothing if they're already looking at Hi Day; otherwise a notification,
+/// first and always (on Wayland a background app can't raise itself); and
+/// the window brought forward too only if there's been no input for a
+/// minute. What it's about must already be in the window.
+fn get_attention(title: &str, body: &str) {
+    let w = window();
+    let in_front = w.window().is_visible() && !with_state(|s| s.minimised) && window_has_focus();
+    if in_front {
+        return;
+    }
+    let (title, body) = (title.to_owned(), body.to_owned());
+    background(hiday_core::os::idle_seconds, move |idle| {
+        notify_titled(&title, &body);
+        if !idle.is_some_and(|s| s < SURFACE_ACTIVE_SECONDS) {
             show_window();
         }
     });
+}
+
+fn window_has_focus() -> bool {
+    use slint::winit_030::WinitWindowAccessor;
+    window().window().with_winit_window(|w| w.has_focus()).unwrap_or(false)
+}
+
+/// "Screenshot capture has been enabled by your admin": its grant card is
+/// in the window.
+fn surface_screenshots_enabled() {
+    get_attention("Hi Day", "Screenshot capture has been enabled by your admin.");
 }
 
 /// Brings the window back from the tray, or from minimised — in full:
@@ -2503,13 +2538,7 @@ fn show_update(version: &str, ready: bool, link: Option<String>) {
     w.set_update_message(message.clone().into());
     w.set_update_action(if ready { "Restart" } else if link.is_some() { "Download" } else { "" }.into());
     with_state(|s| s.update_link = link);
-    background(hiday_core::os::idle_seconds, move |idle| {
-        if idle.is_some_and(|s| s < SURFACE_ACTIVE_SECONDS) {
-            notify(&message);
-        } else {
-            show_window();
-        }
-    });
+    get_attention("Hi Day", &message);
 }
 
 fn update_action() {

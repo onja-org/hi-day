@@ -880,6 +880,9 @@ export component AppWindow inherits Window {
     callback reminder-start();
     callback reminder-keep();
     callback reminder-dismiss();
+    /// Why Hi Day stopped the timer, until dismissed (a sleep, a shutdown,
+    /// idle): Electron's `stopped-notice`.
+    in-out property <string> stopped-notice;
     /// Unsent, with no answer from the server for a while.
     in property <string> backlog;
     /// A new version: ready to restart into, or available to download.
@@ -1271,6 +1274,19 @@ export component AppWindow inherits Window {
                 vertical-stretch: 1;
 
                 // The tracking view's banners, in Electron's order.
+                if root.stopped-notice != "": Inset {
+                    Banner {
+                        text: root.stopped-notice;
+                        BannerActions {
+                            Button {
+                                text: "Dismiss";
+                                kind: "ghost";
+                                small: true;
+                                clicked => { root.stopped-notice = ""; }
+                            }
+                        }
+                    }
+                }
                 if root.backlog != "": Inset {
                     Banner { text: root.backlog; }
                 }

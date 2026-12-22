@@ -38,7 +38,7 @@ Each row names Electron's spec files. Port their cases as Rust unit tests along 
 | Electron | What | Rust |
 |---|---|---|
 | db97ba6c (#234) | **Backlog warning:** it never appears while the timer runs; it's checked when the timer stops. It shows in the window only, with a count. On quit it says "Saved for next time", except for power-event quits. Product decision 2026-12-07. | **done** (`c6179dfb`). The warning is a banner only; Electron's focused-window dialog isn't ported. |
-| db97ba6c | **Getting attention:** if the window is focused, nothing. Input in the last 60 s gives a notification. Otherwise the window is raised. Covers limit stops, the idle question, notices and the Projects banner. | partial. |
+| db97ba6c | **Getting attention:** if the window is focused, nothing. Input in the last 60 s gives a notification. Otherwise the window is raised. Covers limit stops, the idle question, notices and the Projects banner. | **done** (`get_attention`), using winit's focus. Stop notices are a banner kept until dismissed. Not yet surfaced: a failed tray action ("Hi Day couldn't do that"). The reminder alert still always raises, as Electron's does. |
 | 7f67bdf0 | **Failed update download:** it must not crash-loop. | done: `Result` on its own thread. Small gap: no manual-download fallback. |
 
 ## Robustness
