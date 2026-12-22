@@ -55,6 +55,9 @@ echo "   before: $before; after: $(latest)"
 step "D. Back after more than 40 s: ended at the last sign of life without asking"
 killed=$(crash); wait_s 45; launch
 echo "   killed at $killed; asked: $(asked); entry: $(latest)"
+# Said, and still said once the status has been read again.
+wait_s 6; echo "   said: $(ui dump | grep -c "when Hi Day closed unexpectedly")"
+ui click "Dismiss" >/dev/null; echo "   after Dismiss: $(ui dump | grep -c "when Hi Day closed unexpectedly")"
 
 step "E. An ordinary quit (SIGTERM pauses) leaves nothing to ask about"
 ui click "Start timer" >/dev/null; wait_s 3; kill -TERM $pid; while kill -0 $pid 2>/dev/null; do wait_s 0.05; done; wait_s 10; launch

@@ -3,6 +3,12 @@ import sys, time, gi
 gi.require_version('Atspi', '2.0')
 from gi.repository import Atspi
 
+def role(n):
+    """The role's name, with newer AT-SPI's "button" read as the older
+    "push button" the scripts grep for."""
+    r = n.get_role_name()
+    return "push button" if r == "button" else r
+
 def app_for(pid):
     import os
     try:
@@ -34,12 +40,12 @@ def main():
     if cmd == "dump":
         for n, d in walk(app):
             name = n.get_name() or ""
-            role = n.get_role_name()
+            kind = role(n)
             states = n.get_state_set()
             extra = " [selected]" if states.contains(Atspi.StateType.SELECTED) else ""
-            extra += " [disabled]" if not states.contains(Atspi.StateType.ENABLED) and role == "push button" else ""
-            if name or role in ("frame", "window", "list", "list item", "push button"):
-                print("  " * d + f"{role}: {name!r}{extra}")
+            extra += " [disabled]" if not states.contains(Atspi.StateType.ENABLED) and kind == "push button" else ""
+            if name or kind in ("frame", "window", "list", "list item", "push button"):
+                print("  " * d + f"{kind}: {name!r}{extra}")
     elif cmd in ("click", "click-prefix"):
         target = sys.argv[3]
         matches = (lambda name: name.startswith(target)) if cmd == "click-prefix" else (lambda name: name == target)
@@ -48,7 +54,7 @@ def main():
         # reminder's "Start timer" over the timer's, the task panel's "Close"
         # over the title bar's).
         hits = [n for n, _ in walk(app)
-                if matches(n.get_name() or "") and n.get_role_name() in ("push button", "list item", "check box")
+                if matches(n.get_name() or "") and role(n) in ("push button", "list item", "check box")
                 and (n.get_action_iface() and n.get_action_iface().get_n_actions() > 0)]
         if not hits:
             sys.exit(f"no clickable {target!r}")
@@ -64,6 +70,6 @@ def main():
                     return
         sys.exit(f"no editable {target!r}")
     elif cmd == "texts":
-        print([n.get_name() for n, _ in walk(app) if n.get_role_name() in ("label", "text", "static") and n.get_name()])
+        print([n.get_name() for n, _ in walk(app) if role(n) in ("label", "text", "static") and n.get_name()])
 
 main()
