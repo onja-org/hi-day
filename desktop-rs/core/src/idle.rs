@@ -86,6 +86,10 @@ impl IdleHoldStore {
     }
 }
 
+pub fn ms_from_iso(iso: &str) -> Option<i64> {
+    ms(iso)
+}
+
 fn ms(iso: &str) -> Option<i64> {
     DateTime::parse_from_rfc3339(iso).ok().map(|d| d.timestamp_millis())
 }

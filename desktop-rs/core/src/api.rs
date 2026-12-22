@@ -138,8 +138,10 @@ impl CompletedTotals {
 
 /// Why Hi Day ended an entry when the person didn't: shown on the
 /// timesheet as "Stopped by Hi Day" (backend `STOP_REASONS`). The limit and
-/// allowed-apps reasons are stamped by the server itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// allowed-apps reasons are stamped by the server itself, and only named
+/// here so the reminder can say them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum StopReason {
     Idle,
     Sleep,
@@ -147,6 +149,9 @@ pub enum StopReason {
     AppQuit,
     AppUpdate,
     AppClosedUnexpectedly,
+    DailyLimit,
+    WeeklyLimit,
+    AppNotAllowed,
 }
 
 impl StopReason {
@@ -158,6 +163,9 @@ impl StopReason {
             StopReason::AppQuit => "app_quit",
             StopReason::AppUpdate => "app_update",
             StopReason::AppClosedUnexpectedly => "app_closed_unexpectedly",
+            StopReason::DailyLimit => "daily_limit",
+            StopReason::WeeklyLimit => "weekly_limit",
+            StopReason::AppNotAllowed => "app_not_allowed",
         }
     }
 }

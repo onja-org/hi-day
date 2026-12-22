@@ -219,9 +219,6 @@ struct State {
     /// Since when nothing has been tracked (local ms): restarted whenever
     /// the timer starts or stops, so stopping for lunch buys a full interval.
     untracked_since_ms: Option<i64>,
-    /// The agent ended the timer (idle, sleep), not the person: no reminder
-    /// about a stop they didn't make.
-    stopped_by_agent: bool,
     /// The backlog warning's text while it's up.
     backlog_shown: String,
     /// Whether the timer was running at the last render, to notice it stop.
@@ -436,9 +433,8 @@ fn apply_capture_settings(settings: &CaptureSettings) {
     if was != notice {
         clear_error();
         if notice.is_some() {
-            // The server ended the timer, not the person: no reminder to
-            // start one it would refuse.
-            with_state(|s| s.stopped_by_agent = true);
+            // The server ended the timer: the next reminder says so.
+            with_tracker(|t| t.remember_server_stop(StopReason::AppNotAllowed), |_| {});
             notify(notice.unwrap_or_default());
             refresh_status();
         }
@@ -514,10 +510,9 @@ fn reminder_tick() {
     background(hiday_core::os::idle_seconds, move |idle| {
         let now = chrono_now_ms();
         let since = with_state(|s| *s.untracked_since_ms.get_or_insert(now));
-        let (tracking, stopped_by_agent, holding, today) = with_state(|s| {
+        let (tracking, holding, today) = with_state(|s| {
             (
                 s.running.is_some(),
-                s.stopped_by_agent,
                 s.hold.is_some(),
                 timer::day_total(s.totals.as_ref(), s.running.as_ref()).map_or(0, |d| d.as_secs()),
             )
@@ -528,7 +523,6 @@ fn reminder_tick() {
             is_tracking: !signed_out && tracking,
             idle_seconds: idle.unwrap_or(0),
             since_ms: since,
-            stopped_by_agent,
             awaiting_idle_answer: holding,
         };
         if !hiday_core::reminder::should_remind(&input) {
@@ -540,10 +534,12 @@ fn reminder_tick() {
             return;
         }
         let untracked_minutes = (now - since) as f64 / 60_000.0;
+        // Why the timer stopped, when Hi Day stopped it: said first.
+        let last_stop = if signed_out { None } else { tracker().and_then(|t| t.last_stop()) };
         match settings.delivery {
             hiday_core::reminder::Delivery::Notification => notify_titled(
                 "Not tracking time",
-                if signed_out { "Open Hi Day and log in to start tracking." } else { "You're not tracking time." },
+                &if signed_out { "Open Hi Day and log in to start tracking.".to_owned() } else { hiday_core::last_stop::notification_body(last_stop.as_ref()) },
             ),
             hiday_core::reminder::Delivery::Alert => {
                 // One question at a time: over another, this one is dropped.
@@ -551,9 +547,18 @@ fn reminder_tick() {
                 if w.get_idle_prompt() || w.get_task_panel() || w.get_sign_out_warning() != "" || w.get_auto_started() != "" {
                     return;
                 }
-                let text = hiday_core::reminder::message(untracked_minutes, signed_out, settings.working_hours_per_day, today);
+                let because = last_stop
+                    .as_ref()
+                    .map(|stop| hiday_core::last_stop::message(stop, &hiday_core::last_stop::time_label(&stop.at, hiday_core::localtime::now())));
+                let text = hiday_core::reminder::message(untracked_minutes, signed_out, settings.working_hours_per_day, today, because.as_deref());
+                // The reminder says why now; the stopped notice saying it
+                // too would put the same sentence on screen twice.
+                if because.is_some() {
+                    w.set_notice("".into());
+                }
                 w.set_reminder(text.into());
                 w.set_reminder_can_start(!signed_out);
+                w.set_reminder_can_keep(last_stop.as_ref().is_some_and(hiday_core::last_stop::offers_keep));
                 show_window();
             }
         }
@@ -696,7 +701,8 @@ fn show_limit_stop(limit: Option<hiday_core::api::LimitReached>) {
     }
     let Some(limit) = limit else { return };
     let message = limit.message();
-    with_state(|s| s.stopped_by_agent = true);
+    let reason = if limit.kind == "weekly" { StopReason::WeeklyLimit } else { StopReason::DailyLimit };
+    with_tracker(move |t| t.remember_server_stop(reason), |_| {});
     window().set_stopped_action("Dismiss".into());
     window().set_stopped_title("Your timer has stopped".into());
     window().set_stopped_message(message.clone().into());
@@ -1120,7 +1126,6 @@ fn check_idle() {
                         Ok(Some(_)) => {
                             with_state(|s| {
                                 s.running = None;
-                                s.stopped_by_agent = true;
                                 s.untracked_since_ms = Some(chrono_now_ms());
                             });
                             render_timer();
@@ -1132,10 +1137,7 @@ fn check_idle() {
                 IdleAction::Hold { idle_seconds } => {
                     with_tracker(move |t| t.hold_at_timeout(idle_seconds), |result| match result {
                         Ok(None) => {}
-                        Ok(Some(hold)) => {
-                            with_state(|s| s.stopped_by_agent = true);
-                            show_hold(hold);
-                        }
+                        Ok(Some(hold)) => show_hold(hold),
                         Err(err) => handle_api_error(err),
                     });
                 }
@@ -1193,13 +1195,9 @@ fn show_hold_outcome(outcome: Option<HoldOutcome>, now_ms: i64) {
 }
 
 /// Settling a hold found the timer ended by Hi Day (a sleep past the
-/// idle limit): not by the person, so the reminder says why.
+/// idle limit); the tracker wrote down why, for the reminder.
 fn stopped_by_hold() {
-    with_state(|s| {
-        if s.running.take().is_some() {
-            s.stopped_by_agent = true;
-        }
-    });
+    with_state(|s| s.running = None);
     render_timer();
 }
 
@@ -1452,7 +1450,6 @@ fn run_timer_action(action: TimerAction, origin: Origin) {
                     let started = settled.entry.ended_at.is_none();
                     let was_queued = settled.queued;
                     let name = with_state(|s| {
-                        s.stopped_by_agent = false;
                         s.untracked_since_ms = Some(chrono_now_ms());
                         // The entry that just ended is finished time now: on
                         // the day's totals until the server's own arrive.
@@ -2014,11 +2011,7 @@ fn on_power_event(event: hiday_core::os::PowerEvent) {
             if let hiday_core::tracker::SleepOutcome::Paused { at } = outcome {
                 *STOPPED_FOR_SLEEP_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(at);
                 let _ = slint::invoke_from_event_loop(|| {
-                    with_state(|s| {
-                        if s.running.take().is_some() {
-                            s.stopped_by_agent = true;
-                        }
-                    });
+                    with_state(|s| s.running = None);
                     render_timer();
                 });
             }
@@ -2183,6 +2176,13 @@ fn main() -> Result<(), slint::PlatformError> {
     main_window.on_recovery_end(|| answer_recovery(false));
     main_window.on_update_clicked(update_action);
     main_window.on_reminder_dismiss(|| window().set_reminder("".into()));
+    main_window.on_reminder_keep(|| {
+        window().set_reminder("".into());
+        with_tracker(|t| t.keep_since_stop(), |result| match result {
+            Ok(_) => refresh_status(),
+            Err(err) => handle_api_error(err),
+        });
+    });
     main_window.on_reminder_start(|| {
         window().set_reminder("".into());
         if with_state(|s| s.running.is_none()) {

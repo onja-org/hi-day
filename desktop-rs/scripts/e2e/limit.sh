@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # A work-time limit reached while the timer runs (the server stops it and
 # reports limitReached): the "Your timer has stopped" card and a
-# notification, said once — and no "not tracking" reminder after it, since
-# it was the agent's stop, not the person's. The organisation's daily limit
+# notification, said once. The "not tracking" reminder that follows leads
+# with why ("…when you reached your daily work-time limit"), as Electron's
+# does, and offers no "keep that time". The organisation's daily limit
 # is set 45 s above what's tracked today, and restored on exit. Same env as
 # e2e.sh; see README.md.
 set -u
@@ -40,6 +41,6 @@ echo "   'Time tracking stopped' notifications: $(grep -c 'Time tracking stopped
 ui click "Dismiss" >/dev/null; wait_s 40
 echo "   said again after Dismiss: $(ui dump | grep -c 'Your timer has stopped')"
 
-step "No reminder to start a timer the server would refuse (interval 1 min)"
-echo "   reminders: $(ui dump | grep -c "You.re not tracking time") card, $(grep -c 'Not tracking time' "$OUT/notify.log") notifications"
+step "The reminder after it says why (interval 1 min)"
+echo "   reminder card: $(ui dump | grep -c "You.re not tracking time"); says the limit: $(ui dump | grep -c "when you reached your daily work-time limit"); offers keep (want 0): $(ui dump | grep -c "keep that time")"
 ui click "Account menu" >/dev/null; ui click "Sign out" >/dev/null; wait_s 3

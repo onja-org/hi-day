@@ -16,6 +16,7 @@ pub mod device;
 pub mod idle;
 pub mod localtime;
 pub mod instance;
+pub mod last_stop;
 pub mod os;
 pub mod pending;
 pub mod power_on;

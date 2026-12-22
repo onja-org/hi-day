@@ -41,16 +41,16 @@ pub struct Input {
     pub now_ms: i64,
     pub is_tracking: bool,
     pub idle_seconds: u64,
-    /// Since when nothing has been tracked (or the last reminder).
+    /// Since when nothing has been tracked (or the last reminder). A stop
+    /// Hi Day made no longer silences it: the reminder says why instead
+    /// (`last_stop`), since silence left people sure the app stops itself.
     pub since_ms: i64,
-    /// The agent stopped it (idle, sleep, a limit): not the person's stop.
-    pub stopped_by_agent: bool,
     pub awaiting_idle_answer: bool,
 }
 
 pub fn should_remind(input: &Input) -> bool {
     let Some(settings) = input.settings else { return false };
-    if settings.interval_minutes == 0 || input.is_tracking || input.stopped_by_agent || input.awaiting_idle_answer {
+    if settings.interval_minutes == 0 || input.is_tracking || input.awaiting_idle_answer {
         return false;
     }
     if input.idle_seconds > PRESENCE_IDLE_LIMIT_SECONDS {
@@ -78,14 +78,16 @@ fn describe(minutes: f64) -> String {
     }
 }
 
-/// The alert's wording: what was untracked, what's left of the day, and
-/// for someone signed out, how to start.
-pub fn message(untracked_minutes: f64, signed_out: bool, working_hours_per_day: f64, tracked_today_seconds: u64) -> String {
-    let mut lines = vec![if tracked_today_seconds > 0 {
+/// The alert's wording: why Hi Day stopped the timer when it did
+/// (`stopped_because`, from `last_stop::message`), what was untracked,
+/// what's left of the day, and for someone signed out, how to start.
+pub fn message(untracked_minutes: f64, signed_out: bool, working_hours_per_day: f64, tracked_today_seconds: u64, stopped_because: Option<&str>) -> String {
+    let mut lines: Vec<String> = stopped_because.map(str::to_owned).into_iter().collect();
+    lines.push(if tracked_today_seconds > 0 {
         format!("You have not tracked time in {}.", describe(untracked_minutes))
     } else {
         "You have not tracked any time today.".to_owned()
-    }];
+    });
     let remaining = working_hours_per_day * 60.0 - tracked_today_seconds as f64 / 60.0;
     if remaining > 0.0 {
         lines.push(format!("There are {} remaining in your work day.", describe(remaining)));
@@ -165,7 +167,6 @@ mod tests {
             is_tracking: false,
             idle_seconds: 0,
             since_ms: 0,
-            stopped_by_agent: false,
             awaiting_idle_answer: false,
         }
     }
@@ -177,9 +178,8 @@ mod tests {
     }
 
     #[test]
-    fn stays_quiet_when_tracking_agent_stopped_asking_away_off_or_unknown() {
+    fn stays_quiet_when_tracking_asking_away_off_or_unknown() {
         assert!(!should_remind(&Input { is_tracking: true, ..input() }));
-        assert!(!should_remind(&Input { stopped_by_agent: true, ..input() }), "a stop the person didn't make");
         assert!(!should_remind(&Input { awaiting_idle_answer: true, ..input() }));
         assert!(!should_remind(&Input { idle_seconds: PRESENCE_IDLE_LIMIT_SECONDS + 1, ..input() }), "nobody at the machine");
         assert!(!should_remind(&Input { settings: Some(Settings { interval_minutes: 0, ..Settings::default() }), ..input() }));
@@ -197,12 +197,16 @@ mod tests {
 
     #[test]
     fn says_what_was_missed_and_what_is_left() {
-        assert_eq!(message(30.0, false, 8.0, 0), "You have not tracked any time today.\n\nThere are 8 hours remaining in your work day.");
+        assert_eq!(message(30.0, false, 8.0, 0, None), "You have not tracked any time today.\n\nThere are 8 hours remaining in your work day.");
         assert_eq!(
-            message(61.0, false, 8.0, 2 * 3600 + 30 * 60),
+            message(61.0, false, 8.0, 2 * 3600 + 30 * 60, None),
             "You have not tracked time in 1 hour, 1 minute.\n\nThere are 5 hours, 30 minutes remaining in your work day."
         );
-        assert!(message(10.0, true, 8.0, 9 * 3600).ends_with("You have not tracked time in 10 minutes.\n\nOpen Hi Day and log in to start tracking."));
+        assert_eq!(
+            message(25.0, false, 8.0, 3600, Some("Your timer stopped at 10:05 when the computer went to sleep.")),
+            "Your timer stopped at 10:05 when the computer went to sleep.\n\nYou have not tracked time in 25 minutes.\n\nThere are 7 hours remaining in your work day."
+        );
+        assert!(message(10.0, true, 8.0, 9 * 3600, None).ends_with("You have not tracked time in 10 minutes.\n\nOpen Hi Day and log in to start tracking."));
     }
 
     #[test]

@@ -542,7 +542,70 @@ impl Tracker {
     /// "No, stop it there": the entry ends where the app was last alive.
     pub fn end_recovered(&self, recovered: &crate::recovery::Recovered) -> ApiResult<Settled> {
         let _guard = self.act();
-        self.pending().stop_at(self.token(), &self.api, Some(&recovered.last_seen_at), Some(StopReason::AppClosedUnexpectedly))
+        let reason = StopReason::AppClosedUnexpectedly;
+        let settled = self.pending().stop_at(self.token(), &self.api, Some(&recovered.last_seen_at), Some(reason));
+        if settled.is_ok() {
+            self.remember_stop(reason, &recovered.last_seen_at, Some(&recovered.entry), None);
+        }
+        settled
+    }
+
+    // --- Why Hi Day last stopped the timer ----------------------------------
+
+    /// Written as Hi Day ends the timer itself, for the reminder to say.
+    fn remember_stop(&self, reason: StopReason, at: &str, tracking: Option<&TimeEntry>, idle_minutes: Option<u32>) {
+        crate::last_stop::save(
+            &self.data_dir,
+            &crate::last_stop::LastStop {
+                reason,
+                at: at.to_owned(),
+                idle_minutes,
+                project_id: tracking.and_then(|e| e.project_id.clone()),
+                task_id: tracking.and_then(|e| e.task_id.clone()),
+            },
+        );
+    }
+
+    /// The server ended it (a work-time limit, the allowed-apps setting).
+    pub fn remember_server_stop(&self, reason: StopReason) {
+        self.remember_stop(reason, &self.now_iso(), None, None);
+    }
+
+    pub fn last_stop(&self) -> Option<crate::last_stop::LastStop> {
+        crate::last_stop::load(&self.data_dir)
+    }
+
+    /// The timer runs again, or the person stopped it: what stopped the last
+    /// one is settled.
+    fn forget_stop(&self) {
+        crate::last_stop::clear(&self.data_dir);
+    }
+
+    fn idle_stopped(&self, at: &str, tracking: Option<&TimeEntry>) {
+        let minutes = idle::ms_from_iso(at).map(|at_ms| crate::last_stop::idle_minutes(at_ms, self.now_ms()));
+        self.remember_stop(StopReason::Idle, at, tracking, minutes);
+    }
+
+    /// "I was working, keep that time": starts again from where the idle
+    /// stop ended the entry, on the same work, with the whole gap sent as
+    /// idle time kept (the flag an idle Keep sets, which admins see).
+    pub fn keep_since_stop(&self) -> ApiResult<Settled> {
+        let stop = self.last_stop().filter(crate::last_stop::offers_keep);
+        let Some(stop) = stop else {
+            return Err(ApiError::Http { status: 0, message: "Nothing is waiting to be kept.".into() });
+        };
+        let idle_seconds = idle::ms_from_iso(&stop.at).map(|at| ((self.now_ms() - at) / 1000).max(0) as u64);
+        let _guard = self.act();
+        let settled = self.pending().start(self.token(), stop.project_id.as_deref(), stop.task_id.as_deref(), &self.api, Some(&stop.at), idle_seconds);
+        self.started(&settled);
+        settled
+    }
+
+    fn started(&self, settled: &ApiResult<Settled>) {
+        if settled.is_ok() {
+            self.forget_stop();
+        }
+        self.remember_project(settled);
     }
 
     /// "Yes, keep tracking": usually nothing. If the server already closed
@@ -610,7 +673,7 @@ impl Tracker {
     pub fn start(&self, project_id: Option<&str>, task_id: Option<&str>, started_at: Option<&str>) -> ApiResult<Settled> {
         let _guard = self.act();
         let settled = self.pending().start(self.token(), project_id, task_id, &self.api, started_at, None);
-        self.remember_project(&settled);
+        self.started(&settled);
         settled
     }
 
@@ -619,7 +682,7 @@ impl Tracker {
     pub fn switch_to(&self, project_id: Option<&str>, task_id: Option<&str>) -> ApiResult<Settled> {
         let _guard = self.act();
         let settled = self.pending().switch_to(self.token(), project_id, task_id, &self.api);
-        self.remember_project(&settled);
+        self.started(&settled);
         settled
     }
 
@@ -630,8 +693,10 @@ impl Tracker {
         self.pending().split_running(self.token(), &self.api)
     }
 
+    /// The person's own stop.
     pub fn stop(&self) -> ApiResult<Settled> {
         let _guard = self.act();
+        self.forget_stop();
         self.pending().stop_at(self.token(), &self.api, None, None)
     }
 
@@ -640,6 +705,11 @@ impl Tracker {
     pub fn pause_durably(&self, at_local_ms: i64, reason: StopReason) -> ApiResult<Settled> {
         let _guard = self.act();
         let pending = self.pending_at(at_local_ms);
+        // Written before the network, as the stop itself is: this runs as
+        // the process or the machine goes away.
+        if let Some(running) = pending.current().filter(|e| e.paused_at.is_none()) {
+            self.remember_stop(reason, &idle::iso_from_ms(at_local_ms + self.server_offset_ms.load(Ordering::Relaxed)), Some(&running), None);
+        }
         // Somebody quitting is asking for one last try, backoff or not.
         pending.retry_now();
         pending.pause_durably(self.token(), &self.parting_api, None, Some(reason))
@@ -724,7 +794,11 @@ impl Tracker {
             return Ok(None);
         }
         let at = self.input_stopped_iso(idle_seconds);
-        self.pending().stop_at(self.token(), &self.api, Some(&at), Some(StopReason::Idle)).map(Some)
+        let pending = self.pending();
+        let before = pending.current();
+        let settled = pending.stop_at(self.token(), &self.api, Some(&at), Some(StopReason::Idle))?;
+        self.idle_stopped(&not_before_start(&at, before.as_ref()), before.as_ref());
+        Ok(Some(settled))
     }
 
     /// `flag`: the hold is written first, so the stop that empties the timer
@@ -742,8 +816,8 @@ impl Tracker {
         // from before a timer that started itself.
         let idle_started_at = not_before_start(&self.input_stopped_iso(idle_seconds), Some(&running));
         let hold = IdleHold {
-            project_id: running.project_id,
-            task_id: running.task_id,
+            project_id: running.project_id.clone(),
+            task_id: running.task_id.clone(),
             idle_started_at,
             returned_at: None,
             reason: HoldReason::Timeout,
@@ -751,7 +825,10 @@ impl Tracker {
         };
         self.holds.save(&hold);
         match pending.stop_at(self.token(), &self.api, Some(&hold.idle_started_at), Some(StopReason::Idle)) {
-            Ok(_) => Ok(Some(hold)),
+            Ok(_) => {
+                self.idle_stopped(&hold.idle_started_at, Some(&running));
+                Ok(Some(hold))
+            }
             Err(e) => {
                 self.holds.clear();
                 Err(e)
@@ -829,6 +906,9 @@ impl Tracker {
                 {
                     let _guard = self.act();
                     let pending = self.pending();
+                    if let Some(running) = pending.current() {
+                        self.remember_stop(StopReason::Sleep, &hold.idle_started_at, Some(&running), None);
+                    }
                     pending.retry_now();
                     if let Err(e) = pending.pause_durably(self.token(), &self.parting_api, Some(&hold.idle_started_at), Some(StopReason::Sleep)) {
                         eprintln!("stop after sleep failed: {}", e.message());
@@ -943,6 +1023,7 @@ impl Tracker {
             idle_seconds,
         )?;
         self.holds.clear();
+        self.forget_stop();
         Ok(settled)
     }
 
@@ -961,6 +1042,8 @@ impl Tracker {
         self.api.logout(self.token());
         self.cache.clear();
         self.holds.clear();
+        // The signed-out reminder is about logging back in, not any stop.
+        self.forget_stop();
         // Queued timer changes stay: they're this person's hours, stamped
         // with them, and replay at their next sign-in here.
     }
@@ -1037,6 +1120,48 @@ mod sleep_tests {
         assert!(matches!(queued.as_slice(),
             [PendingOp::Stop { at, entry_id: Some(e), reason: Some(r), .. }] if *at == slept_at && e == "e1" && r == "sleep"), "{queued:?}");
         assert!(!t.is_tracking());
+    }
+
+    #[test]
+    fn a_stop_hi_day_makes_is_written_down_for_the_reminder_and_the_persons_own_clears_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = offline_tracker(dir.path(), Some(IdleHandling::Off));
+        let slept_ms = local_now_ms() - 10 * MINUTE;
+        t.hold_for_sleep(slept_ms);
+        t.settle_hold();
+        let stop = t.last_stop().expect("written");
+        assert_eq!((stop.reason, stop.at.as_str(), stop.project_id.as_deref()), (StopReason::Sleep, idle::iso_from_ms(slept_ms).as_str(), Some("p1")));
+        assert!(!crate::last_stop::offers_keep(&stop), "a sleep wasn't work Hi Day saw");
+        // Started again (offline, queued): settled.
+        t.start(Some("p1"), None, None).unwrap();
+        assert_eq!(t.last_stop(), None);
+        // A quit names itself, written before the network.
+        t.pause_durably(local_now_ms(), StopReason::AppQuit).unwrap();
+        assert_eq!(t.last_stop().map(|s| s.reason), Some(StopReason::AppQuit));
+        // Nothing running: a second quit leaves the first reason.
+        let _ = t.pause_durably(local_now_ms(), StopReason::Shutdown);
+        assert_eq!(t.last_stop().map(|s| s.reason), Some(StopReason::AppQuit));
+        t.start(Some("p1"), None, None).unwrap();
+        t.pause_durably(local_now_ms(), StopReason::Shutdown).unwrap();
+        t.stop().ok();
+        assert_eq!(t.last_stop(), None, "the person's stop speaks for itself");
+    }
+
+    #[test]
+    fn an_idle_stop_can_be_kept_from_the_reminder_with_the_gap_as_idle_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = offline_tracker(dir.path(), Some(IdleHandling::AutoSubtract));
+        t.auto_stop(12 * 60).unwrap().expect("stopped");
+        let stop = t.last_stop().expect("written");
+        assert_eq!((stop.reason, stop.idle_minutes), (StopReason::Idle, Some(12)));
+        assert!(crate::last_stop::offers_keep(&stop));
+        t.keep_since_stop().unwrap();
+        assert_eq!(t.last_stop(), None);
+        let queued = t.pending().load();
+        assert!(matches!(queued.last(),
+            Some(PendingOp::Start { at, idle_seconds: Some(secs), project_id: Some(p), .. })
+                if *at == stop.at && (12 * 60..12 * 60 + 5).contains(secs) && p == "p1"), "{queued:?}");
+        assert!(t.keep_since_stop().is_err(), "nothing left to keep");
     }
 
     #[test]

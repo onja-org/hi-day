@@ -875,7 +875,10 @@ export component AppWindow inherits Window {
     /// Not tracking time: what the reminder says, while it's up.
     in property <string> reminder;
     in property <bool> reminder-can-start: true;
+    /// After an idle stop: "I was working, keep that time".
+    in property <bool> reminder-can-keep;
     callback reminder-start();
+    callback reminder-keep();
     callback reminder-dismiss();
     /// Unsent, with no answer from the server for a while.
     in property <string> backlog;
@@ -2018,8 +2021,13 @@ export component AppWindow inherits Window {
             title: "You’re not tracking time";
             CardText { text: root.reminder; centred: true; }
             CardActions {
+                if root.reminder-can-keep: Button {
+                    text: "I was working, keep that time";
+                    clicked => { root.reminder-keep(); }
+                }
                 if root.reminder-can-start: Button {
                     text: "Start timer";
+                    kind: root.reminder-can-keep ? "ghost" : "sun";
                     clicked => { root.reminder-start(); }
                 }
                 Button {

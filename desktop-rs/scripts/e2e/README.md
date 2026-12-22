@@ -173,7 +173,7 @@ About 2½ minutes. The organisation's daily limit is set 45 s above what's track
 
 - **The stop:** the server stops the timer at the limit.
 - **What the person sees:** the "Your timer has stopped" card ("…your organisation allows today…") and one notification. It isn't repeated after OK.
-- **No reminder follows:** the stop was the agent's, so no "not tracking" reminder fires. Starting would be refused anyway.
+- **The reminder says why:** the "not tracking" reminder that follows leads with "Your timer stopped at HH:MM when you reached your daily work-time limit." It doesn't offer "I was working, keep that time", which only an idle stop gets.
 
 ## A timer left running by a crash: `recovery.sh`
 
