@@ -10,11 +10,11 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::{ApiClient, ApiError, ApiResult, CompletedTotals, IdleHandling, IdlePolicy, Project, TimeEntry};
+use crate::api::{ApiClient, ApiError, ApiResult, CompletedTotals, IdleHandling, IdlePolicy, Project, StopReason, TimeEntry};
 use crate::cache::{OfflineCache, TodayTotals};
 use crate::day;
 use crate::idle::{self, HoldReason, IdleHold, IdleHoldStore, IdleReading, ReturnDecision};
-use crate::pending::{Backoff, PendingOps, RefusedOp, Settled};
+use crate::pending::{not_before_start, Backoff, PendingOps, RefusedOp, RunningEntryStore, Settled};
 use crate::session::Session;
 
 /// Everything the main view shows, from the server or — offline — the cache.
@@ -30,7 +30,8 @@ pub struct Status {
     pub offline: bool,
     /// Actions waiting to reach the server.
     pub queued: usize,
-    /// Offline actions the server refused while this refresh replayed them.
+    /// Offline actions the server refused since the last status, whichever
+    /// replay met them.
     pub refused: Vec<RefusedOp>,
     /// When the organisation's day began (server clock, ms).
     pub day_start_ms: i64,
@@ -206,6 +207,26 @@ pub struct Tracker {
     owner: String,
     /// A timer left running by a crash, read before anything overwrites it.
     recovered: Mutex<Option<crate::recovery::Recovered>>,
+    /// Refusals any replay met, until the next status hands them over.
+    refusals: Mutex<Vec<RefusedOp>>,
+}
+
+/// The cache as the queue's running-entry store, counting each write as a
+/// local change: a status answer asked before a replay landed a start (or a
+/// stop) is then older than the device's own view, and is ignored.
+pub struct CountedRunning<'a> {
+    cache: &'a OfflineCache,
+    generation: &'a AtomicU64,
+}
+
+impl RunningEntryStore for CountedRunning<'_> {
+    fn read(&self) -> Option<TimeEntry> {
+        self.cache.read().running_entry
+    }
+    fn write(&self, entry: Option<TimeEntry>) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.cache.remember_running(entry);
+    }
 }
 
 /// Now on this machine's clock, in ms — what the power/quit paths capture
@@ -243,6 +264,7 @@ impl Tracker {
             generation: AtomicU64::new(0),
             last_idle: Mutex::new(None),
             server_offset_ms: AtomicI64::new(0),
+            refusals: Mutex::default(),
         }
     }
 
@@ -254,18 +276,29 @@ impl Tracker {
         &self.session.device_token
     }
 
-    fn pending(&self) -> PendingOps<'_, &OfflineCache> {
+    fn running_store(&self) -> CountedRunning<'_> {
+        CountedRunning { cache: &self.cache, generation: &self.generation }
+    }
+
+    fn pending(&self) -> PendingOps<'_, CountedRunning<'_>> {
         let offset = self.server_offset_ms.load(Ordering::Relaxed);
-        PendingOps::with_clock(&self.data_dir, &self.cache, Some(&self.owner), &self.backoff, move || {
+        PendingOps::with_clock(&self.data_dir, self.running_store(), Some(&self.owner), &self.backoff, move || {
             idle::iso_from_ms(local_now_ms() + offset)
         })
+        .reporting_to(&self.refusals)
     }
 
     /// Pending ops whose "now" is fixed at `at_local_ms` (server clock
     /// applied): the time a power event arrived, however late it's written.
-    fn pending_at(&self, at_local_ms: i64) -> PendingOps<'_, &OfflineCache> {
+    fn pending_at(&self, at_local_ms: i64) -> PendingOps<'_, CountedRunning<'_>> {
         let at = idle::iso_from_ms(at_local_ms + self.server_offset_ms.load(Ordering::Relaxed));
-        PendingOps::with_clock(&self.data_dir, &self.cache, Some(&self.owner), &self.backoff, move || at.clone())
+        PendingOps::with_clock(&self.data_dir, self.running_store(), Some(&self.owner), &self.backoff, move || at.clone())
+            .reporting_to(&self.refusals)
+    }
+
+    /// Every refusal met since the last call.
+    fn take_refusals(&self) -> Vec<RefusedOp> {
+        std::mem::take(&mut *self.refusals.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// Whoever's queued data is this session's (see `Session::owner`).
@@ -299,10 +332,10 @@ impl Tracker {
         // The replay holds the lock (short requests: a timeout just leaves an
         // op for next time, and its opId makes the retry safe); the fetch
         // doesn't, so a sleep or quit never queues behind a slow network.
-        let (refused, backlog_unreachable, generation) = {
+        let (backlog_unreachable, generation) = {
             let _guard = self.lock();
             let pending = self.pending();
-            let (refused, stuck) = if pending.has_pending() {
+            let stuck = if pending.has_pending() {
                 let flushed = pending.flush(self.token(), &self.parting_api);
                 // The session is gone: sign out locally rather than retry a
                 // dead token in silence. The queue stays for their next login.
@@ -312,11 +345,11 @@ impl Tracker {
                 // Only an outage skips the fetch below. Waiting out a backoff,
                 // or a 503, says nothing about being offline: the server is
                 // asked, and a pending queue keeps the local view anyway.
-                (flushed.refused, flushed.unreachable)
+                flushed.unreachable
             } else {
-                (Vec::new(), false)
+                false
             };
-            (refused, stuck, self.generation.load(Ordering::SeqCst))
+            (stuck, self.generation.load(Ordering::SeqCst))
         };
 
         let fetched = if backlog_unreachable { Err(ApiError::Unreachable(String::new())) } else { self.fetch() };
@@ -326,6 +359,7 @@ impl Tracker {
         // A start/stop/hold landed while we fetched: the server's answer
         // predates it, so the local view of the running entry stands.
         let raced = self.generation.load(Ordering::SeqCst) != generation || pending.has_pending();
+        let refused = self.take_refusals();
         match fetched {
             Ok(Fetched { projects_enabled, projects, current, idle_policy, day_start_ms, totals }) => {
                 if let Some(server_ms) = chrono::DateTime::parse_from_rfc3339(&current.now).ok().map(|d| d.timestamp_millis()) {
@@ -431,7 +465,7 @@ impl Tracker {
     /// "No, stop it there": the entry ends where the app was last alive.
     pub fn end_recovered(&self, recovered: &crate::recovery::Recovered) -> ApiResult<Settled> {
         let _guard = self.act();
-        self.pending().stop_at(self.token(), &self.api, Some(&recovered.last_seen_at))
+        self.pending().stop_at(self.token(), &self.api, Some(&recovered.last_seen_at), Some(StopReason::AppClosedUnexpectedly))
     }
 
     /// "Yes, keep tracking": usually nothing. If the server already closed
@@ -521,17 +555,17 @@ impl Tracker {
 
     pub fn stop(&self) -> ApiResult<Settled> {
         let _guard = self.act();
-        self.pending().stop_at(self.token(), &self.api, None)
+        self.pending().stop_at(self.token(), &self.api, None, None)
     }
 
     /// For quit and shutdown: written to disk before the network, replayed
     /// next launch if needed. `at_local_ms` is when the event arrived.
-    pub fn pause_durably(&self, at_local_ms: i64) -> ApiResult<Settled> {
+    pub fn pause_durably(&self, at_local_ms: i64, reason: StopReason) -> ApiResult<Settled> {
         let _guard = self.act();
         let pending = self.pending_at(at_local_ms);
         // Somebody quitting is asking for one last try, backoff or not.
         pending.retry_now();
-        pending.pause_durably(self.token(), &self.parting_api, None)
+        pending.pause_durably(self.token(), &self.parting_api, None, Some(reason))
     }
 
     pub fn queued(&self) -> usize {
@@ -553,6 +587,8 @@ impl Tracker {
             for refused in pending.flush(self.token(), &self.parting_api).refused {
                 eprintln!("queued timer change refused: {}", refused.message);
             }
+            // Nobody is left to tell: signing out or quitting.
+            self.take_refusals();
         }
         pending.load().len()
     }
@@ -600,7 +636,7 @@ impl Tracker {
     pub fn auto_stop(&self, idle_seconds: u64) -> ApiResult<Settled> {
         let _guard = self.act();
         let at = self.input_stopped_iso(idle_seconds);
-        self.pending().stop_at(self.token(), &self.api, Some(&at))
+        self.pending().stop_at(self.token(), &self.api, Some(&at), Some(StopReason::Idle))
     }
 
     /// `flag`: the hold is written first, so the stop that empties the timer
@@ -611,15 +647,18 @@ impl Tracker {
         let Some(running) = pending.current() else {
             return Err(ApiError::Http { status: 0, message: "No timer is currently running.".into() });
         };
+        // Never before the entry began: Keep would otherwise count time
+        // from before a timer that started itself.
+        let idle_started_at = not_before_start(&self.input_stopped_iso(idle_seconds), Some(&running));
         let hold = IdleHold {
             project_id: running.project_id,
             task_id: running.task_id,
-            idle_started_at: self.input_stopped_iso(idle_seconds),
+            idle_started_at,
             returned_at: None,
             reason: HoldReason::Timeout,
         };
         self.holds.save(&hold);
-        match pending.stop_at(self.token(), &self.api, Some(&hold.idle_started_at)) {
+        match pending.stop_at(self.token(), &self.api, Some(&hold.idle_started_at), Some(StopReason::Idle)) {
             Ok(_) => Ok(hold),
             Err(e) => {
                 self.holds.clear();
@@ -648,7 +687,7 @@ impl Tracker {
         let running = pending.current().filter(|e| e.paused_at.is_none());
         let policy = self.cache.read().idle_policy.filter(|p| p.handling != IdleHandling::Off);
         let (Some(running), Some(_)) = (running, policy) else {
-            if let Err(e) = pending.pause_durably(self.token(), &self.parting_api, None) {
+            if let Err(e) = pending.pause_durably(self.token(), &self.parting_api, None, Some(StopReason::Sleep)) {
                 eprintln!("pause on suspend failed: {}", e.message());
             }
             return;
@@ -656,16 +695,17 @@ impl Tracker {
         let reading = *self.last_idle.lock().unwrap_or_else(|e| e.into_inner());
         let stopped_ms = idle::when_input_stopped(reading, at_local_ms)
             + self.server_offset_ms.load(Ordering::Relaxed);
+        let idle_started_at = not_before_start(&idle::iso_from_ms(stopped_ms), Some(&running));
         let hold = IdleHold {
             project_id: running.project_id,
             task_id: running.task_id,
-            idle_started_at: idle::iso_from_ms(stopped_ms),
+            idle_started_at,
             returned_at: None,
             reason: HoldReason::Sleep,
         };
         // Written before the stop, so a machine that never wakes still has it.
         self.holds.save(&hold);
-        if let Err(e) = pending.pause_durably(self.token(), &self.parting_api, Some(&hold.idle_started_at)) {
+        if let Err(e) = pending.pause_durably(self.token(), &self.parting_api, Some(&hold.idle_started_at), Some(StopReason::Sleep)) {
             eprintln!("hold on suspend failed: {}", e.message());
         }
     }
@@ -690,11 +730,8 @@ impl Tracker {
             let _guard = self.lock();
             let pending = self.pending();
             !pending.has_pending() || {
-                let flushed = pending.flush(self.token(), &self.parting_api);
-                for refused in &flushed.refused {
-                    eprintln!("queued timer change refused: {}", refused.message);
-                }
-                flushed.settled
+                // Its refusals reach the person with the next status.
+                pending.flush(self.token(), &self.parting_api).settled
             }
         };
         // Asked rather than assumed: after a sleep the local view is stale.

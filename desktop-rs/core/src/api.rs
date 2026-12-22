@@ -136,6 +136,32 @@ impl CompletedTotals {
     }
 }
 
+/// Why Hi Day ended an entry when the person didn't: shown on the
+/// timesheet as "Stopped by Hi Day" (backend `STOP_REASONS`). The limit and
+/// allowed-apps reasons are stamped by the server itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    Idle,
+    Sleep,
+    Shutdown,
+    AppQuit,
+    AppUpdate,
+    AppClosedUnexpectedly,
+}
+
+impl StopReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StopReason::Idle => "idle",
+            StopReason::Sleep => "sleep",
+            StopReason::Shutdown => "shutdown",
+            StopReason::AppQuit => "app_quit",
+            StopReason::AppUpdate => "app_update",
+            StopReason::AppClosedUnexpectedly => "app_closed_unexpectedly",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CurrentTimer {
@@ -491,13 +517,23 @@ impl ApiClient {
     /// presence as an idle discard, so pass it only when that is meant.
     /// `entry_id` names the entry a replayed stop is about: without it the
     /// server stops whatever runs now, after a night away a different one.
-    pub fn stop_timer(&self, device_token: &str, ended_at: Option<&str>, op_id: Option<&str>, entry_id: Option<&str>) -> ApiResult<TimeEntry> {
-        let body = optional_fields(&[("endedAt", ended_at), ("opId", op_id), ("entryId", entry_id)]);
+    /// `reason`: why Hi Day ended it, when the person didn't (see
+    /// `StopReason`); sent only when there is one.
+    pub fn stop_timer(
+        &self,
+        device_token: &str,
+        ended_at: Option<&str>,
+        op_id: Option<&str>,
+        entry_id: Option<&str>,
+        reason: Option<&str>,
+    ) -> ApiResult<TimeEntry> {
+        let body = optional_fields(&[("endedAt", ended_at), ("opId", op_id), ("entryId", entry_id), ("reason", reason)]);
         self.device_request("POST", "/device/time-entries/stop", device_token, Some(body))
     }
 
-    pub fn pause_timer(&self, device_token: &str, op_id: Option<&str>) -> ApiResult<TimeEntry> {
-        self.device_request("POST", "/device/time-entries/pause", device_token, Some(optional_fields(&[("opId", op_id)])))
+    pub fn pause_timer(&self, device_token: &str, op_id: Option<&str>, reason: Option<&str>) -> ApiResult<TimeEntry> {
+        let body = optional_fields(&[("opId", op_id), ("reason", reason)]);
+        self.device_request("POST", "/device/time-entries/pause", device_token, Some(body))
     }
 
     fn device_request<T: DeserializeOwned>(

@@ -1,5 +1,5 @@
 //! Start/stop while the server can't be reached — the counterpart of
-//! `desktop/src/main/pending-timer-ops.ts`, same file and format.
+//! `desktop/src/main/pending-timer-ops.ts`, in its (unsealed) JSON format.
 //!
 //! Pausing ends the entry (the backend's `pause` is a stop), so every action
 //! reduces to "stop at T" and/or "start at T". They are recorded in order,
@@ -22,7 +22,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::{verdict, ApiClient, ApiError, ApiResult, TimeEntry, Verdict};
+use crate::api::{verdict, ApiClient, ApiError, ApiResult, StopReason, TimeEntry, Verdict};
 
 const FILE_NAME: &str = "pending-timer-ops.json";
 
@@ -44,6 +44,15 @@ pub enum PendingOp {
         /// The entry this stop ends; never one invented offline.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         entry_id: Option<String>,
+        /// The entry this stop ends when it was started offline and the
+        /// server hasn't named it yet: the `local_entry_id` of its queued
+        /// start, swapped for the server's id once that start lands.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        local_entry_id: Option<String>,
+        /// Why Hi Day ended it (`StopReason`), kept so the replay says so.
+        /// A string, so a queue written by a newer agent still loads.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     Start {
         at: String,
@@ -56,6 +65,9 @@ pub enum PendingOp {
         /// So an offline idle Keep still reports its kept stretch on replay.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         idle_seconds: Option<u64>,
+        /// The `offline-…` id of the entry this start stands for until it lands.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        local_entry_id: Option<String>,
     },
 }
 
@@ -112,6 +124,7 @@ pub struct Settled {
 }
 
 /// The calls replayed here, behind a trait so tests need no server.
+/// `reason` is a `StopReason` string, sent only when Hi Day made the stop.
 pub trait TimerApi {
     fn start_timer(
         &self,
@@ -122,8 +135,15 @@ pub trait TimerApi {
         op_id: Option<&str>,
         idle_seconds: Option<u64>,
     ) -> ApiResult<TimeEntry>;
-    fn stop_timer(&self, token: &str, ended_at: Option<&str>, op_id: Option<&str>, entry_id: Option<&str>) -> ApiResult<TimeEntry>;
-    fn pause_timer(&self, token: &str, op_id: Option<&str>) -> ApiResult<TimeEntry>;
+    fn stop_timer(
+        &self,
+        token: &str,
+        ended_at: Option<&str>,
+        op_id: Option<&str>,
+        entry_id: Option<&str>,
+        reason: Option<&str>,
+    ) -> ApiResult<TimeEntry>;
+    fn pause_timer(&self, token: &str, op_id: Option<&str>, reason: Option<&str>) -> ApiResult<TimeEntry>;
     fn switch_timer(
         &self,
         token: &str,
@@ -146,11 +166,18 @@ impl TimerApi for ApiClient {
     ) -> ApiResult<TimeEntry> {
         ApiClient::start_timer(self, token, project_id, task_id, started_at, op_id, idle_seconds)
     }
-    fn stop_timer(&self, token: &str, ended_at: Option<&str>, op_id: Option<&str>, entry_id: Option<&str>) -> ApiResult<TimeEntry> {
-        ApiClient::stop_timer(self, token, ended_at, op_id, entry_id)
+    fn stop_timer(
+        &self,
+        token: &str,
+        ended_at: Option<&str>,
+        op_id: Option<&str>,
+        entry_id: Option<&str>,
+        reason: Option<&str>,
+    ) -> ApiResult<TimeEntry> {
+        ApiClient::stop_timer(self, token, ended_at, op_id, entry_id, reason)
     }
-    fn pause_timer(&self, token: &str, op_id: Option<&str>) -> ApiResult<TimeEntry> {
-        ApiClient::pause_timer(self, token, op_id)
+    fn pause_timer(&self, token: &str, op_id: Option<&str>, reason: Option<&str>) -> ApiResult<TimeEntry> {
+        ApiClient::pause_timer(self, token, op_id, reason)
     }
     fn switch_timer(
         &self,
@@ -190,6 +217,32 @@ fn server_entry_id(entry: &TimeEntry) -> Option<String> {
     (!entry.id.starts_with("offline-")).then(|| entry.id.clone())
 }
 
+/// A stop ending `current`: by its server id or, for an entry invented
+/// offline, by the local id its queued start carries.
+fn stop_of(current: &TimeEntry, at: &str, op_id: &str, reason: Option<StopReason>) -> PendingOp {
+    let entry_id = server_entry_id(current);
+    PendingOp::Stop {
+        at: at.to_owned(),
+        op_id: Some(op_id.to_owned()),
+        owner: None,
+        local_entry_id: entry_id.is_none().then(|| current.id.clone()),
+        entry_id,
+        reason: reason.map(|r| r.as_str().to_owned()),
+    }
+}
+
+/// A backdated stop is never dated before the entry it ends began: an idle
+/// stretch measured from before a timer started (one that started itself at
+/// power-on, say) would otherwise be refused, and the entry left running
+/// through the whole idle stretch (Electron's `idleStoppedAt`).
+pub fn not_before_start(at: &str, entry: Option<&TimeEntry>) -> String {
+    let parse = |s: &str| chrono::DateTime::parse_from_rfc3339(s).ok();
+    match entry.and_then(|e| Some((parse(at)?, parse(&e.started_at)?, e))) {
+        Some((at_t, start_t, e)) if at_t < start_t => e.started_at.clone(),
+        _ => at.to_owned(),
+    }
+}
+
 pub struct PendingOps<'a, R: RunningEntryStore> {
     path: PathBuf,
     running: R,
@@ -199,6 +252,9 @@ pub struct PendingOps<'a, R: RunningEntryStore> {
     backoff: &'a Mutex<Backoff>,
     clock_ms: Box<dyn Fn() -> i64 + Send + Sync>,
     random: Box<dyn Fn() -> f64 + Send + Sync>,
+    /// Where every refusal goes, whichever flush met it (a click's, a
+    /// hold's, a quit's), so the person is told of each exactly once.
+    refusals: Option<&'a Mutex<Vec<RefusedOp>>>,
 }
 
 impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
@@ -221,7 +277,14 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
             backoff,
             clock_ms: Box::new(crate::tracker::local_now_ms),
             random: Box::new(crate::queue::random_unit),
+            refusals: None,
         }
+    }
+
+    /// Sends every refusal any flush meets to `sink` as well.
+    pub fn reporting_to(mut self, sink: &'a Mutex<Vec<RefusedOp>>) -> Self {
+        self.refusals = Some(sink);
+        self
     }
 
     #[cfg(test)]
@@ -355,8 +418,18 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
             return unsettled(refused, false);
         }
         while let Some(op) = ops.first().cloned() {
+            // Its start is no longer queued, so it never reached the server:
+            // there's no entry for this to end, and sent bare it would end
+            // whatever else runs on this device, or be refused.
+            if matches!(&op, PendingOp::Stop { local_entry_id: Some(_), entry_id: None, .. }) {
+                ops.remove(0);
+                self.save(&ops);
+                continue;
+            }
             let result = match &op {
-                PendingOp::Stop { at, op_id, entry_id, .. } => send_stop(api, token, at, op_id.as_deref(), entry_id.as_deref()),
+                PendingOp::Stop { at, op_id, entry_id, reason, .. } => {
+                    send_stop(api, token, Some(at), op_id.as_deref(), entry_id.as_deref(), reason.as_deref())
+                }
                 PendingOp::Start { at, project_id, task_id, op_id, idle_seconds, .. } => send_start(
                     api,
                     token,
@@ -389,25 +462,49 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
             }
             self.progressed();
             if let Ok(entry) = &result {
-                if entry.ended_at.is_none() {
+                if entry.ended_at.is_none() && self.still_running(&op) {
                     self.running.write(Some(entry.clone()));
                 }
             }
             // A refusal the server will repeat: the time is lost, and saying
             // so is the least that is owed.
             if let Err(err) = &result {
-                refused.push(RefusedOp { op: op.clone(), message: err.message().to_owned() });
+                let refusal = RefusedOp { op: op.clone(), message: err.message().to_owned() };
+                if let Some(sink) = self.refusals {
+                    sink.lock().unwrap_or_else(|e| e.into_inner()).push(refusal.clone());
+                }
+                refused.push(refusal);
             }
             ops.remove(0);
-            // A start that never happened must not leave its matching stop
-            // to end some other entry.
-            if result.is_err() && matches!(op, PendingOp::Start { .. }) && matches!(ops.first(), Some(PendingOp::Stop { .. })) {
-                ops.remove(0);
+            match (&op, &result) {
+                // Its stops can name the entry now. A refused start never
+                // made one, so they go with it rather than end another entry.
+                (PendingOp::Start { local_entry_id: Some(local), .. }, Ok(entry)) => name_entry(&mut ops, local, &entry.id),
+                (PendingOp::Start { local_entry_id: Some(local), .. }, Err(_)) => {
+                    ops.retain(|o| !matches!(o, PendingOp::Stop { local_entry_id: Some(l), .. } if l == local));
+                }
+                // Queued before starts carried a local id: its stop is the next op.
+                (PendingOp::Start { .. }, Err(_)) if matches!(ops.first(), Some(PendingOp::Stop { .. })) => {
+                    ops.remove(0);
+                }
+                _ => {}
             }
             self.save(&ops);
         }
         self.save(&ops);
         FlushResult { settled: ops.is_empty(), refused, signed_out: false, unreachable: false }
+    }
+
+    /// Whether the entry a queued start stands for is still the one believed
+    /// to be running. Its answer can land after a stop or switch ended that
+    /// entry (a flush stalled while the lid closed): writing it back put a
+    /// stopped timer back on the clock. A start from before local ids keeps
+    /// the old behaviour.
+    fn still_running(&self, op: &PendingOp) -> bool {
+        match op {
+            PendingOp::Start { local_entry_id: Some(local), .. } => self.running.read().is_some_and(|e| e.id == *local),
+            _ => true,
+        }
     }
 
     /// Replays what's waiting before an action of this person's own: a lone
@@ -427,34 +524,41 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
     pub fn pause(&self, token: &str, api: &impl TimerApi) -> ApiResult<Settled> {
         let at = (self.now)();
         let op_id = new_op_id();
-        if let Some(answer) = self.settle_first(token, api, || self.queue_stop(&at, &op_id)) {
+        if let Some(answer) = self.settle_first(token, api, || self.queue_stop(&at, &op_id, None)) {
             return answer;
         }
-        let result = api.pause_timer(token, Some(&op_id));
-        self.settle_stop(result, &at, &op_id)
+        let result = api.pause_timer(token, Some(&op_id), None);
+        self.settle_stop(result, &at, &op_id, None)
     }
 
     /// Ends the running entry, queueing it when the server can't decide.
     /// `ended_at` reaches the server only when the caller means to backdate
     /// (the backend reads it as an idle discard); the queued record still
-    /// needs a concrete instant and uses now.
-    pub fn stop_at(&self, token: &str, api: &impl TimerApi, ended_at: Option<&str>) -> ApiResult<Settled> {
-        let at = ended_at.map(str::to_owned).unwrap_or_else(|| (self.now)());
+    /// needs a concrete instant and uses now. `reason` is why Hi Day is
+    /// ending it; `None` for the person's own stop.
+    pub fn stop_at(&self, token: &str, api: &impl TimerApi, ended_at: Option<&str>, reason: Option<StopReason>) -> ApiResult<Settled> {
+        let ended_at = ended_at.map(|at| not_before_start(at, self.running.read().as_ref()));
+        let at = ended_at.clone().unwrap_or_else(|| (self.now)());
         let op_id = new_op_id();
-        if let Some(answer) = self.settle_first(token, api, || self.queue_stop(&at, &op_id)) {
+        if let Some(answer) = self.settle_first(token, api, || self.queue_stop(&at, &op_id, reason)) {
             return answer;
         }
-        let result = api.stop_timer(token, ended_at, Some(&op_id), None);
-        self.settle_stop(result, &at, &op_id)
+        // Named, as a queued stop is: the server may have closed the entry
+        // already (after the device went quiet), and "whatever is running"
+        // would miss it; and a backdated stop that names none is refused.
+        let entry_id = self.running.read().as_ref().and_then(server_entry_id);
+        let reason_str = reason.map(StopReason::as_str);
+        let result = send_stop(api, token, ended_at.as_deref(), Some(&op_id), entry_id.as_deref(), reason_str);
+        self.settle_stop(result, &at, &op_id, reason)
     }
 
-    fn settle_stop(&self, result: ApiResult<TimeEntry>, at: &str, op_id: &str) -> ApiResult<Settled> {
+    fn settle_stop(&self, result: ApiResult<TimeEntry>, at: &str, op_id: &str, reason: Option<StopReason>) -> ApiResult<Settled> {
         match result {
             Ok(entry) => {
                 self.running.write(None);
                 Ok(Settled { entry, queued: false })
             }
-            Err(e) if e.verdict() == Verdict::Undecided => self.queue_stop(at, op_id),
+            Err(e) if e.verdict() == Verdict::Undecided => self.queue_stop(at, op_id, reason),
             Err(e) => Err(e),
         }
     }
@@ -463,24 +567,21 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
     /// quit, suspend and shutdown, which get no second chance: being killed
     /// between asking and writing would lose the stop, and the person comes
     /// back to a timer that ran all night. The next launch replays it.
-    pub fn pause_durably(&self, token: &str, api: &impl TimerApi, ended_at: Option<&str>) -> ApiResult<Settled> {
+    pub fn pause_durably(&self, token: &str, api: &impl TimerApi, ended_at: Option<&str>, reason: Option<StopReason>) -> ApiResult<Settled> {
         // Nothing known to be running, but the server may still hold an
         // entry this device never saw stop: asking is the only way to know.
         let Some(current) = self.running.read() else {
-            return self.pause(token, api);
+            return self.pause_for(token, api, reason);
         };
-        let at = ended_at.map(str::to_owned).unwrap_or_else(|| (self.now)());
+        let ended_at = ended_at.map(|at| not_before_start(at, Some(&current)));
+        let at = ended_at.clone().unwrap_or_else(|| (self.now)());
         let op_id = new_op_id();
         let waiting = self.load();
         let mut with_stop = waiting.clone();
-        with_stop.push(self.stamp(PendingOp::Stop {
-            at: at.clone(),
-            op_id: Some(op_id.clone()),
-            owner: None,
-            entry_id: server_entry_id(&current),
-        }));
+        with_stop.push(self.stamp(stop_of(&current, &at, &op_id, reason)));
         self.save(&with_stop);
         self.running.write(None);
+        let current_id = server_entry_id(&current);
         let ended = TimeEntry { ended_at: Some(at), ..current };
 
         // Anything already queued happened before this and must land first,
@@ -490,9 +591,12 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
             return Ok(Settled { entry: ended, queued: !settled });
         }
 
-        let result = match ended_at {
-            Some(ended_at) => api.stop_timer(token, Some(ended_at), Some(&op_id), None),
-            None => api.pause_timer(token, Some(&op_id)),
+        // Named for the same reason as a queued stop: a machine waking from
+        // a long sleep finds its entry already closed by the server.
+        let reason_str = reason.map(StopReason::as_str);
+        let result = match &ended_at {
+            Some(ended_at) => send_stop(api, token, Some(ended_at), Some(&op_id), current_id.as_deref(), reason_str),
+            None => send_pause(api, token, &op_id, reason_str),
         };
         match result {
             Ok(entry) => {
@@ -505,17 +609,24 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
         }
     }
 
-    fn queue_stop(&self, at: &str, op_id: &str) -> ApiResult<Settled> {
+    /// A pause for nothing known to be running: asks the server, queueing
+    /// only if there turns out to be something to stop.
+    fn pause_for(&self, token: &str, api: &impl TimerApi, reason: Option<StopReason>) -> ApiResult<Settled> {
+        let at = (self.now)();
+        let op_id = new_op_id();
+        if let Some(answer) = self.settle_first(token, api, || self.queue_stop(&at, &op_id, reason)) {
+            return answer;
+        }
+        let result = send_pause(api, token, &op_id, reason.map(StopReason::as_str));
+        self.settle_stop(result, &at, &op_id, reason)
+    }
+
+    fn queue_stop(&self, at: &str, op_id: &str, reason: Option<StopReason>) -> ApiResult<Settled> {
         let Some(current) = self.running.read() else {
             return Err(ApiError::Http { status: 0, message: "No timer is currently running.".into() });
         };
         let mut ops = self.load();
-        ops.push(self.stamp(PendingOp::Stop {
-            at: at.to_owned(),
-            op_id: Some(op_id.to_owned()),
-            owner: None,
-            entry_id: server_entry_id(&current),
-        }));
+        ops.push(self.stamp(stop_of(&current, at, op_id, reason)));
         self.save(&ops);
         self.running.write(None);
         Ok(Settled { entry: TimeEntry { ended_at: Some(at.to_owned()), ..current }, queued: true })
@@ -549,10 +660,10 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
     }
 
     fn queue_start(&self, project_id: Option<&str>, task_id: Option<&str>, at: &str, op_id: &str, idle_seconds: Option<u64>) -> Settled {
-        let mut ops = self.load();
-        ops.push(self.stamp(start_op(project_id, task_id, at, op_id, idle_seconds)));
-        self.save(&ops);
         let entry = self.local_entry(project_id.map(str::to_owned), task_id.map(str::to_owned), at);
+        let mut ops = self.load();
+        ops.push(self.stamp(start_op(project_id, task_id, at, op_id, idle_seconds, &entry.id)));
+        self.save(&ops);
         self.running.write(Some(entry.clone()));
         Settled { entry, queued: true }
     }
@@ -583,24 +694,20 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
         let Some(current) = self.running.read() else {
             return self.queue_start(project_id, task_id, at, start_op_id, None);
         };
-        let mut ops = self.load();
-        ops.push(self.stamp(PendingOp::Stop {
-            at: at.to_owned(),
-            op_id: Some(stop_op_id.to_owned()),
-            owner: None,
-            entry_id: server_entry_id(&current),
-        }));
-        ops.push(self.stamp(start_op(project_id, task_id, at, start_op_id, None)));
-        self.save(&ops);
         let entry = self.local_entry(project_id.map(str::to_owned), task_id.map(str::to_owned), at);
+        let mut ops = self.load();
+        ops.push(self.stamp(stop_of(&current, at, stop_op_id, None)));
+        ops.push(self.stamp(start_op(project_id, task_id, at, start_op_id, None, &entry.id)));
+        self.save(&ops);
         self.running.write(Some(entry.clone()));
         Settled { entry, queued: true }
     }
 
     /// Splits the running entry now, on the same Project and Task — where
     /// what the time is changes (Record activity flipped, midnight). Through
-    /// `switch_to`: one transaction, and not re-checked against work limits,
-    /// so it can't leave somebody with no timer. `None` when nothing runs; a
+    /// `switch_to`: one transaction, and — continuing the same Project and
+    /// Task — exempt from the work-limit check a switch otherwise gets, so
+    /// it can't leave somebody with no timer. `None` when nothing runs; a
     /// paused entry is already closed.
     pub fn split_running(&self, token: &str, api: &impl TimerApi) -> Option<ApiResult<Settled>> {
         let current = self.running.read().filter(|e| e.ended_at.is_none() && e.paused_at.is_none())?;
@@ -608,7 +715,7 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
     }
 }
 
-fn start_op(project_id: Option<&str>, task_id: Option<&str>, at: &str, op_id: &str, idle_seconds: Option<u64>) -> PendingOp {
+fn start_op(project_id: Option<&str>, task_id: Option<&str>, at: &str, op_id: &str, idle_seconds: Option<u64>, local_entry_id: &str) -> PendingOp {
     PendingOp::Start {
         at: at.to_owned(),
         project_id: project_id.map(str::to_owned),
@@ -616,6 +723,19 @@ fn start_op(project_id: Option<&str>, task_id: Option<&str>, at: &str, op_id: &s
         op_id: Some(op_id.to_owned()),
         owner: None,
         idle_seconds: idle_seconds.filter(|s| *s > 0),
+        local_entry_id: Some(local_entry_id.to_owned()),
+    }
+}
+
+/// Points every queued stop of an offline-started entry at the server's id.
+fn name_entry(ops: &mut [PendingOp], local: &str, server_id: &str) {
+    for op in ops {
+        if let PendingOp::Stop { local_entry_id, entry_id, .. } = op {
+            if local_entry_id.as_deref() == Some(local) {
+                *entry_id = Some(server_id.to_owned());
+                *local_entry_id = None;
+            }
+        }
     }
 }
 
@@ -639,11 +759,29 @@ fn send_start(
     }
 }
 
-/// As `send_start`, for a backend that hasn't heard of `entryId`.
-fn send_stop(api: &impl TimerApi, token: &str, at: &str, op_id: Option<&str>, entry_id: Option<&str>) -> ApiResult<TimeEntry> {
-    let result = api.stop_timer(token, Some(at), op_id, entry_id);
-    match (&result, entry_id) {
-        (Err(ApiError::Http { status: 400, .. }), Some(_)) => api.stop_timer(token, Some(at), op_id, None),
+/// As `send_start`, for a backend that hasn't heard of `entryId` or
+/// `reason`: the retry drops both, since a server older than one may be
+/// older than the other, and hours matter more than either annotation.
+fn send_stop(
+    api: &impl TimerApi,
+    token: &str,
+    at: Option<&str>,
+    op_id: Option<&str>,
+    entry_id: Option<&str>,
+    reason: Option<&str>,
+) -> ApiResult<TimeEntry> {
+    let result = api.stop_timer(token, at, op_id, entry_id, reason);
+    match (&result, entry_id.or(reason)) {
+        (Err(ApiError::Http { status: 400, .. }), Some(_)) => api.stop_timer(token, at, op_id, None, None),
+        _ => result,
+    }
+}
+
+/// As `send_stop`, for a pause carrying a `reason`.
+fn send_pause(api: &impl TimerApi, token: &str, op_id: &str, reason: Option<&str>) -> ApiResult<TimeEntry> {
+    let result = api.pause_timer(token, Some(op_id), reason);
+    match (&result, reason) {
+        (Err(ApiError::Http { status: 400, .. }), Some(_)) => api.pause_timer(token, Some(op_id), None),
         _ => result,
     }
 }
@@ -678,8 +816,8 @@ mod tests {
     #[derive(Debug, Clone, PartialEq)]
     enum Call {
         Start { project: Option<String>, at: Option<String>, op_id: Option<String>, idle: Option<u64> },
-        Stop { at: Option<String>, op_id: Option<String>, entry_id: Option<String> },
-        Pause { op_id: Option<String> },
+        Stop { at: Option<String>, op_id: Option<String>, entry_id: Option<String>, reason: Option<String> },
+        Pause { op_id: Option<String>, reason: Option<String> },
         Switch { project: Option<String>, stop_op_id: Option<String>, start_op_id: Option<String> },
     }
 
@@ -705,12 +843,17 @@ mod tests {
             self.calls.borrow_mut().push(Call::Start { project: p.map(Into::into), at: at.map(Into::into), op_id: op.map(Into::into), idle });
             self.next()
         }
-        fn stop_timer(&self, _: &str, at: Option<&str>, op: Option<&str>, entry: Option<&str>) -> ApiResult<TimeEntry> {
-            self.calls.borrow_mut().push(Call::Stop { at: at.map(Into::into), op_id: op.map(Into::into), entry_id: entry.map(Into::into) });
+        fn stop_timer(&self, _: &str, at: Option<&str>, op: Option<&str>, entry: Option<&str>, reason: Option<&str>) -> ApiResult<TimeEntry> {
+            self.calls.borrow_mut().push(Call::Stop {
+                at: at.map(Into::into),
+                op_id: op.map(Into::into),
+                entry_id: entry.map(Into::into),
+                reason: reason.map(Into::into),
+            });
             self.next()
         }
-        fn pause_timer(&self, _: &str, op: Option<&str>) -> ApiResult<TimeEntry> {
-            self.calls.borrow_mut().push(Call::Pause { op_id: op.map(Into::into) });
+        fn pause_timer(&self, _: &str, op: Option<&str>, reason: Option<&str>) -> ApiResult<TimeEntry> {
+            self.calls.borrow_mut().push(Call::Pause { op_id: op.map(Into::into), reason: reason.map(Into::into) });
             self.next()
         }
         fn switch_timer(&self, _: &str, p: Option<&str>, _: Option<&str>, stop: Option<&str>, start: Option<&str>) -> ApiResult<TimeEntry> {
@@ -770,13 +913,14 @@ mod tests {
         let (PendingOp::Start { op_id: start_id, .. }, PendingOp::Stop { op_id: stop_id, entry_id, .. }) = (&queued[0], &queued[1]) else {
             panic!("expected start then stop, got {queued:?}");
         };
-        // The stop ended an entry invented offline: it names no server row.
+        // The stop ended an entry invented offline: queued, it names no
+        // server row, only its start's local id; the landed start names it.
         assert_eq!(*entry_id, None);
         assert_eq!(
             *online.calls.borrow(),
             vec![
                 Call::Start { project: Some("p1".into()), at: Some(T8.into()), op_id: start_id.clone(), idle: None },
-                Call::Stop { at: Some(T9.into()), op_id: stop_id.clone(), entry_id: None },
+                Call::Stop { at: Some(T9.into()), op_id: stop_id.clone(), entry_id: Some("e1".into()), reason: None },
             ]
         );
         assert!(!dir.path().join(FILE_NAME).exists());
@@ -791,7 +935,7 @@ mod tests {
         running.write(Some(entry("e1", T8, None)));
         let api = FakeApi::offline();
         ops(dir.path(), running.clone(), T9).pause("t", &api).unwrap();
-        let Call::Pause { op_id: Some(sent) } = &api.calls.borrow()[0] else { panic!("no op id on the pause") };
+        let Call::Pause { op_id: Some(sent), .. } = &api.calls.borrow()[0] else { panic!("no op id on the pause") };
         let queued_ops = ops(dir.path(), running, "x").load();
         let [PendingOp::Stop { op_id: Some(queued), entry_id, .. }] = queued_ops.as_slice() else { panic!() };
         assert_eq!(sent, queued);
@@ -811,7 +955,11 @@ mod tests {
         let flaky = FakeApi::answering(vec![Ok(entry("e1", T8, None))]);
         let r = p.flush("t", &flaky);
         assert!(!r.settled && r.unreachable);
-        assert_eq!(p.load(), before[1..].to_vec());
+        // The stop waits with its op id, now naming the entry its start made.
+        let after = p.load();
+        let [PendingOp::Stop { op_id: kept, entry_id: Some(e), local_entry_id: None, .. }] = after.as_slice() else { panic!("{after:?}") };
+        let PendingOp::Stop { op_id: original, .. } = &before[1] else { panic!() };
+        assert_eq!((kept, e.as_str()), (original, "e1"));
         assert!(p.is_due(), "an outage sets no wait: only trying notices the reconnect");
     }
 
@@ -885,7 +1033,7 @@ mod tests {
         assert_eq!(p.load().len(), 1, "still this person's: their next sign-in replays it");
 
         let revoked = FakeApi::answering(vec![Err(ApiError::Unauthorized("revoked".into()))]);
-        let click = p.stop_at("t", &revoked, None);
+        let click = p.stop_at("t", &revoked, None, None);
         assert!(matches!(click, Err(ApiError::Unauthorized(_))));
         assert_eq!(p.load().len(), 1, "nothing new is queued in front of a dead session");
     }
@@ -989,7 +1137,7 @@ mod tests {
         let p = ops(dir.path(), running.clone(), T8);
         p.start("t", Some("p1"), None, &FakeApi::offline(), None, None).unwrap();
         // Still offline: the stop must queue behind the start, not go first.
-        let stop = p.stop_at("t", &FakeApi::offline(), None).unwrap();
+        let stop = p.stop_at("t", &FakeApi::offline(), None, None).unwrap();
         assert!(stop.queued);
         assert!(matches!(p.load().as_slice(), [PendingOp::Start { .. }, PendingOp::Stop { .. }]));
     }
@@ -1010,7 +1158,7 @@ mod tests {
         let p = ops(dir.path(), running.clone(), T9);
 
         // Offline: the stop stays on disk for the next launch.
-        let r = p.pause_durably("t", &FakeApi::offline(), Some("2026-10-30T08:50:00.000Z")).unwrap();
+        let r = p.pause_durably("t", &FakeApi::offline(), Some("2026-10-30T08:50:00.000Z"), None).unwrap();
         assert!(r.queued);
         assert!(matches!(p.load().as_slice(), [PendingOp::Stop { at, entry_id: Some(e), .. }] if at == "2026-10-30T08:50:00.000Z" && e == "e1"));
 
@@ -1020,7 +1168,7 @@ mod tests {
         running2.write(Some(entry("e1", T8, None)));
         let p2 = ops(dir2.path(), running2.clone(), T9);
         let api = FakeApi::answering(vec![Ok(entry("e1", T8, Some("2026-10-30T08:50:00.000Z")))]);
-        let r = p2.pause_durably("t", &api, Some("2026-10-30T08:50:00.000Z")).unwrap();
+        let r = p2.pause_durably("t", &api, Some("2026-10-30T08:50:00.000Z"), None).unwrap();
         assert!(!r.queued);
         assert!(!p2.has_pending());
         assert!(matches!(&api.calls.borrow()[0], Call::Stop { at: Some(at), op_id: Some(_), .. } if at == "2026-10-30T08:50:00.000Z"));
@@ -1029,8 +1177,191 @@ mod tests {
         let running3 = MemRunning::default();
         running3.write(Some(entry("e1", T8, None)));
         let api = FakeApi::answering(vec![Ok(entry("e1", T8, Some(T9)))]);
-        ops(dir3.path(), running3, T9).pause_durably("t", &api, None).unwrap();
-        assert!(matches!(&api.calls.borrow()[0], Call::Pause { op_id: Some(_) }));
+        ops(dir3.path(), running3, T9).pause_durably("t", &api, None, None).unwrap();
+        assert!(matches!(&api.calls.borrow()[0], Call::Pause { op_id: Some(_), reason: None }));
+    }
+
+    // --- #238 / 349d021d: named stops, never before their start ---------
+
+    #[test]
+    fn names_the_entry_a_backdated_stop_ends_so_a_server_that_already_closed_it_still_finds_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = MemRunning::default();
+        running.write(Some(entry("e1", T8, None)));
+        let api = FakeApi::answering(vec![Ok(entry("e1", T8, Some("2026-10-30T08:30:00.000Z")))]);
+        ops(dir.path(), running.clone(), T9).stop_at("t", &api, Some("2026-10-30T08:30:00.000Z"), Some(StopReason::Idle)).unwrap();
+        assert!(matches!(&api.calls.borrow()[0],
+            Call::Stop { at: Some(at), entry_id: Some(e), reason: Some(r), .. } if at == "2026-10-30T08:30:00.000Z" && e == "e1" && r == "idle"));
+        assert_eq!(running.read(), None);
+    }
+
+    #[test]
+    fn sends_no_time_with_a_stop_that_was_not_backdated() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = MemRunning::default();
+        running.write(Some(entry("e1", T8, None)));
+        let api = FakeApi::answering(vec![Ok(entry("e1", T8, Some(T9)))]);
+        ops(dir.path(), running, T9).stop_at("t", &api, None, None).unwrap();
+        assert!(matches!(&api.calls.borrow()[0], Call::Stop { at: None, entry_id: Some(_), reason: None, .. }));
+    }
+
+    #[test]
+    fn never_dates_an_idle_stop_before_the_running_entry_started() {
+        // Idle since 08:00, but the timer started itself at 08:40.
+        let dir = tempfile::tempdir().unwrap();
+        let running = MemRunning::default();
+        let started = "2026-10-30T08:40:00.000Z";
+        running.write(Some(entry("e1", started, None)));
+        let api = FakeApi::answering(vec![Ok(entry("e1", started, Some(started)))]);
+        ops(dir.path(), running.clone(), T9).stop_at("t", &api, Some(T8), Some(StopReason::Idle)).unwrap();
+        assert!(matches!(&api.calls.borrow()[0], Call::Stop { at: Some(at), .. } if at == started));
+
+        // The durable path too, for a sleep measured from before the start.
+        running.write(Some(entry("e2", started, None)));
+        let offline = FakeApi::offline();
+        ops(dir.path(), running.clone(), T9).pause_durably("t", &offline, Some(T8), Some(StopReason::Sleep)).unwrap();
+        assert!(matches!(ops(dir.path(), running, "x").load().as_slice(),
+            [PendingOp::Stop { at, entry_id: Some(e), reason: Some(r), .. }] if at == started && e == "e2" && r == "sleep"));
+    }
+
+    #[test]
+    fn asks_again_without_the_entry_or_the_reason_when_an_older_backend_refuses_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = MemRunning::default();
+        running.write(Some(entry("e1", T8, None)));
+        let older = FakeApi::answering(vec![Err(http(400, "property reason should not exist")), Ok(entry("e1", T8, Some(T9)))]);
+        let r = ops(dir.path(), running, T9).stop_at("t", &older, Some("2026-10-30T08:30:00.000Z"), Some(StopReason::Idle)).unwrap();
+        assert!(!r.queued);
+        let calls = older.calls.borrow();
+        assert!(matches!(&calls[1], Call::Stop { entry_id: None, reason: None, at: Some(_), .. }));
+        let (Call::Stop { op_id: a, .. }, Call::Stop { op_id: b, .. }) = (&calls[0], &calls[1]) else { panic!() };
+        assert_eq!(a, b, "the retry is the same op");
+
+        // A durable pause carrying a reason gets the same second chance.
+        let dir = tempfile::tempdir().unwrap();
+        let running = MemRunning::default();
+        running.write(Some(entry("e1", T8, None)));
+        let older = FakeApi::answering(vec![Err(http(400, "property reason should not exist")), Ok(entry("e1", T8, Some(T9)))]);
+        let r = ops(dir.path(), running, T9).pause_durably("t", &older, None, Some(StopReason::AppQuit)).unwrap();
+        assert!(!r.queued);
+        assert_eq!(
+            older.calls.borrow().iter().map(|c| match c { Call::Pause { reason, .. } => reason.clone(), _ => panic!() }).collect::<Vec<_>>(),
+            vec![Some("app_quit".to_owned()), None]
+        );
+    }
+
+    #[test]
+    fn replays_a_queued_stop_with_its_reason_once_the_server_is_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = MemRunning::default();
+        running.write(Some(entry("e1", T8, None)));
+        let p = ops(dir.path(), running.clone(), T9);
+        p.pause_durably("t", &FakeApi::offline(), None, Some(StopReason::Shutdown)).unwrap();
+        let api = FakeApi::answering(vec![Ok(entry("e1", T8, Some(T9)))]);
+        assert!(p.flush("t", &api).settled);
+        assert!(matches!(&api.calls.borrow()[0], Call::Stop { reason: Some(r), entry_id: Some(e), .. } if r == "shutdown" && e == "e1"));
+    }
+
+    // --- 349d021d: stops for an entry started offline -----------------------
+
+    #[test]
+    fn a_stop_for_an_entry_started_offline_names_it_once_its_start_lands() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = MemRunning::default();
+        let p = ops(dir.path(), running.clone(), T8);
+        let started = p.start("t", Some("p1"), None, &FakeApi::offline(), None, None).unwrap();
+        ops(dir.path(), running.clone(), T9).pause("t", &FakeApi::offline()).unwrap();
+        let queued = p.load();
+        assert!(matches!(queued.as_slice(), [
+            PendingOp::Start { local_entry_id: Some(a), .. },
+            PendingOp::Stop { local_entry_id: Some(b), entry_id: None, .. },
+        ] if *a == started.entry.id && *b == started.entry.id));
+
+        // The start lands and the connection drops again: the stop waits,
+        // now naming the server's entry.
+        let flaky = FakeApi::answering(vec![Ok(entry("e1", T8, None))]);
+        assert!(!p.flush("t", &flaky).settled);
+        assert!(matches!(p.load().as_slice(), [PendingOp::Stop { entry_id: Some(e), local_entry_id: None, .. }] if e == "e1"));
+    }
+
+    #[test]
+    fn a_refused_start_takes_every_stop_of_its_entry_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = MemRunning::default();
+        let p = ops(dir.path(), running.clone(), T8);
+        p.start("t", Some("p1"), None, &FakeApi::offline(), None, None).unwrap();
+        // A switch offline: stop the offline entry, start another.
+        p.switch_to("t", Some("p2"), None, &FakeApi::offline()).unwrap();
+        p.pause("t", &FakeApi::offline()).unwrap();
+        assert_eq!(p.load().len(), 4);
+
+        let api = FakeApi::answering(vec![Err(http(403, "Project archived")), Ok(entry("e2", T8, None)), Ok(entry("e2", T8, Some(T8)))]);
+        let r = p.flush("t", &api);
+        assert!(r.settled);
+        assert_eq!(r.refused.len(), 1);
+        let calls = api.calls.borrow();
+        // The first entry's stop was never sent; the second's names it.
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        assert!(matches!(&calls[2], Call::Stop { entry_id: Some(e), .. } if e == "e2"));
+    }
+
+    #[test]
+    fn drops_a_stop_whose_start_is_gone_rather_than_send_it_bare() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join(FILE_NAME),
+            r#"[{"type":"stop","at":"2026-10-30T09:00:00.000Z","opId":"s","localEntryId":"offline-x"}]"#,
+        )
+        .unwrap();
+        let p = ops(dir.path(), MemRunning::default(), "x");
+        let api = FakeApi::answering(vec![]);
+        assert!(p.flush("t", &api).settled);
+        assert!(api.calls.borrow().is_empty());
+    }
+
+    // --- 5b186d67: a late start answer --------------------------------------
+
+    #[test]
+    fn a_replayed_start_and_stop_leave_nothing_believed_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = MemRunning::default();
+        let p = ops(dir.path(), running.clone(), T8);
+        p.start("t", Some("p1"), None, &FakeApi::offline(), None, None).unwrap();
+        ops(dir.path(), running.clone(), T9).pause("t", &FakeApi::offline()).unwrap();
+
+        // The start lands, then the server goes away again before the stop.
+        let flaky = FakeApi::answering(vec![Ok(entry("e1", T8, None))]);
+        assert!(!p.flush("t", &flaky).settled);
+        assert_eq!(running.read(), None, "the stopped timer isn't put back on the clock");
+
+        let api = FakeApi::answering(vec![Ok(entry("e1", T8, Some(T9)))]);
+        assert!(p.flush("t", &api).settled);
+        assert_eq!(running.read(), None);
+    }
+
+    #[test]
+    fn a_replayed_start_still_running_takes_the_servers_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = MemRunning::default();
+        let p = ops(dir.path(), running.clone(), T8);
+        p.start("t", Some("p1"), None, &FakeApi::offline(), None, None).unwrap();
+        let api = FakeApi::answering(vec![Ok(entry("e1", T8, None))]);
+        assert!(p.flush("t", &api).settled);
+        assert_eq!(running.read().map(|e| e.id).as_deref(), Some("e1"));
+    }
+
+    #[test]
+    fn reports_a_refusal_met_on_the_way_to_a_click_exactly_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = MemRunning::default();
+        let sink: &'static Mutex<Vec<RefusedOp>> = Box::leak(Box::default());
+        let p = ops(dir.path(), running.clone(), T8).reporting_to(sink);
+        p.start("t", Some("p1"), None, &FakeApi::offline(), None, None).unwrap();
+        // The click replays the queue first, which meets a refusal.
+        let api = FakeApi::answering(vec![Err(http(403, "Project archived")), Ok(entry("e2", T9, None))]);
+        p.start("t", Some("p2"), None, &api, None, None).unwrap();
+        assert_eq!(sink.lock().unwrap().len(), 1);
+        assert_eq!(sink.lock().unwrap()[0].message, "Project archived");
     }
 
     #[test]
@@ -1052,8 +1383,16 @@ mod tests {
                     op_id: Some("a".into()),
                     owner: Some("user:u|org:o".into()),
                     idle_seconds: Some(60),
+                    local_entry_id: None,
                 },
-                PendingOp::Stop { at: T9.into(), op_id: None, owner: Some("user:u|org:o".into()), entry_id: Some("e1".into()) },
+                PendingOp::Stop {
+                    at: T9.into(),
+                    op_id: None,
+                    owner: Some("user:u|org:o".into()),
+                    entry_id: Some("e1".into()),
+                    local_entry_id: None,
+                    reason: None,
+                },
             ]
         );
     }

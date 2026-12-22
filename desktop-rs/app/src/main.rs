@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use hiday_core::agent::Agent;
-use hiday_core::api::{ApiClient, ApiError, CompletedTotals, CurrentTimer, IdlePolicy, PairingPoll, Project, Task, TimeEntry};
+use hiday_core::api::{ApiClient, ApiError, CompletedTotals, CurrentTimer, IdlePolicy, PairingPoll, Project, StopReason, Task, TimeEntry};
 use hiday_core::capture::{self, CaptureSettings};
 use hiday_core::idle::{self, IdleAction, IdleDetector, IdleHold};
 use hiday_core::session::{Session, SessionStore};
@@ -821,6 +821,11 @@ fn render_timer() {
     w.set_running(running);
     w.set_paused(paused);
     w.set_clock_visible(visible);
+    // "You're now tracking time…" goes once the timer stops, however it
+    // stops: left up, it also held back the not-tracking reminder.
+    if !running && w.get_auto_started() != "" {
+        w.set_auto_started("".into());
+    }
     render_sync();
     w.set_tracking_project_id(project_id.clone().into());
     if w.get_selected_project_id() != shown.as_str() {
@@ -1594,7 +1599,8 @@ fn quit() {
         move || {
             // Capture stops first: nothing new is queued while it drains.
             stop_capture();
-            if let Err(e) = t.pause_durably(at) {
+            let reason = if RESTART_AFTER_QUIT.load(Ordering::SeqCst) { StopReason::AppUpdate } else { StopReason::AppQuit };
+            if let Err(e) = t.pause_durably(at, reason) {
                 eprintln!("pause on quit failed: {}", e.message());
             }
             let unsent = |t: &Tracker| {
@@ -1892,7 +1898,7 @@ fn on_power_event(event: hiday_core::os::PowerEvent) {
         }
         PowerEvent::ShuttingDown => {
             stop_capture();
-            if let Err(e) = t.pause_durably(at) {
+            if let Err(e) = t.pause_durably(at, StopReason::Shutdown) {
                 eprintln!("pause on shutdown failed: {}", e.message());
             }
             if let Some(agent) = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
