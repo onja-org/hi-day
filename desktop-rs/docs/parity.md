@@ -45,8 +45,8 @@ Each row names Electron's spec files. Port their cases as Rust unit tests along 
 
 | Electron | What | Rust |
 |---|---|---|
-| 121f6e51 | **Corrupt databases:** a corrupt queue or URL database is deleted and recreated. Any other failure to open the URL database turns URL capture off until the next sign-in. | todo: a corrupt file stays corrupt forever, and URL start is retried every second. |
-| (Rust-only) | **Failed deletes:** a failed DELETE or `mark_synced` must stop draining. | todo: it can re-send the same batch in a tight loop on a full disk. |
+| 121f6e51 | **Corrupt databases:** a corrupt queue or URL database is deleted and recreated. Any other failure to open the URL database turns URL capture off until the next sign-in. | **done**: a corrupt file is started afresh, and a URL capture that can't start stays off until the next sign-in. |
+| (Rust-only) | **Failed deletes:** a failed DELETE or `mark_synced` must stop draining. | **done**: the drain and the URL sync stop. |
 | 121f6e51, 397087d9 | **Crash relaunch:** relaunch on a crash, at most 3 in 60 s, then the "Hi Day keeps closing unexpectedly" dialog. | todo: a panic ends the app silently, or kills one worker thread. |
 | 32348699 | **X11 connection loss:** a lost X11 connection marks the window source down. | partial: BadWindow is safe, but a dead connection still reports Up. |
 | 349d021d | **Timer log:** `logs/timer.log` with JSON lines, rotated at 1 MB. | todo (diagnostics). |
@@ -60,7 +60,7 @@ Each row names Electron's spec files. Port their cases as Rust unit tests along 
 | f088a0ca | **Devices page diagnosis:** the on-machine diagnosis for the Devices page is capped at 500 characters. | partial: the 500-character cap is **done** (`ed848665`); the full diagnosis text is todo. |
 | f088a0ca | **Abstract bus on 20.04:** reaching an abstract-socket bus on Ubuntu 20.04. | n/a: zbus handles it. Needs a live check on a real 20.04 session. |
 | 385f00f6 | **Offline cutoff:** URL capture stops at the 7-day offline cutoff. | done: every loop polls `capture_trusted()`. |
-| b29df924 | **Resolver restarts:** the resolver survives stop and start all day. | done: a new manager each time. Tiny orphan race in the backoff thread. |
+| b29df924 | **Resolver restarts:** the resolver survives stop and start all day. | done: a new manager each time; the backoff thread's orphan race is closed. |
 | 6bed79ac | **node:sqlite store** | n/a |
 | 308cee54 | **Windows publish folder:** empty it before publishing. | n/a: build-windows.sh copies the JSON files itself. |
 

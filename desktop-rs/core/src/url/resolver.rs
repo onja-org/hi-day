@@ -308,6 +308,14 @@ impl ResolverManager {
             std::thread::sleep(delay);
             if !manager.inner.stopped.load(Ordering::SeqCst) && !manager.inner.degraded.load(Ordering::SeqCst) {
                 manager.spawn_child();
+                // A stop that landed between the check and the spawn found
+                // no child to end: this one would be left running.
+                if manager.inner.stopped.load(Ordering::SeqCst) {
+                    if let Some(mut child) = manager.inner.child.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
+                }
             }
         });
     }

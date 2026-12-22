@@ -56,11 +56,13 @@ fn from_wire<T: serde::de::DeserializeOwned>(s: String) -> rusqlite::Result<T> {
 }
 
 impl UrlStore {
+    /// A corrupt file is deleted and started afresh; any other failure is
+    /// returned, and the file left alone.
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        Self::init(Connection::open(path)?)
+        crate::sqlite_file::open_recovering(path, &[], |path| Self::init(Connection::open(path)?))
     }
 
     pub fn in_memory() -> rusqlite::Result<Self> {
@@ -158,11 +160,17 @@ impl UrlStore {
         .unwrap_or_default()
     }
 
-    pub fn mark_synced(&self, ids: &[String], at_ms: i64) {
+    /// Whether every one was marked: a full disk can refuse.
+    pub fn mark_synced(&self, ids: &[String], at_ms: i64) -> bool {
         let conn = self.conn();
+        let mut all = true;
         for id in ids {
-            let _ = conn.execute("UPDATE url_sessions SET synced_at = ?1 WHERE id = ?2", params![at_ms, id]);
+            if let Err(e) = conn.execute("UPDATE url_sessions SET synced_at = ?1 WHERE id = ?2", params![at_ms, id]) {
+                eprintln!("url sync: could not mark a session sent: {e}");
+                all = false;
+            }
         }
+        all
     }
 
     /// Everything, on sign-out: none of it is this machine's to keep.
@@ -234,7 +242,11 @@ pub fn sync_once(store: &UrlStore, owner: &str, device_id: &str, keep_titles: bo
     }
     let result = sync_with_older_backend_fallback(&batch, &mut send);
     if let SyncAttempt::Acked(ids) = &result {
-        store.mark_synced(ids, chrono::Utc::now().timestamp_millis());
+        // Sent but still unsynced on disk: a caller looping until nothing
+        // is pending would send the same batch again and again.
+        if !store.mark_synced(ids, chrono::Utc::now().timestamp_millis()) {
+            return SyncAttempt::Failed { status: None };
+        }
     }
     result
 }
@@ -242,6 +254,25 @@ pub fn sync_once(store: &UrlStore, owner: &str, device_id: &str, keep_titles: bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deletes_a_corrupt_file_and_starts_empty_instead_of_failing_every_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DB_FILE);
+        std::fs::write(&path, vec![0x5a; 4096]).unwrap();
+        let store = UrlStore::open(&path).expect("started afresh");
+        assert_eq!(store.count_pending(), 0);
+    }
+
+    #[test]
+    fn leaves_the_path_alone_when_the_failure_says_nothing_about_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory where the file should be: not corrupt, just unusable.
+        let path = dir.path().join(DB_FILE);
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(UrlStore::open(&path).is_err());
+        assert!(path.is_dir(), "not deleted");
+    }
 
     fn session(id: &str, ended: Option<i64>) -> UrlSession {
         UrlSession {

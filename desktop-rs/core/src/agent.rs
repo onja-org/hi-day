@@ -346,6 +346,10 @@ impl Agent {
             std::thread::spawn(move || {
                 let mut was_tracking = None;
                 let mut last_sync = Instant::now();
+                // A capture that couldn't start (its database won't open, no
+                // reader to run) stays off until the next sign-in, rather
+                // than being tried — and logged — every second.
+                let mut unavailable = false;
                 loop {
                     let current = settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
                     let wanted = current.as_ref().is_some_and(|s| s.app_url_tracking == capture::AppUrlTracking::AppsUrls)
@@ -353,8 +357,12 @@ impl Agent {
                     let tracking = tracker.is_tracking();
                     let mut slot = url.lock().unwrap_or_else(|e| e.into_inner());
                     match (wanted, slot.as_ref()) {
-                        (true, None) => {
+                        (true, None) if !unavailable => {
                             *slot = resolver_spawn_config().and_then(|r| UrlCapture::start(&data_dir, &device_id, &owner, r, tracking));
+                            unavailable = slot.is_none();
+                            if unavailable {
+                                eprintln!("url capture could not start; off until the next sign-in");
+                            }
                             was_tracking = Some(tracking);
                         }
                         (false, Some(capture)) => {

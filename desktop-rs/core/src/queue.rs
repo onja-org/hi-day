@@ -90,13 +90,17 @@ pub struct QueueStore {
 }
 
 impl QueueStore {
+    /// A file that isn't a database is started afresh (its images go with
+    /// it), rather than leave the queue in memory at every launch.
     pub fn open(db_path: &Path) -> rusqlite::Result<Self> {
         if let Some(dir) = db_path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
         let blobs_dir = PathBuf::from(format!("{}.blobs", db_path.display()));
-        let _ = std::fs::create_dir_all(&blobs_dir);
-        Self::init(Connection::open(db_path)?, Some(blobs_dir))
+        crate::sqlite_file::open_recovering(db_path, std::slice::from_ref(&blobs_dir), |path| {
+            let _ = std::fs::create_dir_all(&blobs_dir);
+            Self::init(Connection::open(path)?, Some(blobs_dir.clone()))
+        })
     }
 
     pub fn in_memory() -> rusqlite::Result<Self> {
@@ -210,16 +214,23 @@ impl QueueStore {
             .collect()
     }
 
-    pub fn remove(&self, ids: &[i64]) {
+    /// Whether every row went: a full or read-only disk can refuse.
+    pub fn remove(&self, ids: &[i64]) -> bool {
+        let mut removed = Vec::with_capacity(ids.len());
         {
             let db = self.conn();
             for id in ids {
-                let _ = db.execute("DELETE FROM queued_items WHERE id = ?1", params![id]);
+                match db.execute("DELETE FROM queued_items WHERE id = ?1", params![id]) {
+                    Ok(_) => removed.push(*id),
+                    Err(e) => eprintln!("could not remove queued item {id}: {e}"),
+                }
             }
         }
-        for id in ids {
+        // A row that stayed keeps its image, or it would go up without one.
+        for id in &removed {
             self.delete_blob(*id);
         }
+        removed.len() == ids.len()
     }
 
     pub fn schedule_retry(&self, retries: &[(i64, DateTime<Utc>)]) {
@@ -323,11 +334,11 @@ impl OfflineQueue {
                 return;
             }
             let ids: Vec<i64> = batch.iter().map(|i| i.id).collect();
-            match sender.send(&batch) {
+            let removed = match sender.send(&batch) {
                 SendOutcome::Accepted => self.store.remove(&ids),
                 SendOutcome::Discard => {
                     eprintln!("{}: batch of {} refused for good, discarding", sender.kind(), ids.len());
-                    self.store.remove(&ids);
+                    self.store.remove(&ids)
                 }
                 SendOutcome::Retry => {
                     let retries: Vec<_> = batch
@@ -337,6 +348,11 @@ impl OfflineQueue {
                     self.store.schedule_retry(&retries);
                     return;
                 }
+            };
+            // Sent but still on disk: taking the next batch would take the
+            // same one again, and send it again, as fast as the server answers.
+            if !removed {
+                return;
             }
             if batch.len() < sender.max_batch_size() {
                 return;
@@ -400,6 +416,38 @@ mod tests {
         q.flush_all();
         assert_eq!(*fake.sent.lock().unwrap(), vec![vec![1, 2], vec![3, 4], vec![5]]);
         assert_eq!(q.pending_count(), 0);
+    }
+
+    #[test]
+    fn stops_draining_when_the_disk_will_not_let_a_sent_batch_go() {
+        let fake = Fake::new(2, vec![]);
+        let q = queue_with(fake.clone());
+        for i in 0..4 {
+            q.enqueue("app-event", &serde_json::json!({ "n": i }), None);
+        }
+        q.store
+            .conn()
+            .execute_batch("CREATE TRIGGER refuse BEFORE DELETE ON queued_items BEGIN SELECT RAISE(ABORT, 'disk full'); END;")
+            .unwrap();
+        q.flush_all();
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 1, "the same batch isn't sent over and over");
+        assert_eq!(q.pending_count(), 4);
+    }
+
+    #[test]
+    fn starts_afresh_over_a_file_that_is_not_a_database_and_drops_its_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("queue.db");
+        std::fs::write(&path, b"this is not sqlite, just bytes that happen to be here").unwrap();
+        let blobs = dir.path().join("queue.db.blobs");
+        std::fs::create_dir_all(&blobs).unwrap();
+        std::fs::write(blobs.join("7"), b"jpeg").unwrap();
+        let store = QueueStore::open(&path).expect("opened afresh");
+        assert_eq!(store.count("app-event"), 0);
+        assert!(!blobs.join("7").exists());
+        drop(store);
+        // And it really is a database now.
+        assert!(QueueStore::open(&path).is_ok());
     }
 
     #[test]

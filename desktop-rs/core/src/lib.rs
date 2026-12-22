@@ -21,6 +21,7 @@ pub mod pending;
 pub mod power_on;
 pub mod prefs;
 pub mod queue;
+pub mod sqlite_file;
 pub mod recovery;
 pub mod reminder;
 #[cfg(target_os = "linux")]
