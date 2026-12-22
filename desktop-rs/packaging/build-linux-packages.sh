@@ -3,18 +3,26 @@
 # .deb, both named hiday-rs so they install beside the Electron app while
 # it is still the one in use. Nothing is published.
 #   packaging/build-linux-packages.sh      → target/dist/
+# HIDAY_TEST_PACKAGE=1 builds them with the developer overrides on, into
+# target/dist-test/, for scripts/e2e/update.sh only: never hand one out.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-DIST=$ROOT/target/dist; STAGE=$ROOT/target/packaging; TOOLS=$ROOT/target/packaging-tools
+if [ "${HIDAY_TEST_PACKAGE:-}" = 1 ]; then DIST_NAME=dist-test; else DIST_NAME=dist; fi
+DIST=$ROOT/target/$DIST_NAME; STAGE=$ROOT/target/packaging; TOOLS=$ROOT/target/packaging-tools
 ICONS=$ROOT/../desktop/build/icons
 # Pinned by checksum: both are "continuous" builds upstream, so a change
 # there fails this build rather than slipping into a package.
 APPIMAGETOOL_SHA256=e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03
 RUNTIME_SHA256=617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46
 
-docker/build-linux.sh build --release
+if [ "${HIDAY_TEST_PACKAGE:-}" = 1 ]; then
+  echo "TEST PACKAGES: built with the developer overrides on. Not for anyone's machine." >&2
+  docker/build-linux.sh build --release --features dev-overrides
+else
+  docker/build-linux.sh build --release
+fi
 rm -rf "$STAGE" && mkdir -p "$STAGE" "$DIST" "$TOOLS"
 BIN=$ROOT/target/focal/release/hiday
 
@@ -79,9 +87,9 @@ chmod +x "$TOOLS/appimagetool"
 # Both tools run in the 20.04 container: no FUSE there, so appimagetool unpacks itself.
 docker run --rm -v "$ROOT":/src -w /src hiday-rs-focal bash -c "
   set -e
-  dpkg-deb --root-owner-group --build target/packaging/deb target/dist/hiday-rs_${VERSION}_amd64.deb >/dev/null
+  dpkg-deb --root-owner-group --build target/packaging/deb target/$DIST_NAME/hiday-rs_${VERSION}_amd64.deb >/dev/null
   ARCH=x86_64 target/packaging-tools/appimagetool --appimage-extract-and-run --no-appstream \
-    --runtime-file target/packaging-tools/runtime-x86_64 target/packaging/AppDir target/dist/hiday-rs-linux-x86_64.AppImage >/dev/null 2>&1
-  chown -R $(id -u):$(id -g) target/dist target/packaging
+    --runtime-file target/packaging-tools/runtime-x86_64 target/packaging/AppDir target/$DIST_NAME/hiday-rs-linux-x86_64.AppImage >/dev/null 2>&1
+  chown -R $(id -u):$(id -g) target/$DIST_NAME target/packaging
 "
 ls -la "$DIST"

@@ -144,7 +144,9 @@ pub fn locked() -> bool {
     let gnome = screensaver("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver");
     let freedesktop = screensaver("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver");
     std::thread::scope(|scope| {
-        let answers = [scope.spawn(logind), scope.spawn(gnome), scope.spawn(freedesktop)];
+        // A source that fails, however it fails, has no answer: never a crash.
+        let ask = |query: Box<dyn FnOnce() -> Option<bool> + Send + std::panic::UnwindSafe>| move || crate::crash::catching(query).ok().flatten();
+        let answers = [scope.spawn(ask(Box::new(logind))), scope.spawn(ask(Box::new(gnome))), scope.spawn(ask(Box::new(freedesktop)))];
         answers.into_iter().any(|a| a.join().ok().flatten() == Some(true))
     })
 }

@@ -1349,6 +1349,7 @@ fn poll_pairing(code: String) {
                     if let Err(e) = core().store.save(&session) {
                         eprintln!("could not save the session: {e}");
                     }
+                    warm_queue_key();
                     let _ = slint::invoke_from_event_loop(move || show_main(session));
                     return;
                 }
@@ -1712,6 +1713,7 @@ fn quit() {
 }
 
 fn quit_for(kind: QuitKind) {
+    hiday_core::crash::set_quitting();
     let at = hiday_core::tracker::local_now_ms();
     let Some(t) = tracker() else {
         let _ = slint::quit_event_loop();
@@ -1893,10 +1895,20 @@ fn reset_server() {
 }
 
 /// The keyring lookup can block on D-Bus: done off the UI thread.
+/// Asks the keyring for the offline queue's key here, off the UI thread,
+/// once a session is loaded or saved: after the session's own keyring read,
+/// so the two don't race at an unlock prompt, and the answer is ready before
+/// the timer first reads its queue. Only when someone is signed in.
+fn warm_queue_key() {
+    if let Some(sealer) = hiday_core::sealer::installed() {
+        sealer.available();
+    }
+}
+
 fn continue_to_session() {
     window().set_view("loading".into());
     background(
-        || core().store.load(),
+        || core().store.load().inspect(|_| warm_queue_key()),
         |session| match session {
             Some(session) => show_main(session),
             None => show_login(""),
@@ -2227,9 +2239,9 @@ fn main() -> Result<(), slint::PlatformError> {
     hiday_core::crash::install(hiday_core::data_dir());
     // The offline timer queue is sealed with a key from the OS keyring.
     // Asked now, off the UI thread: a keyring can take a moment to answer.
+    // Its key is asked for once someone is signed in (`warm_queue_key`).
     if hiday_core::dev_env("HIDAY_PLAIN_QUEUE").is_none() {
         hiday_core::sealer::install(Box::new(hiday_core::sealer::KeyringSealer::for_data_dir(&hiday_core::data_dir())));
-        std::thread::spawn(|| hiday_core::sealer::installed().map(|s| s.available()));
     }
     let ignored = hiday_core::ignored_dev_overrides();
     if !ignored.is_empty() {
@@ -2564,6 +2576,7 @@ fn main() -> Result<(), slint::PlatformError> {
 /// to say why or that it could be started again. "Try again" starts with a
 /// clean slate, so the count doesn't refuse it.
 fn explain_crash_loop() -> Result<(), slint::PlatformError> {
+    hiday_core::crash::remember_executable();
     let dialog = CrashLoopWindow::new()?;
     dialog.set_window_icon(window_icon());
     dialog.on_try_again(|| {

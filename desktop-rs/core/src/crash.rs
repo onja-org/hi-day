@@ -81,13 +81,31 @@ pub fn decide(data_dir: &Path, now: i64) -> Action {
 
 /// The program to start again. An AppImage runs from a mount that goes away
 /// with this process: `$APPIMAGE` is the file the person opened.
-pub fn executable() -> Option<PathBuf> {
+fn executable() -> Option<PathBuf> {
     std::env::var_os("APPIMAGE").map(PathBuf::from).or_else(|| std::env::current_exe().ok())
+}
+
+static EXECUTABLE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+
+/// Worked out once, at start: after a `.deb` upgrade replaces the running
+/// binary, Linux names this process's executable `… (deleted)`, and a
+/// crash would have nothing to start again. The path it was started from
+/// holds the new version by then.
+pub fn remember_executable() {
+    EXECUTABLE.get_or_init(executable);
+}
+
+/// Set as quitting begins: a panic while tearing down mustn't bring the app
+/// back the person just closed.
+static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_quitting() {
+    QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Starts a fresh copy, told to wait for this one's lock.
 pub fn relaunch(args: &[&str]) -> std::io::Result<()> {
-    let program = executable().ok_or_else(|| std::io::Error::other("no executable"))?;
+    let program = EXECUTABLE.get_or_init(executable).clone().ok_or_else(|| std::io::Error::other("no executable"))?;
     std::process::Command::new(program).args(args).env(RELAUNCHED_ENV, "1").spawn().map(drop)
 }
 
@@ -111,10 +129,16 @@ pub fn catching<T>(work: impl FnOnce() -> T + std::panic::UnwindSafe) -> std::th
 pub fn install(data_dir: PathBuf) {
     use std::sync::atomic::{AtomicBool, Ordering};
     static HANDLING: AtomicBool = AtomicBool::new(false);
+    remember_executable();
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         default(info);
         if PANIC_EXPECTED.with(|p| p.get()) || HANDLING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        // Left to end as it would have: the quit carries on.
+        if QUITTING.load(Ordering::SeqCst) {
+            eprintln!("[fatal] while quitting: not relaunching");
             return;
         }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);

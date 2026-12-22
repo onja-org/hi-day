@@ -10,10 +10,11 @@ OUT=${TMPDIR:-/tmp}/hiday-e2e/update; rm -rf "$OUT"; mkdir -p "$OUT/channel" "$O
 wait_s(){ timeout "$1" tail -f /dev/null; }
 step(){ echo; echo "== $*"; }
 ui(){ python3 "$D/ui.py" "$pid" "$@"; }
-"$ROOT/packaging/build-linux-packages.sh" >/dev/null 2>&1 || { echo "packaging failed"; exit 1; }
+# With the overrides on: the channel, key and first check below are those.
+HIDAY_TEST_PACKAGE=1 "$ROOT/packaging/build-linux-packages.sh" >/dev/null 2>&1 || { echo "packaging failed"; exit 1; }
 "$ROOT/docker/build-linux.sh" test -p hiday-core --no-run >/dev/null 2>&1
 TESTS=$(ls -t "$ROOT"/target/focal/debug/deps/hiday_core-* | grep -v '\.d$' | head -1)
-CURRENT=$ROOT/target/dist/hiday-rs-linux-x86_64.AppImage
+CURRENT=$ROOT/target/dist-test/hiday-rs-linux-x86_64.AppImage
 # The "new" build: this one with a marker on the end (past the image, so it
 # still runs), so it's plain to see which file ended up installed.
 cp "$CURRENT" "$OUT/channel/new.AppImage"; printf 'HIDAY-UPDATE-MARKER' >> "$OUT/channel/new.AppImage"

@@ -45,6 +45,7 @@ ONLY="D E" scripts/e2e/offline-idle.sh # just some
 - **D.** Offline: stop, start another project, quit and relaunch offline (projects come from the cache), start and stop again, then reconnect. Every op replays with its original time.
 - **E.** SIGTERM while running: the timer is paused before exit.
 - **G.** Idle past the threshold, then "Assign to another project…": the idle time is kept on Project Two. Its entry starts where input stopped, with the idle seconds recorded.
+- `SEALED=1` runs it with the offline queue sealed, as it ships, and `queued` lists the queue's files instead of its contents. `ADOPT=1` queues D's first ops plain, as an older version would, and relaunches sealed, which must bring them across.
 - **B2** (B′). Sleep with the network down, back before wake: the queued stop is flushed first and the resume is still seamless.
 - **F.** Sleep while a startup refresh hangs (blackhole proxy): the handler finishes in about 1.5 s, and the hold time equals the signal time. Quit takes about 5 s, the upload budget (`drain.sh`): every request made while quitting ends by the deadline.
 

@@ -5,8 +5,10 @@
 set -u
 D=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$D/../.." && pwd)
 B=${HIDAY_BIN:-$ROOT/target/focal/release/hiday}
-# The queue is read below as JSON: keep it unsealed (a dev-overrides build only).
-export HIDAY_PLAIN_QUEUE=1
+# The queue is read below as JSON, so it's kept unsealed (a dev-overrides
+# build only). SEALED=1 runs it sealed, as it ships: "queued" then says
+# which files hold it rather than what's in them.
+if [ -n "${SEALED:-}" ]; then unset HIDAY_PLAIN_QUEUE; else export HIDAY_PLAIN_QUEUE=1; fi
 BACKEND_ENV=${HIDAY_BACKEND_ENV:?set HIDAY_BACKEND_ENV}
 USER_ID=${HIDAY_E2E_USER_ID:?set HIDAY_E2E_USER_ID}
 P1=${HIDAY_E2E_PROJECT:?set HIDAY_E2E_PROJECT}; P2=${HIDAY_E2E_PROJECT_2:?set HIDAY_E2E_PROJECT_2}
@@ -83,7 +85,10 @@ shows; entries | tail -2 | sed 's/^/   db: /'
 fi
 if want D; then
 step "D. Offline: stop; start other project; quit + relaunch offline; start/stop again; reconnect"
-queued(){ python3 -c "import json;print([o['type'] for o in json.load(open('$HOME/.config/hiday/pending-timer-ops.json'))])" 2>/dev/null || echo "[]"; }
+queued(){
+  if [ -n "${SEALED:-}" ]; then (cd "$HOME/.config/hiday" && echo "files: $(ls -m pending-timer-ops* 2>/dev/null)"); return; fi
+  python3 -c "import json;print([o['type'] for o in json.load(open('$HOME/.config/hiday/pending-timer-ops.json'))])" 2>/dev/null || echo "[]"
+}
 # Running already after C: a click on the running row would stop it.
 ui dump | grep -q "push button: 'Stop timer'" || { ui click "$P1" >/dev/null; wait_s 3; }
 proxy_down
@@ -93,7 +98,11 @@ shows; echo "   queued: $(queued)"
 wait_s 3; echo "   quitting (SIGTERM pauses) and relaunching while offline…"; kill -TERM "$pid"
 # Offline, the quit spends its 5 s drain on uploads that can't go: a launch
 # before it exits would only show the old window.
-while kill -0 "$pid" 2>/dev/null; do wait_s 0.1; done; t3=$(date +%T.%3N); launch
+while kill -0 "$pid" 2>/dev/null; do wait_s 0.1; done; t3=$(date +%T.%3N)
+# ADOPT=1: what was queued plain (as by an older version) is relaunched
+# sealed, which must bring it across rather than set it aside.
+if [ -n "${ADOPT:-}" ]; then unset HIDAY_PLAIN_QUEUE; SEALED=1; fi
+launch
 shows; ui dump | grep -E "list item" | sed "s/^ */   ui (from cache): /"; echo "   queued: $(queued)"
 ui click "$P1" >/dev/null; wait_s 1; t4=$(date +%T.%3N)
 wait_s 3; ui click "Stop timer" >/dev/null; wait_s 1; t5=$(date +%T.%3N)
