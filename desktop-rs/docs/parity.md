@@ -30,7 +30,7 @@ Each row names Electron's spec files. Port their cases as Rust unit tests along 
 
 | Electron | What | Rust |
 |---|---|---|
-| 07be1229, 322df23c | **Sealed queue:** the offline queue is sealed (encrypted). A plain file that appears later is set aside. With no keyring it stays plain until a launch that can seal. | todo. Rust writes plain `pending-timer-ops.json`. |
+| 07be1229, 322df23c | **Sealed queue:** the offline queue is sealed (encrypted). A plain file that appears later is set aside. With no keyring it stays plain until a launch that can seal. | **done** (`sealer`, `pending`): ChaCha20-Poly1305 (ring) with a 32-byte key kept in the OS keyring, one key per data directory. File names follow Electron (`.json`, `.dat`, `.sealed` marker). A keyring that can't answer leaves the run plain. Electron's `.dat` (safeStorage) can't be opened here, so a migrated install carries over only a plain queue. The e2e scripts that read the queue set the dev-only `HIDAY_PLAIN_QUEUE`. |
 | 07be1229 | **Installed builds ignore dev overrides:** intervals, simulate-offline, API URL. | **done** (`dev_env`), decided at build time: a release ignores them unless built with `--features dev-overrides`, which the e2e runs use. Ignored ones are named in the log. The logging-only `HIDAY_DEBUG_*` switches stay on; `HIDAY_DEBUG_POWER`'s fake sleep signals are gated. |
 
 ## Uploads and getting attention

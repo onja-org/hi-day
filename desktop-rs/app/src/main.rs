@@ -2225,6 +2225,12 @@ fn main() -> Result<(), slint::PlatformError> {
     };
     // From here on a panic, on any thread, relaunches the app.
     hiday_core::crash::install(hiday_core::data_dir());
+    // The offline timer queue is sealed with a key from the OS keyring.
+    // Asked now, off the UI thread: a keyring can take a moment to answer.
+    if hiday_core::dev_env("HIDAY_PLAIN_QUEUE").is_none() {
+        hiday_core::sealer::install(Box::new(hiday_core::sealer::KeyringSealer::for_data_dir(&hiday_core::data_dir())));
+        std::thread::spawn(|| hiday_core::sealer::installed().map(|s| s.available()));
+    }
     let ignored = hiday_core::ignored_dev_overrides();
     if !ignored.is_empty() {
         eprintln!("ignored in this build (developer overrides): {}", ignored.join(", "));

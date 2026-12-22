@@ -24,7 +24,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::{verdict, ApiClient, ApiError, ApiResult, StopReason, TimeEntry, Verdict};
 
+/// The queue as plain JSON: with no sealer, or none this machine can use.
 const FILE_NAME: &str = "pending-timer-ops.json";
+/// The queue sealed (`crate::sealer`).
+const SEALED_FILE_NAME: &str = "pending-timer-ops.dat";
+/// Present while this install keeps its queue sealed. A plain file found
+/// then wasn't written by this app, so it's set aside rather than replayed.
+/// Without it, the plain file is the queue an older version left, or one a
+/// launch that couldn't seal wrote, and moving it across keeps those hours.
+const SEALED_MARKER_NAME: &str = "pending-timer-ops.sealed";
 
 /// Answered instead of acting when replay found the session gone: queueing
 /// the click would start a clock nothing it records could ever reach.
@@ -243,8 +251,15 @@ pub fn not_before_start(at: &str, entry: Option<&TimeEntry>) -> String {
     }
 }
 
+fn parse_ops(json: &[u8]) -> Vec<PendingOp> {
+    serde_json::from_slice(json).unwrap_or_default()
+}
+
 pub struct PendingOps<'a, R: RunningEntryStore> {
     path: PathBuf,
+    data_dir: PathBuf,
+    /// The app's (`crate::sealer::installed`); none in tests.
+    sealer: Option<&'a dyn crate::sealer::Sealer>,
     running: R,
     now: Box<dyn Fn() -> String + Send + Sync>,
     /// Whoever is signed in; `None` treats every op as theirs.
@@ -271,6 +286,8 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
     ) -> Self {
         Self {
             path: data_dir.join(FILE_NAME),
+            data_dir: data_dir.to_path_buf(),
+            sealer: crate::sealer::installed(),
             running,
             now: Box::new(now),
             owner: owner.map(str::to_owned),
@@ -294,8 +311,90 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
         self
     }
 
+    #[cfg(test)]
+    fn sealed_by(mut self, sealer: &'a dyn crate::sealer::Sealer) -> Self {
+        self.sealer = Some(sealer);
+        self
+    }
+
+    /// Asked each time: whether this launch's keyring could give a key.
+    fn sealing(&self) -> Option<&'a dyn crate::sealer::Sealer> {
+        self.sealer.filter(|s| s.available())
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.data_dir.join(name)
+    }
+
     fn load_all(&self) -> Vec<PendingOp> {
-        fs::read(&self.path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        match self.sealing() {
+            Some(sealer) => {
+                self.adopt_plain_file(sealer);
+                self.read_sealed(sealer)
+            }
+            None => parse_ops(&fs::read(&self.path).unwrap_or_default()),
+        }
+    }
+
+    fn read_sealed(&self, sealer: &dyn crate::sealer::Sealer) -> Vec<PendingOp> {
+        let path = self.file(SEALED_FILE_NAME);
+        let Ok(bytes) = fs::read(&path) else { return Vec::new() };
+        match sealer.open(&bytes) {
+            Some(json) => parse_ops(&json),
+            None => {
+                self.set_aside(&path, "the sealed queue could not be opened");
+                Vec::new()
+            }
+        }
+    }
+
+    fn write_sealed(&self, sealer: &dyn crate::sealer::Sealer, all: &[PendingOp]) -> bool {
+        let path = self.file(SEALED_FILE_NAME);
+        if all.is_empty() {
+            let _ = fs::remove_file(&path);
+            return true;
+        }
+        let Some(sealed) = serde_json::to_vec(all).ok().and_then(|json| sealer.seal(&json)) else { return false };
+        match crate::write_atomic(&path, &sealed) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("could not save pending timer ops: {e}");
+                false
+            }
+        }
+    }
+
+    /// While sealing: brings an older version's (or an unsealing launch's)
+    /// plain queue across, or sets aside a plain file that appeared while
+    /// the queue was sealed.
+    fn adopt_plain_file(&self, sealer: &dyn crate::sealer::Sealer) {
+        let marker = self.file(SEALED_MARKER_NAME);
+        let Ok(plain) = fs::read(&self.path) else {
+            if !marker.exists() {
+                let _ = crate::write_atomic(&marker, b"");
+            }
+            return;
+        };
+        if marker.exists() {
+            self.set_aside(&self.path, "a plain queue file appeared after the queue was sealed");
+            return;
+        }
+        let mut all = self.read_sealed(sealer);
+        all.extend(parse_ops(&plain));
+        // Sealed first, so a crash between the two can't lose them.
+        if self.write_sealed(sealer, &all) {
+            let _ = crate::write_atomic(&marker, b"");
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+
+    /// Moved aside, not deleted: it may hold somebody's real hours, and
+    /// support can still look. Never replayed.
+    fn set_aside(&self, path: &Path, why: &str) {
+        let aside = PathBuf::from(format!("{}.set-aside-{}", path.display(), (self.clock_ms)()));
+        if fs::rename(path, &aside).is_ok() {
+            eprintln!("pending timer ops: {why}; moved to {}, not replayed", aside.display());
+        }
     }
 
     /// The actions of whoever is signed in.
@@ -315,6 +414,17 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
             Some(owner) => self.load_all().into_iter().filter(|op| op.owner() != Some(owner)).collect(),
         };
         all.extend_from_slice(ops);
+        if let Some(sealer) = self.sealing() {
+            self.write_sealed(sealer, &all);
+            return;
+        }
+        // A launch that can't seal writes plain, so the next that can must
+        // bring this across rather than set it aside as planted. Dropping
+        // the marker costs a forger nothing they couldn't get by switching
+        // the keyring off for a launch.
+        if self.sealer.is_some() {
+            let _ = fs::remove_file(self.file(SEALED_MARKER_NAME));
+        }
         if all.is_empty() {
             let _ = fs::remove_file(&self.path);
             return;
@@ -350,7 +460,9 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
 
     /// A view of the same file with no owner filter, for whole-file rewrites.
     fn reborrow(&self) -> PendingOps<'a, NoRunning> {
-        PendingOps::with_clock(self.path.parent().unwrap_or(Path::new(".")), NoRunning, None, self.backoff, String::new)
+        let mut view = PendingOps::with_clock(&self.data_dir, NoRunning, None, self.backoff, String::new);
+        view.sealer = self.sealer;
+        view
     }
 
     fn stamp(&self, op: PendingOp) -> PendingOp {
@@ -1335,6 +1447,79 @@ mod tests {
         let api = FakeApi::answering(vec![]);
         assert!(p.flush("t", &api).settled);
         assert!(api.calls.borrow().is_empty());
+    }
+
+    // --- 07be1229, 322df23c: the sealed queue ----------------------------------
+
+    struct NoKeyring;
+    impl crate::sealer::Sealer for NoKeyring {
+        fn available(&self) -> bool {
+            false
+        }
+        fn seal(&self, _: &[u8]) -> Option<Vec<u8>> {
+            None
+        }
+        fn open(&self, _: &[u8]) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    const ONE_STOP: &str = r#"[{"type":"stop","at":"2026-10-30T09:00:00.000Z","opId":"s1","entryId":"e1"}]"#;
+
+    fn sealer() -> &'static crate::sealer::KeySealer {
+        Box::leak(Box::new(crate::sealer::KeySealer::new(&[3; 32])))
+    }
+
+    fn files(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn the_queue_is_sealed_and_an_older_versions_plain_queue_is_brought_across_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = sealer();
+        fs::write(dir.path().join(FILE_NAME), ONE_STOP).unwrap();
+        let p = ops(dir.path(), MemRunning::default(), T9).sealed_by(key);
+        assert_eq!(p.load().len(), 1, "the older version's hours are kept");
+        assert_eq!(files(dir.path()), vec![SEALED_FILE_NAME, SEALED_MARKER_NAME]);
+        let sealed = fs::read(dir.path().join(SEALED_FILE_NAME)).unwrap();
+        assert!(!String::from_utf8_lossy(&sealed).contains("opId"), "not readable on disk");
+        p.save(&[]);
+        assert_eq!(files(dir.path()), vec![SEALED_MARKER_NAME]);
+    }
+
+    #[test]
+    fn a_plain_file_planted_after_sealing_is_set_aside_not_replayed() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = sealer();
+        let p = ops(dir.path(), MemRunning::default(), T9).sealed_by(key);
+        assert!(p.load().is_empty());
+        fs::write(dir.path().join(FILE_NAME), ONE_STOP).unwrap();
+        assert!(p.load().is_empty(), "never replayed");
+        assert!(!dir.path().join(FILE_NAME).exists());
+        assert!(files(dir.path()).iter().any(|f| f.starts_with("pending-timer-ops.json.set-aside-")));
+    }
+
+    #[test]
+    fn a_launch_without_a_keyring_queues_plain_and_the_next_that_can_seal_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = sealer();
+        assert!(ops(dir.path(), MemRunning::default(), T9).sealed_by(key).load().is_empty());
+        let plain_launch = ops(dir.path(), MemRunning::default(), T9).sealed_by(&NoKeyring);
+        plain_launch.save(&parse_ops(ONE_STOP.as_bytes()));
+        assert!(!dir.path().join(SEALED_MARKER_NAME).exists());
+        assert_eq!(ops(dir.path(), MemRunning::default(), T9).sealed_by(key).load().len(), 1);
+        assert!(!dir.path().join(FILE_NAME).exists());
+    }
+
+    #[test]
+    fn a_sealed_queue_that_wont_open_is_set_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(SEALED_FILE_NAME), b"HDQ1 not ours").unwrap();
+        assert!(ops(dir.path(), MemRunning::default(), T9).sealed_by(sealer()).load().is_empty());
+        assert!(files(dir.path()).iter().any(|f| f.starts_with("pending-timer-ops.dat.set-aside-")));
     }
 
     // --- 5b186d67: a late start answer --------------------------------------

@@ -29,6 +29,7 @@ pub mod reminder;
 #[cfg(target_os = "linux")]
 pub mod crash;
 pub mod screen;
+pub mod sealer;
 pub mod setup_state;
 pub mod screencast;
 pub mod screenshot;
@@ -61,7 +62,8 @@ pub const DEV_OVERRIDES: bool = cfg!(any(debug_assertions, feature = "dev-overri
 
 /// Every override `dev_env` reads. The logging switches (`HIDAY_DEBUG_*`)
 /// aren't among them: they change nothing that's sent.
-pub const DEV_OVERRIDE_NAMES: [&str; 15] = [
+pub const DEV_OVERRIDE_NAMES: [&str; 16] = [
+    "HIDAY_PLAIN_QUEUE",
     "DESKTOP_API_URL",
     "HIDAY_URL_RESOLVER",
     "HIDAY_UPDATE_CHANNEL",

@@ -6,6 +6,8 @@
 set -u
 D=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$D/../.." && pwd)
 B=${HIDAY_BIN:-$ROOT/target/focal/release/hiday}
+# The queue is read below as JSON: keep it unsealed (a dev-overrides build only).
+export HIDAY_PLAIN_QUEUE=1
 BACKEND_ENV=${HIDAY_BACKEND_ENV:?set HIDAY_BACKEND_ENV}
 USER_ID=${HIDAY_E2E_USER_ID:?set HIDAY_E2E_USER_ID}; P1=${HIDAY_E2E_PROJECT:?set HIDAY_E2E_PROJECT}
 : "${PGPASSWORD:?set PGPASSWORD}"
