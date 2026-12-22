@@ -111,6 +111,11 @@ export class Membership {
   @Column({ type: 'numeric', precision: 5, scale: 2, nullable: true })
   expectedWeeklyHours: string | null;
 
+  /** Hours expected on each expected work day; `null` inherits the
+   * Organisation's `workingHoursPerDay`. */
+  @Column({ type: 'numeric', precision: 4, scale: 2, nullable: true })
+  expectedDailyHours: string | null;
+
   @Column({ type: 'numeric', precision: 5, scale: 2, nullable: true })
   weeklyLimitHours: string | null;
 
