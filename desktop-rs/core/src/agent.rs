@@ -425,13 +425,14 @@ impl Agent {
                 )
             });
             #[cfg(target_os = "linux")]
-            let (x11_state, atspi) = (if x11.is_some() { SourceState::Up } else { SourceState::Down }, atspi.clone());
+            let (x11, atspi) = (x11.clone(), atspi.clone());
             let url = url.clone();
             std::thread::spawn(move || loop {
                 #[cfg(target_os = "linux")]
                 let health = capture::assess_linux_app_capture(
                     wayland,
-                    x11_state,
+                    // Each time: a connection lost since start is down.
+                    x11.as_ref().as_ref().map_or(SourceState::Down, |x| x.state()),
                     atspi.as_ref().map(|a| a.state()).unwrap_or(SourceState::Down),
                 );
                 // Elsewhere the OS names the window in front: as Electron

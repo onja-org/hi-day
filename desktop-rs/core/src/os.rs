@@ -201,26 +201,56 @@ mod focus {
         root: Window,
         active_window: Atom,
         net_wm_name: Atom,
+        /// Lost with the connection: the X server went away, or the socket
+        /// broke. Every read after fails the same way, so the source is down,
+        /// not "no window in front".
+        lost: std::sync::atomic::AtomicBool,
+    }
+
+    /// A window closed mid-read answers BadWindow, an error about one request:
+    /// the next read is fine. A broken connection isn't.
+    pub(crate) fn connection_lost(error: &x11rb::errors::ReplyError) -> bool {
+        matches!(error, x11rb::errors::ReplyError::ConnectionError(_))
     }
 
     impl X11Focus {
         /// `None` when no X display answers — ordinary on Wayland without XWayland.
         pub fn connect() -> Option<Self> {
-            let (conn, screen) = x11rb::connect(None).ok()?;
+            Self::connect_to(None)
+        }
+
+        pub(crate) fn connect_to(display: Option<&str>) -> Option<Self> {
+            let (conn, screen) = x11rb::connect(display).ok()?;
             let root = conn.setup().roots.get(screen)?.root;
             let atom = |name: &str| conn.intern_atom(false, name.as_bytes()).ok()?.reply().ok().map(|r| r.atom);
             let active_window = atom("_NET_ACTIVE_WINDOW")?;
             let net_wm_name = atom("_NET_WM_NAME")?;
-            Some(Self { conn, root, active_window, net_wm_name })
+            Some(Self { conn, root, active_window, net_wm_name, lost: false.into() })
+        }
+
+        pub fn state(&self) -> SourceState {
+            if self.lost.load(std::sync::atomic::Ordering::SeqCst) {
+                SourceState::Down
+            } else {
+                SourceState::Up
+            }
         }
 
         fn property(&self, window: Window, atom: Atom, long_length: u32) -> Option<Vec<u8>> {
             let reply = self
                 .conn
                 .get_property(false, window, atom, AtomEnum::ANY, 0, long_length)
-                .ok()?
-                .reply()
-                .ok()?;
+                .map_err(x11rb::errors::ReplyError::from)
+                .and_then(|cookie| cookie.reply());
+            let reply = match reply {
+                Ok(reply) => reply,
+                Err(e) => {
+                    if connection_lost(&e) && !self.lost.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        eprintln!("X11 window tracking stopped: the connection to the display was lost ({e})");
+                    }
+                    return None;
+                }
+            };
             (!reply.value.is_empty()).then_some(reply.value)
         }
 
@@ -232,6 +262,9 @@ mod focus {
 
         /// `None` when no X11 window has focus — on Wayland, a native one does.
         pub fn read(&self) -> Option<Focus> {
+            if self.lost.load(std::sync::atomic::Ordering::SeqCst) {
+                return None;
+            }
             let active = self.property(self.root, self.active_window, 1)?;
             let window = u32::from_ne_bytes(active.get(..4)?.try_into().ok()?);
             if window == 0 {
@@ -349,6 +382,28 @@ pub fn idle_seconds() -> Option<u64> {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
+    /// Needs Xvfb (`apt install xvfb`), which this test starts and kills:
+    /// `hiday_core-* --ignored --exact os::tests::x11_connection_loss_marks_the_source_down`.
+    #[test]
+    #[ignore]
+    #[cfg(target_os = "linux")]
+    fn x11_connection_loss_marks_the_source_down() {
+        use crate::capture::SourceState;
+        let mut server = std::process::Command::new("Xvfb").arg(":93").stderr(std::process::Stdio::null()).spawn().expect("Xvfb");
+        let focus = (0..50)
+            .find_map(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                super::X11Focus::connect_to(Some(":93"))
+            })
+            .expect("Xvfb answers");
+        assert_eq!(focus.read(), None, "no window manager, so nothing in front");
+        assert_eq!(focus.state(), SourceState::Up);
+        server.kill().unwrap();
+        server.wait().unwrap();
+        assert_eq!(focus.read(), None);
+        assert_eq!(focus.state(), SourceState::Down, "a dead connection is a source down, not an empty desktop");
+    }
+
     /// Run under a private bus, with HIDAY_LOCK_EMITTER naming a script
     /// that owns org.gnome.ScreenSaver, emits true, true, false — and a
     /// stranger (another name) emitting true, which must be ignored:
