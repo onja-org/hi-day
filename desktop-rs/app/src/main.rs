@@ -278,6 +278,18 @@ fn show_error(message: impl Into<SharedString>) {
     window().set_error(message);
 }
 
+/// A timer action that couldn't be done, said where it can be seen: one
+/// from the tray or the compact bar lands in a window nobody is looking at,
+/// and the button pressed looks dead. A notification for someone busy
+/// elsewhere; the window comes forward only if they've stepped away.
+fn show_tracking_error(message: impl Into<SharedString>) {
+    let message: SharedString = message.into();
+    show_error(message.clone());
+    if !message.is_empty() {
+        get_attention("Hi Day couldn't do that", &message);
+    }
+}
+
 /// Clears a passing error. A standing block (the organisation tracks from
 /// mobile only) isn't passing: it stays until the setting changes back.
 fn clear_error() {
@@ -291,6 +303,20 @@ fn show_stopped_notice(message: String) {
     w.set_stopped_notice(message.clone().into());
     set_mode("full");
     get_attention("Timer stopped", &message);
+}
+
+/// Time tracked offline the server refused, in the dialog a refused start
+/// uses: dropping it in silence left somebody to find the hole in their
+/// timesheet weeks later.
+fn show_refused(refused: &[hiday_core::pending::RefusedOp], timer_stopped: bool) {
+    let notice = hiday_core::pending::refused_notice(refused, timer_stopped);
+    let w = window();
+    w.set_stopped_action("Dismiss".into());
+    w.set_stopped_title(notice.title.clone().into());
+    w.set_stopped_message(notice.body.clone().into());
+    w.set_stopped_resume(notice.offer_resume);
+    set_mode("full");
+    get_attention(&notice.title, &notice.body);
 }
 
 fn show_notice(message: impl Into<SharedString>) {
@@ -591,6 +617,7 @@ fn apply_status(status: Status, now_ms: i64, last_project: Option<(String, Optio
     let projects_was = with_state(|s| s.projects_on.replace(status.projects_enabled));
     if projects_was.is_some_and(|was| was != status.projects_enabled) {
         let w = window();
+        w.set_stopped_resume(false);
         if status.projects_enabled {
             w.set_stopped_action("Got it".into());
             w.set_stopped_title("Projects are now on".into());
@@ -613,16 +640,14 @@ fn apply_status(status: Status, now_ms: i64, last_project: Option<(String, Optio
     }
     render_sync();
     clear_error();
-    if !status.refused.is_empty() {
-        let first = &status.refused[0].message;
-        show_notice(match status.refused.len() {
-            1 => format!("A timer change made offline didn't go through: {first}"),
-            n => format!("{n} timer changes made offline didn't go through: {first}"),
-        });
-    }
     // Offline the server's clock is unknown: ours, offset as last seen, is the best guess.
     let now = status.server_now.unwrap_or_else(|| idle::iso_from_ms(now_ms));
     let running = RunningTimer::from_current(&CurrentTimer { entry: status.running, now, limit_reached: None });
+    // After the status is read: whether to offer a restart depends on what
+    // runs now, not before the refusal.
+    if !status.refused.is_empty() {
+        show_refused(&status.refused, running.as_ref().is_none_or(|r| r.is_paused()));
+    }
     // Not while a sleep is unsettled: splitting at now would leave the
     // night inside the old entry, and the settle would end the new one.
     let sleep_unsettled = status.sleep_unsettled;
@@ -734,6 +759,7 @@ fn show_limit_stop(limit: Option<hiday_core::api::LimitReached>) {
     let reason = if limit.kind == "weekly" { StopReason::WeeklyLimit } else { StopReason::DailyLimit };
     with_tracker(move |t| t.remember_server_stop(reason), |_| {});
     window().set_stopped_action("Dismiss".into());
+    window().set_stopped_resume(false);
     window().set_stopped_title("Your timer has stopped".into());
     window().set_stopped_message(message.clone().into());
     set_mode("full");
@@ -1175,7 +1201,7 @@ fn check_idle() {
                                 s.untracked_since_ms = Some(chrono_now_ms());
                             });
                             render_timer();
-                            show_stopped_notice(format!("Timer stopped automatically after {} min idle.", idle_seconds / 60));
+                            show_stopped_notice(format!("Timer stopped automatically after {} min idle; the idle time was not counted.", idle_seconds / 60));
                         }
                         Err(err) => handle_api_error(err),
                     });
@@ -1469,7 +1495,7 @@ fn run_timer_action(action: TimerAction, origin: Origin) {
         if origin == Origin::Auto {
             notify(&format!("Your timer did not start automatically. {blocked}"));
         } else {
-            show_error(blocked);
+            show_tracking_error(blocked);
         }
         return;
     }
@@ -1544,7 +1570,8 @@ fn run_timer_action(action: TimerAction, origin: Origin) {
                 Err(err) if origin == Origin::Auto && !matches!(err, ApiError::Unauthorized(_)) => {
                     notify(&format!("Your timer did not start automatically. {}", err.message()));
                 }
-                Err(err) => handle_api_error(err),
+                Err(err @ ApiError::Unauthorized(_)) => handle_api_error(err),
+                Err(err) => show_tracking_error(err.message().to_owned()),
             }
         },
     );
@@ -2306,7 +2333,20 @@ fn main() -> Result<(), slint::PlatformError> {
     main_window.on_server_save(|value| save_server(value.to_string()));
     main_window.on_server_reset(reset_server);
     main_window.on_auto_start_ok(|| window().set_auto_started("".into()));
-    main_window.on_stopped_ok(|| window().set_stopped_message("".into()));
+    main_window.on_stopped_ok(|| {
+        window().set_stopped_message("".into());
+        window().set_stopped_resume(false);
+    });
+    // Starts now, through the play button's own path: the refused stretch is
+    // gone from the server, and a start backdated over it could be refused
+    // again for reaching too far back.
+    main_window.on_stopped_resume_clicked(|| {
+        window().set_stopped_message("".into());
+        window().set_stopped_resume(false);
+        if with_state(|s| s.running.is_none()) {
+            toggle_timer(Origin::Button);
+        }
+    });
     main_window.on_recovery_keep(|| answer_recovery(true));
     main_window.on_drain_close(|| {
         if let Some(closed) = with_state(|s| s.drain_closed.clone()) {

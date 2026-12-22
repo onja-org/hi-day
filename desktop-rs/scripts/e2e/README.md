@@ -31,6 +31,10 @@ scripts/e2e/cleanup.sh        # delete the rows the run created (local dev DB on
 - `bin/xdg-open` captures the approval URL instead of opening a browser.
 - Set `HIDAY_DEBUG_TIMER=1` (the script does this) and the app logs each clock change with a Unix timestamp, so it can be lined up against the entry's `startedAt`.
 
+## Refused offline time: `refusal.sh`
+
+Signs in, then quits and queues a start 40 days back, past the 30 days a device may reach, so the server really refuses it. On relaunch the dialog names the start with its date and the server's reason, says the timer is stopped, and offers **Resume timer**, which starts one now. Same env as `e2e.sh`.
+
 ## Idle, sleep, offline and quit: `offline-idle.sh`
 
 ```bash

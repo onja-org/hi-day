@@ -80,6 +80,13 @@ pub enum PendingOp {
 }
 
 impl PendingOp {
+    /// When it says it happened.
+    pub fn at(&self) -> &str {
+        match self {
+            PendingOp::Stop { at, .. } | PendingOp::Start { at, .. } => at,
+        }
+    }
+
     fn owner(&self) -> Option<&str> {
         match self {
             PendingOp::Stop { owner, .. } | PendingOp::Start { owner, .. } => owner.as_deref(),
@@ -107,6 +114,39 @@ impl PendingOp {
 pub struct RefusedOp {
     pub op: PendingOp,
     pub message: String,
+}
+
+/// What the person is told when the server refuses time tracked offline:
+/// the Electron agent's `refused-time-notice.ts`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RefusedNotice {
+    pub title: String,
+    pub body: String,
+    /// Nothing runs any more: the refusal is often what ended the timer,
+    /// and an unexplained stopped timer is how a morning goes untracked.
+    pub offer_resume: bool,
+}
+
+/// Kept general: a refusal follows a sleep, an idle timeout, a pause while
+/// offline or a work limit alike, so naming one cause would often be wrong.
+/// The date goes with the time, since it can arrive a day later, on
+/// reconnect, and "01:23" alone reads as today.
+pub fn refused_notice(refused: &[RefusedOp], timer_stopped: bool) -> RefusedNotice {
+    let lines: Vec<String> = refused.iter().map(|r| format!("{} — {}", refused_at_label(r.op.at()), r.message)).collect();
+    let mut paragraphs = vec![lines.join("\n")];
+    if timer_stopped {
+        paragraphs.push("Your timer is stopped.".into());
+    }
+    paragraphs.push("You can add the missing time by hand from your timesheet in the web app.".into());
+    RefusedNotice { title: "Some of your time couldn't be saved".into(), body: paragraphs.join("\n\n"), offer_resume: timer_stopped }
+}
+
+/// "22 Dec, 09:05", in the person's time zone.
+pub fn refused_at_label(at: &str) -> String {
+    match chrono::DateTime::parse_from_rfc3339(at) {
+        Ok(at) => crate::localtime::to_local(&at).format("%-d %b, %H:%M").to_string(),
+        Err(_) => at.to_owned(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1447,6 +1487,30 @@ mod tests {
         let api = FakeApi::answering(vec![]);
         assert!(p.flush("t", &api).settled);
         assert!(api.calls.borrow().is_empty());
+    }
+
+    // --- 349d021d: telling the person ------------------------------------------
+
+    #[test]
+    fn a_refusal_names_each_time_with_its_date_and_offers_a_restart_only_when_stopped() {
+        let refused = vec![
+            RefusedOp { op: parse_ops(ONE_STOP.as_bytes()).remove(0), message: "That entry was already closed.".into() },
+            RefusedOp {
+                op: parse_ops(br#"[{"type":"start","at":"2026-10-31T06:30:00.000Z","opId":"s2"}]"#).remove(0),
+                message: "Your daily limit was reached.".into(),
+            },
+        ];
+        let stopped = refused_notice(&refused, true);
+        assert_eq!(stopped.title, "Some of your time couldn't be saved");
+        let lines: Vec<&str> = stopped.body.lines().collect();
+        assert_eq!(lines[0], format!("{} — That entry was already closed.", refused_at_label("2026-10-30T09:00:00.000Z")));
+        assert!(lines[1].ends_with("— Your daily limit was reached."));
+        assert!(stopped.body.contains("\n\nYour timer is stopped.\n\nYou can add the missing time by hand"));
+        assert!(stopped.offer_resume);
+        let running = refused_notice(&refused[..1], false);
+        assert!(!running.offer_resume && !running.body.contains("Your timer is stopped."));
+        let label = refused_at_label("2026-10-30T09:00:00.000Z");
+        assert!(label.contains("Oct") && label.contains(':'), "{label}");
     }
 
     // --- 07be1229, 322df23c: the sealed queue ----------------------------------

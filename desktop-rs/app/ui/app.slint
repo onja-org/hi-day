@@ -953,6 +953,9 @@ export component AppWindow inherits Window {
     in property <string> stopped-title: "Your timer has stopped";
     in property <string> stopped-message;
     in property <string> stopped-action: "Dismiss";
+    /// A refusal ended the timer: "Resume timer" beside Dismiss.
+    in property <bool> stopped-resume;
+    callback stopped-resume-clicked();
     /// No word from the server for longer than capture may run on trust.
     in property <bool> capture-paused;
     callback stopped-ok();
@@ -2128,8 +2131,13 @@ export component AppWindow inherits Window {
             title: root.stopped-title;
             CardText { text: root.stopped-message; centred: true; }
             CardActions {
+                if root.stopped-resume: Button {
+                    text: "Resume timer";
+                    clicked => { root.stopped-resume-clicked(); }
+                }
                 Button {
                     text: root.stopped-action;
+                    kind: root.stopped-resume ? "ghost" : "sun";
                     clicked => { root.stopped-ok(); }
                 }
             }
