@@ -220,6 +220,7 @@ export class HoursCheckService {
       periodStart: periodStartKey,
       expectedSeconds: flag.expectedSeconds,
       workedSeconds: flag.workedSeconds,
+      details: null,
     }));
 
     // Flags and the "done" mark together, so a crash halfway leaves the

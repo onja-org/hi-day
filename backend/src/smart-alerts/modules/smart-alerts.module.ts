@@ -9,8 +9,10 @@ import { SmartAlertFlag } from '../../database/entities/smart-alert-flag.entity'
 import { SmartAlertSettingsVersion } from '../../database/entities/smart-alert-settings.entity';
 import { Team } from '../../database/entities/team.entity';
 import { TimeEntriesModule } from '../../time-entries/modules/time-entries.module';
+import { WorkClassificationModule } from '../../work-classification/modules/work-classification.module';
 import { SmartAlertsController } from '../controllers/smart-alerts.controller';
 import { HoursCheckService } from '../services/hours-check.service';
+import { NonWorkCheckService } from '../services/non-work-check.service';
 import { SmartAlertsService } from '../services/smart-alerts.service';
 
 @Module({
@@ -25,9 +27,15 @@ import { SmartAlertsService } from '../services/smart-alerts.service';
     ]),
     JwtAuthModule,
     TimeEntriesModule,
+    WorkClassificationModule,
   ],
   controllers: [SmartAlertsController],
-  providers: [SmartAlertsService, HoursCheckService, RoleGuard],
-  exports: [SmartAlertsService, HoursCheckService],
+  providers: [
+    SmartAlertsService,
+    HoursCheckService,
+    NonWorkCheckService,
+    RoleGuard,
+  ],
+  exports: [SmartAlertsService, HoursCheckService, NonWorkCheckService],
 })
 export class SmartAlertsModule {}
