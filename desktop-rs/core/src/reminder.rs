@@ -124,7 +124,17 @@ pub fn cache(data_dir: &Path, settings: &Settings) {
 /// Unsent and no answer from the server for this long: say so.
 pub const BACKLOG_WARNING_AFTER_MS: i64 = 5 * 60 * 1000;
 
-pub const BACKLOG_MESSAGE: &str = "Your tracked time and activity haven't been uploaded yet. Nothing is lost — it is saved on this computer and will upload once Hi Day can be reached. Check your internet connection, and restart Hi Day if this message stays.";
+/// Leads with the reassurance: "your data may not be synced" alone reads as
+/// "your hours are gone". Says how much is waiting, and not to restart:
+/// it goes up by itself once the connection is back.
+pub fn backlog_message(waiting_records: usize) -> String {
+    let what = if waiting_records == 1 {
+        "1 record of your tracked time and activity is".to_owned()
+    } else {
+        format!("{waiting_records} records of your tracked time and activity are")
+    };
+    format!("{what} waiting to upload. Nothing is lost — it is saved on this computer and will upload once you're back online.")
+}
 
 /// The wait before warning; `HIDAY_BACKLOG_WARNING_MS` shortens it for
 /// tests (Electron's WM_BACKLOG_WARNING_MS).
@@ -133,8 +143,13 @@ pub fn backlog_warning_after_ms() -> i64 {
 }
 
 /// `silent_for_ms`: since the server last answered; `None` when it never has.
-pub fn should_warn_about_backlog(has_unsent: bool, silent_for_ms: Option<i64>, after_ms: i64) -> bool {
-    has_unsent && silent_for_ms.is_some_and(|ms| ms >= after_ms)
+///
+/// Never while the timer runs (decided 2026-12-07): what waits then is safe
+/// on this computer and goes up by itself, and warning mid-work had Hi Day
+/// interrupt people all day on a flaky connection. It waits for the timer
+/// to stop, however it stops.
+pub fn should_warn_about_backlog(has_unsent: bool, silent_for_ms: Option<i64>, after_ms: i64, timer_running: bool) -> bool {
+    !timer_running && has_unsent && silent_for_ms.is_some_and(|ms| ms >= after_ms)
 }
 
 #[cfg(test)]
@@ -200,9 +215,26 @@ mod tests {
     #[test]
     fn warns_about_a_backlog_only_after_five_silent_minutes() {
         let after = BACKLOG_WARNING_AFTER_MS;
-        assert!(!should_warn_about_backlog(true, Some(after - 1), after));
-        assert!(should_warn_about_backlog(true, Some(after), after));
-        assert!(!should_warn_about_backlog(false, Some(after * 10), after));
-        assert!(!should_warn_about_backlog(true, None, after), "never heard from: nothing to compare");
+        assert!(!should_warn_about_backlog(true, Some(after - 1), after, false));
+        assert!(should_warn_about_backlog(true, Some(after), after, false));
+        assert!(!should_warn_about_backlog(false, Some(after * 10), after, false));
+        assert!(!should_warn_about_backlog(true, None, after, false), "never heard from: nothing to compare");
+    }
+
+    #[test]
+    fn says_nothing_about_a_backlog_while_the_timer_runs() {
+        let after = BACKLOG_WARNING_AFTER_MS;
+        assert!(!should_warn_about_backlog(true, Some(after * 100), after, true));
+        assert!(should_warn_about_backlog(true, Some(after * 100), after, false), "once it stops, it does");
+    }
+
+    #[test]
+    fn the_backlog_warning_says_how_much_is_waiting_and_that_nothing_is_lost() {
+        assert_eq!(
+            backlog_message(1),
+            "1 record of your tracked time and activity is waiting to upload. Nothing is lost — it is saved on this computer and will upload once you're back online."
+        );
+        assert!(backlog_message(12).starts_with("12 records of your tracked time and activity are waiting"));
+        assert!(!backlog_message(3).contains("restart"));
     }
 }

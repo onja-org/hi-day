@@ -891,6 +891,8 @@ export component AppWindow inherits Window {
     in property <bool> draining;
     in property <int> drain-remaining;
     in property <int> drain-seconds-left;
+    // Out of time with records left: they wait for the next launch.
+    in property <bool> drain-left;
     callback drain-close();
     /// A timer a crash left running: the question about the gap.
     in property <string> recovery-message;
@@ -2087,8 +2089,8 @@ export component AppWindow inherits Window {
     if root.draining: Scrim {
         Card {
             centred: true;
-            title: root.drain-remaining > 0 ? "Uploading data" : "Closing Hi Day";
-            CardText {
+            title: root.drain-left ? "Saved for next time" : root.drain-remaining > 0 ? "Uploading data" : "Closing Hi Day";
+            if !root.drain-left: CardText {
                 centred: true;
                 text: root.drain-remaining > 0
                     ? "There is data that has not been sent to the server. Please wait until completed."
@@ -2096,9 +2098,15 @@ export component AppWindow inherits Window {
             }
             if root.drain-remaining > 0: CardText {
                 centred: true;
-                text: "Remaining records: " + root.drain-remaining;
+                text: root.drain-left
+                    ? root.drain-remaining + (root.drain-remaining == 1 ? " record is" : " records are") + " still waiting to upload."
+                    : "Remaining records: " + root.drain-remaining;
             }
-            if root.drain-remaining > 0: CardText {
+            if root.drain-left: CardText {
+                centred: true;
+                text: "They are saved on this computer and will upload the next time you open Hi Day. Open it again when you're online.";
+            }
+            if root.drain-remaining > 0 && !root.drain-left: CardText {
                 centred: true;
                 text: "Closing in " + root.drain-seconds-left + "…";
             }

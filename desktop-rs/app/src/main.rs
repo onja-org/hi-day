@@ -222,8 +222,10 @@ struct State {
     /// The agent ended the timer (idle, sleep), not the person: no reminder
     /// about a stop they didn't make.
     stopped_by_agent: bool,
-    /// The backlog warning is up (it's announced once, as it appears).
-    backlog_warned: bool,
+    /// The backlog warning's text while it's up.
+    backlog_shown: String,
+    /// Whether the timer was running at the last render, to notice it stop.
+    was_running: bool,
     /// Where a package install gets the next version.
     update_link: Option<String>,
     /// The work-time limit stop last shown, so it's said once.
@@ -449,34 +451,44 @@ fn refresh_status() {
         |t| (t.status(), t.now_ms(), t.last_project(), t.silent_for_ms()),
         |(result, now_ms, last, silent_for_ms)| match result {
             Ok(status) => {
-                let unsent = status.queued > 0
-                    || AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|a| a.pending_uploads() + a.pending_url_sessions() > 0);
+                let unsent = status.queued + agent_unsent();
                 apply_status(status, now_ms, last);
                 // Capture runs on the organisation's word, which goes stale:
                 // after a week unheard it stops, and says so.
                 let lapsed = silent_for_ms.is_some_and(|ms| ms > hiday_core::capture::CAPTURE_TRUST_WINDOW.as_millis() as i64);
                 window().set_capture_paused(lapsed);
-                render_backlog(hiday_core::reminder::should_warn_about_backlog(
-                    unsent,
-                    silent_for_ms,
-                    hiday_core::reminder::backlog_warning_after_ms(),
-                ));
+                render_backlog(unsent, silent_for_ms);
             }
             Err(err) => handle_api_error(err),
         },
     );
 }
 
-/// "Your tracked time and activity haven't been uploaded yet": a banner
-/// while it lasts, and a notification as it first appears.
-fn render_backlog(warn: bool) {
-    if with_state(|s| std::mem::replace(&mut s.backlog_warned, warn)) == warn {
+/// Captures still waiting to upload: screenshots, activity, app events and
+/// website sessions.
+fn agent_unsent() -> usize {
+    AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |a| a.pending_uploads() + a.pending_url_sessions())
+}
+
+/// Checks the backlog at once: the moment the timer stops is when a
+/// waiting backlog is worth mentioning, not at the next refresh.
+fn check_backlog() {
+    with_tracker(|t| (t.queued(), t.silent_for_ms()), |(queued, silent_for_ms)| render_backlog(queued + agent_unsent(), silent_for_ms));
+}
+
+/// "N records of your tracked time and activity are waiting to upload…":
+/// a banner in the window only, and only once the timer has stopped. It
+/// never raises the window or notifies (decided 2026-12-07), and the
+/// count follows the queue.
+fn render_backlog(unsent: usize, silent_for_ms: Option<i64>) {
+    let running = with_state(|s| s.running.is_some());
+    let warn = hiday_core::reminder::should_warn_about_backlog(unsent > 0, silent_for_ms, hiday_core::reminder::backlog_warning_after_ms(), running);
+    let text = if warn { hiday_core::reminder::backlog_message(unsent) } else { String::new() };
+    if with_state(|s| s.backlog_shown == text) {
         return;
     }
-    window().set_backlog(if warn { hiday_core::reminder::BACKLOG_MESSAGE } else { "" }.into());
-    if warn {
-        notify(hiday_core::reminder::BACKLOG_MESSAGE);
-    }
+    window().set_backlog(text.as_str().into());
+    with_state(|s| s.backlog_shown = text);
 }
 
 // --- Reminders ---------------------------------------------------------------
@@ -821,6 +833,15 @@ fn render_timer() {
     w.set_running(running);
     w.set_paused(paused);
     w.set_clock_visible(visible);
+    match (with_state(|s| std::mem::replace(&mut s.was_running, running)), running) {
+        (true, false) => check_backlog(),
+        // Never while it runs: a warning left up from before goes.
+        (false, true) if w.get_backlog() != "" => {
+            w.set_backlog("".into());
+            with_state(|s| s.backlog_shown.clear());
+        }
+        _ => {}
+    }
     // "You're now tracking time…" goes once the timer stops, however it
     // stops: left up, it also held back the not-tracking reminder.
     if !running && w.get_auto_started() != "" {
@@ -1575,9 +1596,22 @@ fn confirm_sign_out() {
     }
 }
 
+/// Who is quitting: the person (or an update restart), or the session
+/// ending under the app (SIGTERM at logout or shutdown), which has no time
+/// to wait on anyone.
+#[derive(Clone, Copy, PartialEq)]
+enum QuitKind {
+    Person,
+    SessionEnding,
+}
+
 /// Quit pauses the timer first, written to disk before the network, like
 /// the Electron agent: a timer must not run on after the app is gone.
 fn quit() {
+    quit_for(QuitKind::Person);
+}
+
+fn quit_for(kind: QuitKind) {
     let at = hiday_core::tracker::local_now_ms();
     let Some(t) = tracker() else {
         let _ = slint::quit_event_loop();
@@ -1599,13 +1633,15 @@ fn quit() {
         move || {
             // Capture stops first: nothing new is queued while it drains.
             stop_capture();
-            let reason = if RESTART_AFTER_QUIT.load(Ordering::SeqCst) { StopReason::AppUpdate } else { StopReason::AppQuit };
+            let reason = match kind {
+                QuitKind::SessionEnding => StopReason::Shutdown,
+                QuitKind::Person if RESTART_AFTER_QUIT.load(Ordering::SeqCst) => StopReason::AppUpdate,
+                QuitKind::Person => StopReason::AppQuit,
+            };
             if let Err(e) = t.pause_durably(at, reason) {
                 eprintln!("pause on quit failed: {}", e.message());
             }
-            let unsent = |t: &Tracker| {
-                t.queued() + AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |a| a.pending_uploads() + a.pending_url_sessions())
-            };
+            let unsent = |t: &Tracker| t.queued() + agent_unsent();
             if let Some(agent) = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                 agent.close_activity();
             }
@@ -1637,6 +1673,18 @@ fn quit() {
                     std::thread::sleep(Duration::from_millis(250));
                 }
             }
+            // Time is up with records still here. They're safe on disk and
+            // go up at the next launch, which the person has to know to
+            // make happen: say so and wait for Close (bounded, so a quit
+            // nobody watches still ends). Not when the session is ending.
+            let left = unsent(&t);
+            if left > 0 && kind == QuitKind::Person && !closed.load(Ordering::SeqCst) {
+                let _ = slint::invoke_from_event_loop(move || show_drain_left(left));
+                let until = Instant::now() + QUIT_LEFT_NOTICE_MAX;
+                while !closed.load(Ordering::SeqCst) && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
             // Never a flicker: long enough to read what it was.
             let shown = shown_at.elapsed();
             if shown < QUIT_PROGRESS_MIN_VISIBLE {
@@ -1656,6 +1704,8 @@ fn quit() {
 /// what's left goes up at the next launch.
 const QUIT_DRAIN_LIMIT: Duration = Duration::from_secs(5);
 const QUIT_PROGRESS_MIN_VISIBLE: Duration = Duration::from_millis(450);
+/// How long "Saved for next time" waits for Close (Electron's QUIT_LEFT_NOTICE_MAX_MS).
+const QUIT_LEFT_NOTICE_MAX: Duration = Duration::from_secs(30);
 
 /// "Uploading data — Remaining records: N, Closing in N…", or while there's
 /// nothing to upload, "Closing Hi Day — Saving your tracked time".
@@ -1663,6 +1713,15 @@ fn show_drain(remaining: usize, seconds_left: u64) {
     let w = window();
     w.set_drain_remaining(remaining as i32);
     w.set_drain_seconds_left(seconds_left as i32);
+    w.set_drain_left(false);
+    w.set_draining(true);
+}
+
+/// "Saved for next time": what couldn't be sent waits for the next launch.
+fn show_drain_left(remaining: usize) {
+    let w = window();
+    w.set_drain_remaining(remaining as i32);
+    w.set_drain_left(true);
     w.set_draining(true);
 }
 
@@ -1940,7 +1999,7 @@ fn watch_signals() {
                 #[cfg(target_os = "linux")]
                 SIGUSR2 => on_power_event(hiday_core::os::PowerEvent::Woke),
                 _ => {
-                    let _ = slint::invoke_from_event_loop(quit);
+                    let _ = slint::invoke_from_event_loop(|| quit_for(QuitKind::SessionEnding));
                 }
             }
         }
