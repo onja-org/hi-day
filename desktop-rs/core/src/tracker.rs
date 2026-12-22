@@ -42,6 +42,19 @@ pub struct Status {
     pub limit_reached: Option<crate::api::LimitReached>,
 }
 
+/// The server's clock minus ours, from one request: its `now` is taken as
+/// read halfway between sending and hearing back, so the latency both ways
+/// cancels out (Electron's `ServerClock`).
+pub fn clock_offset_ms(server_now_ms: i64, sent_ms: i64, received_ms: i64) -> i64 {
+    server_now_ms - (sent_ms + received_ms) / 2
+}
+
+/// Whether a new offset is worth writing down: within a second of the one
+/// saved, rewriting the cache on every status would be all noise.
+fn offset_worth_saving(saved: Option<i64>, measured: i64) -> bool {
+    saved.is_none_or(|saved| (saved - measured).abs() >= 1000)
+}
+
 /// What one status fetch read from the server.
 struct Fetched {
     projects_enabled: bool,
@@ -50,6 +63,8 @@ struct Fetched {
     idle_policy: Option<IdlePolicy>,
     day_start_ms: i64,
     totals: Option<CompletedTotals>,
+    /// Measured around the `current` request alone, which carries `now`.
+    clock_offset_ms: Option<i64>,
 }
 
 /// The organisation's zone, as last heard.
@@ -155,6 +170,22 @@ mod tests {
     use super::sign_out_warning;
 
     #[test]
+    fn the_servers_now_is_read_halfway_through_the_request() {
+        // Sent at 1000, answered at 1400 with the server saying 11_200: the
+        // server read its clock at our 1200, so it runs 10 s ahead.
+        assert_eq!(super::clock_offset_ms(11_200, 1_000, 1_400), 10_000);
+        assert_eq!(super::clock_offset_ms(500, 1_000, 1_000), -500, "a clock running ahead of the server");
+    }
+
+    #[test]
+    fn writes_the_offset_down_only_when_it_moved_a_second_or_more() {
+        assert!(super::offset_worth_saving(None, 3));
+        assert!(!super::offset_worth_saving(Some(10_000), 10_900));
+        assert!(super::offset_worth_saving(Some(10_000), 11_000));
+        assert!(super::offset_worth_saving(Some(10_000), 8_000));
+    }
+
+    #[test]
     fn recent_projects_put_the_latest_first_without_repeats() {
         let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(super::with_recent_project(&ids(&["b", "a"]), "c"), ids(&["c", "b", "a"]));
@@ -217,6 +248,7 @@ pub struct Tracker {
 pub struct CountedRunning<'a> {
     cache: &'a OfflineCache,
     generation: &'a AtomicU64,
+    server_offset_ms: &'a AtomicI64,
 }
 
 impl RunningEntryStore for CountedRunning<'_> {
@@ -225,7 +257,8 @@ impl RunningEntryStore for CountedRunning<'_> {
     }
     fn write(&self, entry: Option<TimeEntry>) {
         self.generation.fetch_add(1, Ordering::SeqCst);
-        self.cache.remember_running(entry);
+        let now = idle::iso_from_ms(local_now_ms() + self.server_offset_ms.load(Ordering::Relaxed));
+        self.cache.remember_running(entry, &now);
     }
 }
 
@@ -249,7 +282,11 @@ impl Tracker {
                 eprintln!("discarded {gone} timer change(s) queued under another account");
             }
         }
-        let recovered = crate::recovery::recovered(&OfflineCache::new(data_dir, &session.device_id).read(), local_now_ms());
+        let cached = OfflineCache::new(data_dir, &session.device_id).read();
+        // As last measured, so a launch that starts offline is on the
+        // server's clock too.
+        let offset = cached.server_clock_offset_ms.unwrap_or(0);
+        let recovered = crate::recovery::recovered(&cached, local_now_ms() + offset);
         Self {
             owner,
             backoff: Mutex::default(),
@@ -263,7 +300,7 @@ impl Tracker {
             timer_lock: Mutex::new(()),
             generation: AtomicU64::new(0),
             last_idle: Mutex::new(None),
-            server_offset_ms: AtomicI64::new(0),
+            server_offset_ms: AtomicI64::new(offset),
             refusals: Mutex::default(),
         }
     }
@@ -277,7 +314,7 @@ impl Tracker {
     }
 
     fn running_store(&self) -> CountedRunning<'_> {
-        CountedRunning { cache: &self.cache, generation: &self.generation }
+        CountedRunning { cache: &self.cache, generation: &self.generation, server_offset_ms: &self.server_offset_ms }
     }
 
     fn pending(&self) -> PendingOps<'_, CountedRunning<'_>> {
@@ -361,16 +398,19 @@ impl Tracker {
         let raced = self.generation.load(Ordering::SeqCst) != generation || pending.has_pending();
         let refused = self.take_refusals();
         match fetched {
-            Ok(Fetched { projects_enabled, projects, current, idle_policy, day_start_ms, totals }) => {
-                if let Some(server_ms) = chrono::DateTime::parse_from_rfc3339(&current.now).ok().map(|d| d.timestamp_millis()) {
-                    self.server_offset_ms.store(server_ms - local_now_ms(), Ordering::Relaxed);
+            Ok(Fetched { projects_enabled, projects, current, idle_policy, day_start_ms, totals, clock_offset_ms }) => {
+                if let Some(offset) = clock_offset_ms {
+                    self.server_offset_ms.store(offset, Ordering::Relaxed);
                 }
                 self.cache.update(|c| {
+                    if let Some(offset) = clock_offset_ms.filter(|o| offset_worth_saving(c.server_clock_offset_ms, *o)) {
+                        c.server_clock_offset_ms = Some(offset);
+                    }
                     c.last_contact_at = Some(current.now.clone());
                     c.projects_enabled = Some(projects_enabled);
                     c.projects = Some(projects.clone());
                     if !raced {
-                        crate::cache::set_running(c, current.entry.clone());
+                        crate::cache::set_running(c, current.entry.clone(), &current.now);
                     }
                     if idle_policy.is_some() {
                         c.idle_policy = idle_policy.clone();
@@ -423,7 +463,12 @@ impl Tracker {
         let token = self.token();
         let enabled = self.api.projects_setting(token)?.projects_enabled;
         let projects = if enabled { self.api.list_projects(token)? } else { Vec::new() };
+        let sent_ms = local_now_ms();
         let current = self.api.current_timer(token)?;
+        let received_ms = local_now_ms();
+        let clock_offset_ms = chrono::DateTime::parse_from_rfc3339(&current.now)
+            .ok()
+            .map(|d| clock_offset_ms(d.timestamp_millis(), sent_ms, received_ms));
         // An older backend without the endpoint shouldn't block everything else.
         let policy = match self.api.idle_policy(token) {
             Ok(p) => Some(p),
@@ -439,7 +484,7 @@ impl Tracker {
             Err(ApiError::Unauthorized(m)) => return Err(ApiError::Unauthorized(m)),
             Err(_) => None,
         };
-        Ok(Fetched { projects_enabled: enabled, projects, current, idle_policy: policy, day_start_ms, totals })
+        Ok(Fetched { projects_enabled: enabled, projects, current, idle_policy: policy, day_start_ms, totals, clock_offset_ms })
     }
 
     /// Whether the timer should start by itself now: a new power-on or day,
@@ -452,7 +497,7 @@ impl Tracker {
     /// Notes that the app is alive with the timer running — answer from the
     /// server or not, so an outage never reads as a crash at the next launch.
     pub fn touch_running(&self) {
-        self.cache.touch_running();
+        self.cache.touch_running(&self.now_iso());
     }
 
     /// The timer a crash left running, with what to do about it; once.

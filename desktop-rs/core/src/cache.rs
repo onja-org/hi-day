@@ -38,6 +38,9 @@ pub struct CacheState {
     pub today: Option<TodayTotals>,
     /// Each project's open tasks, as last listed.
     pub tasks: std::collections::HashMap<String, Vec<Task>>,
+    /// The server's clock minus this machine's, as last measured: a launch
+    /// that starts offline still stamps timer actions on the server's clock.
+    pub server_clock_offset_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -86,17 +89,18 @@ impl OfflineCache {
         }
     }
 
-    /// Notes the running entry, and that the app was alive just now.
-    pub fn remember_running(&self, entry: Option<TimeEntry>) {
-        self.update(|s| set_running(s, entry));
+    /// Notes the running entry, and that the app was alive at `now` (the
+    /// server's clock: crash recovery sends it as a stop's time).
+    pub fn remember_running(&self, entry: Option<TimeEntry>, now: &str) {
+        self.update(|s| set_running(s, entry, now));
     }
 
     /// The app is alive and the entry still runs: a local fact, written
     /// whether or not the server answers, so an outage never reads as a crash.
-    pub fn touch_running(&self) {
+    pub fn touch_running(&self, now: &str) {
         self.update(|s| {
             if s.running_entry.is_some() {
-                s.running_seen_at = Some(crate::now_iso());
+                s.running_seen_at = Some(now.to_owned());
             }
         });
     }
@@ -111,13 +115,13 @@ impl RunningEntryStore for &OfflineCache {
         OfflineCache::read(self).running_entry
     }
     fn write(&self, entry: Option<TimeEntry>) {
-        self.remember_running(entry);
+        self.remember_running(entry, &crate::now_iso());
     }
 }
 
-/// The running entry and its liveness, always together.
-pub fn set_running(state: &mut CacheState, entry: Option<TimeEntry>) {
-    state.running_seen_at = entry.is_some().then(crate::now_iso);
+/// The running entry and its liveness (as of `now`), always together.
+pub fn set_running(state: &mut CacheState, entry: Option<TimeEntry>, now: &str) {
+    state.running_seen_at = entry.is_some().then(|| now.to_owned());
     state.running_entry = entry;
 }
 
