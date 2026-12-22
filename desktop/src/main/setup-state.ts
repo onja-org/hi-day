@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { writeFileAtomic } from './atomic-file';
 import type { ReminderSettings } from './tracking-reminder';
 
 const SETUP_FILE_NAME = 'setup-state.json';
@@ -252,7 +253,7 @@ export function takeAppStop(userDataDir: string): PendingAppStop | null {
 
 function write(userDataDir: string, state: SetupState): void {
   mkdirSync(userDataDir, { recursive: true });
-  writeFileSync(filePath(userDataDir), JSON.stringify(state), 'utf-8');
+  writeFileAtomic(filePath(userDataDir), JSON.stringify(state));
 }
 
 /**

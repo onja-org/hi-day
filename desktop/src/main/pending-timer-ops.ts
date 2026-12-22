@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { serverVerdict } from './api-client';
+import { readFileIfExists, writeFileAtomic } from './atomic-file';
 import type { StopReason } from './last-stop';
 import type { TimeEntry, TrackingResult } from './api-client';
 import { computeRetryDelayMs } from './offline-queue';
@@ -11,6 +12,10 @@ import type { TimerLogFields } from './timer-log';
 const PLAIN_FILE_NAME = 'pending-timer-ops.json';
 /** The queue encrypted by a `QueueSealer`. */
 const SEALED_FILE_NAME = 'pending-timer-ops.dat';
+/** A queue file that is there but can't be read now — not an empty one. */
+const UNREADABLE = Symbol('unreadable');
+/** How often an unreadable queue file is tried again; sending ticks every 15 s. */
+const UNREADABLE_RETRY_MS = 5_000;
 /**
  * Present while this install keeps its queue sealed. A plain file found
  * then wasn't written by this app, so it is set aside rather than
@@ -19,6 +24,58 @@ const SEALED_FILE_NAME = 'pending-timer-ops.dat';
  * `forgetSealing`), and moving it across is what keeps those hours.
  */
 const SEALED_MARKER_NAME = 'pending-timer-ops.sealed';
+/**
+ * Beside the queue file, sealed the same way: the actions taken while the
+ * queue file couldn't be read, so they outlive the app until it can.
+ */
+const MEANWHILE_SUFFIX = '.meanwhile';
+/**
+ * Beside the queue file, sealed the same way: the whole queue, when saving
+ * the queue file itself failed (antivirus holding it past the retries).
+ * Newer than the queue file, so it stands in for it until it can be saved.
+ */
+const REPLACEMENT_SUFFIX = '.replacement';
+
+/**
+ * The complete actions at the start of a queue file whose save was cut
+ * short — an older version wrote in place, so a cut left the start of the
+ * new contents and nothing after.
+ */
+export function salvageQueue(json: string): PendingOp[] {
+  const ops: PendingOp[] = [];
+  const start = json.indexOf('[');
+  if (start === -1) return ops;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let from = -1;
+  for (let i = start + 1; i < json.length; i += 1) {
+    const char = json[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    else if (char === '{') {
+      if (depth === 0) from = i;
+      depth += 1;
+    } else if (char === '}') {
+      depth -= 1;
+      if (depth === 0 && from !== -1) {
+        try {
+          const op = JSON.parse(json.slice(from, i + 1)) as unknown;
+          if (op && typeof op === 'object' && !Array.isArray(op)) ops.push(op as PendingOp);
+        } catch {
+          // Not an action after all: skip it, keep the rest.
+        }
+        from = -1;
+      }
+    }
+  }
+  return ops;
+}
 
 /**
  * Encrypts the queue at rest — `safeStorage` in the app (see
@@ -213,6 +270,19 @@ export class PendingTimerOps {
   /** Who is logged in now, or null for nobody. Unset, every op is one owner's. */
   private ownerSource: (() => string | null) | null = null;
 
+  /**
+   * Set while the queue file exists but cannot be read — locked by
+   * antivirus, a disk error. It holds what was queued meanwhile; the file
+   * is never written over, since what it holds is somebody's hours, and
+   * nothing is sent until it can be read and the two are put together.
+   */
+  private unsaved: PendingOp[] | null = null;
+  /** While `unsaved` is set, the file is tried again from this time on. */
+  private nextReadAt = 0;
+  private meanwhileWritable = true;
+  /** The whole queue while the queue file can't be saved, or null when it can. */
+  private behind: PendingOp[] | null = null;
+
   /** The flush under way, which any other caller waits on — see `flush`. */
   private inFlight: Promise<FlushResult> | null = null;
   private refusedListener: ((refused: RefusedOp[]) => void) | null = null;
@@ -265,14 +335,15 @@ export class PendingTimerOps {
    * Moves a file aside rather than deleting it: what it holds may be
    * somebody's real hours, and support can still look. Never replayed.
    */
-  private setAside(path: string, why: string): void {
+  private setAside(path: string, why: string): boolean {
     const aside = `${path}.set-aside-${this.now()}`;
     try {
       renameSync(path, aside);
     } catch {
-      return;
+      return false;
     }
     console.warn(`[pending-timer-ops] ${why}; moved to ${aside}, not replayed`);
+    return true;
   }
 
   /**
@@ -280,7 +351,7 @@ export class PendingTimerOps {
    * across, or sets aside a plain file that appeared after this install
    * started sealing.
    */
-  private adoptPlainFile(): void {
+  private adoptPlainFile(): typeof UNREADABLE | void {
     const plain = this.path(PLAIN_FILE_NAME);
     const marker = this.path(SEALED_MARKER_NAME);
     if (!existsSync(plain)) {
@@ -291,33 +362,86 @@ export class PendingTimerOps {
       this.setAside(plain, 'a plain queue file appeared after the queue was sealed');
       return;
     }
-    const ops = this.parse(readFileSync(plain, 'utf-8'));
+    const ops = this.readPlain(plain);
+    if (ops === UNREADABLE) return UNREADABLE;
+    const sealed = this.readSealed();
+    if (sealed === UNREADABLE) return UNREADABLE;
     // The sealed file first, so a crash between the two can't lose them.
-    this.save([...this.readSealed(), ...ops]);
+    try {
+      this.writeQueue([...sealed, ...ops]);
+    } catch {
+      // The plain file stays as it is, and the next read tries again.
+      return UNREADABLE;
+    }
     writeFileSync(marker, '');
-    unlinkSync(plain);
+    if (existsSync(plain)) unlinkSync(plain);
   }
 
-  private parse(json: string): PendingOp[] {
+  /** `null` when the text is not a queue at all. */
+  private parse(json: string): PendingOp[] | null {
     try {
       const parsed = JSON.parse(json) as unknown;
-      return Array.isArray(parsed) ? (parsed as PendingOp[]) : [];
+      return Array.isArray(parsed) ? (parsed as PendingOp[]) : null;
     } catch {
-      return [];
+      return null;
     }
   }
 
-  private readSealed(): PendingOp[] {
-    const path = this.path(SEALED_FILE_NAME);
-    if (!this.sealer || !existsSync(path)) return [];
-    let json: string;
+  /**
+   * The file's bytes, `null` for no file, or UNREADABLE when it is there
+   * but can't be read now — which is not the same as empty.
+   */
+  private readBytes(path: string): Buffer | null | typeof UNREADABLE {
     try {
-      json = this.sealer.open(readFileSync(path));
-    } catch {
-      this.setAside(path, 'the sealed queue could not be opened');
-      return [];
+      return readFileIfExists(path);
+    } catch (error) {
+      console.warn(`[pending-timer-ops] could not read ${path}: ${String(error)}`);
+      return UNREADABLE;
     }
-    return this.parse(json);
+  }
+
+  private readPlain(path: string): PendingOp[] | typeof UNREADABLE {
+    const bytes = this.readBytes(path);
+    if (bytes === UNREADABLE) return UNREADABLE;
+    if (bytes === null) return [];
+    const text = bytes.toString('utf-8');
+    const ops = this.parse(text);
+    if (ops) return ops;
+    // Garbled, not locked: only an older version's cut-short save leaves
+    // this, and reading again won't change it. Every complete action in it
+    // is kept and sent; the file itself is kept on disk as it was.
+    const salvaged = salvageQueue(text);
+    if (salvaged.length === 0) {
+      // Can't move it: leave it and try again, rather than save over it.
+      return this.setAside(path, 'the queue file could not be parsed') ? [] : UNREADABLE;
+    }
+    const aside = `${path}.set-aside-${this.now()}`;
+    try {
+      copyFileSync(path, aside);
+      writeFileAtomic(path, JSON.stringify(salvaged));
+    } catch {
+      return UNREADABLE;
+    }
+    console.warn(
+      `[pending-timer-ops] the queue file was cut short; kept ${salvaged.length} actions, original at ${aside}`,
+    );
+    return salvaged;
+  }
+
+  private readSealed(): PendingOp[] | typeof UNREADABLE {
+    const path = this.path(SEALED_FILE_NAME);
+    if (!this.sealer) return [];
+    const bytes = this.readBytes(path);
+    if (bytes === UNREADABLE) return UNREADABLE;
+    if (bytes === null) return [];
+    let ops: PendingOp[] | null;
+    try {
+      ops = this.parse(this.sealer.open(bytes));
+    } catch {
+      ops = null;
+    }
+    if (ops) return ops;
+    return this.setAside(path, 'the sealed queue could not be opened') ? [] : UNREADABLE;
   }
 
   /**
@@ -366,18 +490,181 @@ export class PendingTimerOps {
     if (existsSync(marker)) unlinkSync(marker);
   }
 
-  private loadAll(): PendingOp[] {
+  private readQueue(): PendingOp[] | typeof UNREADABLE {
     if (this.sealing) {
-      this.adoptPlainFile();
+      if (this.adoptPlainFile() === UNREADABLE) return UNREADABLE;
       return this.readSealed();
     }
     this.forgetSealing();
-    try {
-      if (!existsSync(this.filePath)) return [];
-      return this.parse(readFileSync(this.filePath, 'utf-8'));
-    } catch {
-      return [];
+    return this.readPlain(this.filePath);
+  }
+
+  /**
+   * A file beside the queue — see MEANWHILE_SUFFIX and REPLACEMENT_SUFFIX:
+   * null for none, or UNREADABLE. While sealing, a plain one is only taken
+   * if a launch that couldn't seal wrote it (see `forgetSealing`).
+   */
+  private readSibling(suffix: string): PendingOp[] | null | typeof UNREADABLE {
+    const sealedPath = this.path(SEALED_FILE_NAME + suffix);
+    const plainPath = this.path(PLAIN_FILE_NAME + suffix);
+    let found: PendingOp[] | null = null;
+    if (this.sealing && existsSync(sealedPath)) {
+      const bytes = this.readBytes(sealedPath);
+      if (bytes === UNREADABLE) return UNREADABLE;
+      if (bytes !== null) {
+        let ops: PendingOp[] | null = null;
+        try {
+          ops = this.parse(this.sealer!.open(bytes));
+        } catch {
+          ops = null;
+        }
+        if (ops) found = ops;
+        else if (!this.setAside(sealedPath, `the sealed ${suffix} file could not be opened`)) {
+          return UNREADABLE;
+        }
+      }
     }
+    if (existsSync(plainPath)) {
+      if (this.sealing && existsSync(this.path(SEALED_MARKER_NAME))) {
+        this.setAside(plainPath, `a plain ${suffix} file appeared after the queue was sealed`);
+      } else {
+        const ops = this.readPlain(plainPath);
+        if (ops === UNREADABLE) return UNREADABLE;
+        found = [...(found ?? []), ...ops];
+      }
+    }
+    return found;
+  }
+
+  /**
+   * Saves `ops` beside the queue file, sealed as it would be. An empty
+   * meanwhile file is removed; an empty replacement is kept, since it
+   * says the queue is now empty. False if the save failed.
+   */
+  private writeSibling(suffix: string, ops: PendingOp[]): boolean {
+    const path = this.filePath + suffix;
+    try {
+      if (ops.length === 0 && suffix === MEANWHILE_SUFFIX) {
+        if (existsSync(path)) unlinkSync(path);
+        return true;
+      }
+      const json = JSON.stringify(ops);
+      if (!this.sealing) this.forgetSealing();
+      writeFileAtomic(
+        path,
+        this.sealing && this.sealer ? this.sealer.seal(json) : Buffer.from(json, 'utf-8'),
+      );
+      return true;
+    } catch (error) {
+      // Still held in memory; the next save tries again.
+      console.warn(`[pending-timer-ops] could not save ${path}: ${String(error)}`);
+      return false;
+    }
+  }
+
+  private removeSibling(suffix: string): void {
+    for (const name of [PLAIN_FILE_NAME, SEALED_FILE_NAME]) {
+      const path = this.path(name + suffix);
+      try {
+        if (existsSync(path)) unlinkSync(path);
+      } catch {
+        // Harmless if left: its actions are in the queue file, and a later
+        // read takes them again without doubles.
+      }
+    }
+  }
+
+  /**
+   * What was queued while the queue file couldn't be read: held in memory,
+   * plus the file beside it on a launch after one killed meanwhile, or
+   * while that file couldn't be read either.
+   */
+  private meanwhileOps(): PendingOp[] | null | typeof UNREADABLE {
+    if (this.unsaved !== null && this.meanwhileWritable) return this.unsaved;
+    const fromFile = this.readSibling(MEANWHILE_SUFFIX);
+    if (fromFile === UNREADABLE || this.unsaved === null) return fromFile;
+    this.meanwhileWritable = true;
+    const known = new Set((fromFile ?? []).map((op) => op.opId).filter(Boolean));
+    this.unsaved = [
+      ...(fromFile ?? []),
+      ...this.unsaved.filter((op) => !op.opId || !known.has(op.opId)),
+    ];
+    this.writeSibling(MEANWHILE_SUFFIX, this.unsaved);
+    return this.unsaved;
+  }
+
+  /**
+   * Saves `ops` as the whole queue. If the queue file can't be saved, they
+   * are held in memory and in the replacement file beside it, and saving
+   * the queue file is tried again every few seconds — a failed save never
+   * loses an action.
+   */
+  private commit(ops: PendingOp[]): void {
+    try {
+      this.writeQueue(ops);
+    } catch (error) {
+      if (this.behind === null) {
+        this.log('queue-save-failed', {});
+        console.warn(`[pending-timer-ops] could not save the queue: ${String(error)}; holding it beside`);
+      }
+      this.behind = ops;
+      this.nextReadAt = this.now() + UNREADABLE_RETRY_MS;
+      // Only once the replacement holds them can the meanwhile file go.
+      if (this.writeSibling(REPLACEMENT_SUFFIX, ops)) this.removeSibling(MEANWHILE_SUFFIX);
+      return;
+    }
+    if (this.behind !== null) this.log('queue-saved', {});
+    this.behind = null;
+    // Only once the queue file holds them: a cut in between leaves both,
+    // and the next read takes them again without doubles.
+    this.removeSibling(REPLACEMENT_SUFFIX);
+    this.removeSibling(MEANWHILE_SUFFIX);
+  }
+
+  /**
+   * The whole queue. While the file can't be read, what was queued since —
+   * kept in memory and in the file beside it. The first read that works
+   * puts the file's actions first, then those, and saves them together.
+   * While the file can't be saved, the queue held in memory and beside it.
+   */
+  private loadAll(): PendingOp[] {
+    if (this.behind !== null) {
+      const held = this.behind;
+      if (this.now() >= this.nextReadAt) this.commit(held);
+      return held;
+    }
+    // Each try can wait out a lock, so not on every call meanwhile.
+    if (this.unsaved !== null && this.now() < this.nextReadAt) return this.unsaved;
+    if (this.unsaved === null) {
+      // A launch after one whose save failed: the replacement is the queue.
+      const replacement = this.readSibling(REPLACEMENT_SUFFIX);
+      if (replacement !== null && replacement !== UNREADABLE) {
+        this.commit(replacement);
+        return replacement;
+      }
+    }
+    const meanwhile = this.meanwhileOps();
+    const read = meanwhile === UNREADABLE ? UNREADABLE : this.readQueue();
+    if (read === UNREADABLE) {
+      this.nextReadAt = this.now() + UNREADABLE_RETRY_MS;
+      if (this.unsaved === null) {
+        this.unsaved = meanwhile === UNREADABLE ? [] : (meanwhile ?? []);
+        // Never over a meanwhile file that couldn't be read either.
+        this.meanwhileWritable = meanwhile !== UNREADABLE;
+        this.log('queue-unreadable', {});
+      }
+      return this.unsaved;
+    }
+    if (meanwhile === null || meanwhile === UNREADABLE) return read;
+    const onDisk = new Set(read.map((op) => op.opId).filter(Boolean));
+    const merged = [
+      ...read,
+      ...meanwhile.filter((op) => !op.opId || !onDisk.has(op.opId)),
+    ];
+    this.unsaved = null;
+    this.log('queue-readable', {});
+    this.commit(merged);
+    return merged;
   }
 
   /** The actions of whoever is logged in now — nobody's when nobody is. */
@@ -422,13 +709,29 @@ export class PendingTimerOps {
    * must never be replayed for somebody else.
    */
   private save(ops: PendingOp[]): void {
+    if (this.unsaved !== null) {
+      this.unsaved = ops;
+      if (this.meanwhileWritable) this.writeSibling(MEANWHILE_SUFFIX, ops);
+      return;
+    }
+    if (this.behind !== null) {
+      // The queue file still can't be saved: tried again on the next load.
+      this.behind = ops;
+      this.writeSibling(REPLACEMENT_SUFFIX, ops);
+      return;
+    }
+    this.commit(ops);
+  }
+
+  /** Straight to disk, in one piece — see `writeFileAtomic`. */
+  private writeQueue(ops: PendingOp[]): void {
     if (ops.length === 0) {
       if (existsSync(this.filePath)) unlinkSync(this.filePath);
       return;
     }
     const json = JSON.stringify(ops);
     if (!this.sealing) this.forgetSealing();
-    writeFileSync(
+    writeFileAtomic(
       this.filePath,
       this.sealing && this.sealer ? this.sealer.seal(json) : Buffer.from(json, 'utf-8'),
     );
@@ -461,8 +764,9 @@ export class PendingTimerOps {
     this.nextAttemptAt = 0;
   }
 
+  /** True while the file can't be read: whatever it holds is still to send. */
   hasPending(): boolean {
-    return this.load().length > 0;
+    return this.load().length > 0 || this.unsaved !== null;
   }
 
   /** Call with every live entry (or null) the server reports. */
@@ -566,7 +870,11 @@ export class PendingTimerOps {
   ): Promise<FlushResult> {
     const refused: RefusedOp[] = [];
     this.giveEveryOpAnId();
-    if (this.load().length === 0) return { settled: true, refused, signedOut: false };
+    const queued = this.load().length;
+    // Sending what was queued since, ahead of what the file holds, could
+    // send a stop before its start; this tick tried the file, the next will.
+    if (this.unsaved !== null) return { settled: false, refused, signedOut: false };
+    if (queued === 0) return { settled: true, refused, signedOut: false };
     if (!this.isDue()) return { settled: false, refused, signedOut: false };
 
     try {
