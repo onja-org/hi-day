@@ -60,8 +60,8 @@ Everything below was read from source. Paths are relative to the repo root (D = 
   - While a timer runs, main also samples idle every `IDLE_SAMPLE_INTERVAL_MS = 10_000` into `lastIdleReading` (main.ts:391, 1470-1480). This is used to back-date a sleep.
 - **main.ts powerMonitor handlers** (main.ts:3191-3200):
   - `suspend`: calls `holdRunningTimerForSleep()` (main.ts:2217-2245).
-    - If there is a session, a running unpaused timer, and an idle policy with `handling !== "off"`, it saves an `idle-hold.json` record `{projectId, taskId, idleStartedAt: whenInputStopped(lastIdleReading), returnedAt:null, reason:"sleep"}`, then calls `pendingOps.pauseDurably(token, api, idleStartedAt)`.
-    - Otherwise it just pauses.
+    - Since 349d021d: if there is a session, a running unpaused timer and a cached idle policy, it saves an `idle-hold.json` record `{projectId, taskId, idleStartedAt, returnedAt:null, reason:"sleep", timerRunning:true}` and stops nothing. `idleStartedAt` is `whenInputStopped(lastIdleReading)`, or the sleep itself with handling off. On wake, `sleepHoldOnWake` carries on (under the threshold, or under 2 min with handling off) or ends the entry at `idleStartedAt` with a named stop.
+    - With no policy cached it just pauses, and says so on wake.
   - `resume`: calls `markIdleReturnedOnWake()`, which runs `idleHoldStore.markReturned(now)` and sends `idle:wake` to the renderer.
   - `shutdown`: sets `isQuitting = true` and `quittingForPowerEvent = true`, then pauses the timer.
 - **PowerAdapter for URL capture** (M/url-capture/power-adapter.ts:68-90):

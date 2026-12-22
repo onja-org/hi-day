@@ -29,7 +29,8 @@ pub struct CacheState {
     pub running_entry: Option<TimeEntry>,
     /// When the app was last known to be alive with that entry running —
     /// crash recovery measures the unaccounted gap from here. Every
-    /// ordinary quit, sleep and shutdown pauses first and clears it.
+    /// ordinary quit and shutdown pauses first and clears it; a sleep
+    /// leaves the entry running, with a hold that settles it on waking.
     pub running_seen_at: Option<String>,
     pub capture_settings: Option<crate::capture::CaptureSettings>,
     /// The day's totals, stamped with the organisation's day they belong

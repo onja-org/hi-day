@@ -39,6 +39,11 @@ pub struct IdleHold {
     /// When the person came back. `None` while still away.
     pub returned_at: Option<String>,
     pub reason: HoldReason,
+    /// A sleep that stopped nothing: the entry is still running, and waking
+    /// decides whether it carries on or ends at `idle_started_at`
+    /// (`sleep_hold_on_wake`). Once settled it's an ordinary sleep hold.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub timer_running: bool,
 }
 
 pub struct IdleHoldStore {
@@ -114,6 +119,47 @@ pub fn away_seconds(hold: &IdleHold, now_ms: i64) -> u64 {
     let start = ms(&hold.idle_started_at).unwrap_or(now_ms);
     let end = hold.returned_at.as_deref().and_then(ms).unwrap_or(now_ms);
     ((end - start) / 1000).max(0) as u64
+}
+
+/// What waking does to a timer left running across a sleep — Electron's
+/// `sleepHoldOnWake`. Sleep is idle time, and idle time only stops the timer
+/// at the organisation's timeout: so going to sleep stops nothing, and the
+/// restart the old way needed (a second request, sent just as the network
+/// is least likely to be there) can't be lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SleepWake {
+    /// No hold, or one whose timer was already stopped.
+    Nothing,
+    /// Back before the timeout: the entry never stopped; forget the hold.
+    CarryOn,
+    /// The timeout was reached: end the entry where input stopped, then
+    /// treat it as an ordinary sleep hold (ask, or say it wasn't counted).
+    Stop,
+}
+
+/// With idle handling off there is no timeout to wait for, so a sleep
+/// shorter than the crash-recovery floor is an interruption, not a stop;
+/// with no policy there's nothing to measure against, and stopping (then
+/// asking) is the answer that loses nothing.
+pub fn sleep_hold_on_wake(hold: Option<&IdleHold>, policy: Option<&IdlePolicy>, floor_ms: i64, now_ms: i64) -> SleepWake {
+    let Some(hold) = hold.filter(|h| h.timer_running) else { return SleepWake::Nothing };
+    let Some(policy) = policy else { return SleepWake::Stop };
+    let returned_ms = hold.returned_at.as_deref().and_then(ms).unwrap_or(now_ms);
+    let away_ms = returned_ms - ms(&hold.idle_started_at).unwrap_or(returned_ms);
+    let carry_on_below_ms = match policy.handling {
+        IdleHandling::Off => floor_ms,
+        _ => i64::from(policy.threshold_minutes) * 60_000,
+    };
+    if away_ms < carry_on_below_ms { SleepWake::CarryOn } else { SleepWake::Stop }
+}
+
+/// Power signals closer together than this are one reported twice.
+pub const REPEAT_SIGNAL_MS: i64 = 5_000;
+
+/// Linux can report one sleep, or one wake, twice a second or so apart; the
+/// second would write the hold again, or settle the sleep twice.
+pub fn is_repeat_signal(last_at_ms: Option<i64>, now_ms: i64) -> bool {
+    last_at_ms.is_some_and(|last| now_ms - last < REPEAT_SIGNAL_MS)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -221,7 +267,75 @@ mod tests {
             idle_started_at: started.into(),
             returned_at: returned.map(Into::into),
             reason,
+            timer_running: false,
         }
+    }
+
+    const OFF: IdlePolicy = IdlePolicy { handling: IdleHandling::Off, threshold_minutes: 5, timezone: None };
+    const FLOOR: i64 = 2 * 60_000;
+
+    fn slept(started: &str, returned: Option<&str>) -> IdleHold {
+        IdleHold { timer_running: true, ..hold(HoldReason::Sleep, started, returned) }
+    }
+
+    fn at(iso: &str) -> i64 {
+        ms(iso).unwrap()
+    }
+
+    #[test]
+    fn carries_on_after_a_sleep_shorter_than_the_timeout() {
+        let h = slept("2026-10-30T08:00:00.000Z", Some("2026-10-30T08:04:59.000Z"));
+        assert_eq!(sleep_hold_on_wake(Some(&h), Some(&FLAG_5), FLOOR, 0), SleepWake::CarryOn);
+    }
+
+    #[test]
+    fn stops_once_the_sleep_reached_the_timeout() {
+        let h = slept("2026-10-30T08:00:00.000Z", Some("2026-10-30T08:05:00.000Z"));
+        assert_eq!(sleep_hold_on_wake(Some(&h), Some(&FLAG_5), FLOOR, 0), SleepWake::Stop);
+        assert_eq!(sleep_hold_on_wake(Some(&h), Some(&SUBTRACT_5), FLOOR, 0), SleepWake::Stop);
+    }
+
+    #[test]
+    fn measures_to_now_when_the_return_is_not_marked_yet() {
+        let h = slept("2026-10-30T08:00:00.000Z", None);
+        assert_eq!(sleep_hold_on_wake(Some(&h), Some(&FLAG_5), FLOOR, at("2026-10-30T08:01:00.000Z")), SleepWake::CarryOn);
+        assert_eq!(sleep_hold_on_wake(Some(&h), Some(&FLAG_5), FLOOR, at("2026-10-30T09:00:00.000Z")), SleepWake::Stop);
+    }
+
+    #[test]
+    fn carries_on_after_a_brief_sleep_when_idle_handling_is_off_and_stops_after_a_longer_one() {
+        let brief = slept("2026-10-30T08:00:00.000Z", Some("2026-10-30T08:01:59.000Z"));
+        assert_eq!(sleep_hold_on_wake(Some(&brief), Some(&OFF), FLOOR, 0), SleepWake::CarryOn);
+        let longer = slept("2026-10-30T08:00:00.000Z", Some("2026-10-30T08:02:00.000Z"));
+        assert_eq!(sleep_hold_on_wake(Some(&longer), Some(&OFF), FLOOR, 0), SleepWake::Stop);
+    }
+
+    #[test]
+    fn stops_with_no_policy_to_measure_against() {
+        let h = slept("2026-10-30T08:00:00.000Z", Some("2026-10-30T08:00:10.000Z"));
+        assert_eq!(sleep_hold_on_wake(Some(&h), None, FLOOR, 0), SleepWake::Stop);
+    }
+
+    #[test]
+    fn does_nothing_for_no_hold_or_one_whose_timer_already_stopped() {
+        assert_eq!(sleep_hold_on_wake(None, Some(&FLAG_5), FLOOR, 0), SleepWake::Nothing);
+        let stopped = hold(HoldReason::Sleep, "2026-10-30T08:00:00.000Z", None);
+        assert_eq!(sleep_hold_on_wake(Some(&stopped), Some(&FLAG_5), FLOOR, 0), SleepWake::Nothing);
+    }
+
+    #[test]
+    fn a_second_signal_within_five_seconds_is_the_same_one() {
+        assert!(!is_repeat_signal(None, 1_000));
+        assert!(is_repeat_signal(Some(1_000), 5_999));
+        assert!(!is_repeat_signal(Some(1_000), 6_000));
+    }
+
+    #[test]
+    fn a_hold_from_before_timer_running_reads_as_stopped() {
+        let h: IdleHold = serde_json::from_str(r#"{"projectId":"p1","taskId":null,"idleStartedAt":"2026-10-30T08:00:00.000Z","returnedAt":null,"reason":"sleep"}"#).unwrap();
+        assert!(!h.timer_running);
+        let json = serde_json::to_string(&slept("2026-10-30T08:00:00.000Z", None)).unwrap();
+        assert!(json.contains(r#""timerRunning":true"#), "{json}");
     }
 
     #[test]

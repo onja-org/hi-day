@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::api::{ApiClient, ApiError, ApiResult, CompletedTotals, IdleHandling, IdlePolicy, Project, StopReason, TimeEntry};
 use crate::cache::{OfflineCache, TodayTotals};
 use crate::day;
-use crate::idle::{self, HoldReason, IdleHold, IdleHoldStore, IdleReading, ReturnDecision};
+use crate::idle::{self, HoldReason, IdleHold, IdleHoldStore, IdleReading, ReturnDecision, SleepWake};
 use crate::pending::{not_before_start, Backoff, PendingOps, RefusedOp, RunningEntryStore, Settled};
 use crate::session::Session;
 
@@ -110,6 +110,23 @@ pub enum HoldOutcome {
     /// Already tracking again (started on the web, say); the stretch before
     /// that entry went uncounted.
     TrackingElsewhere { uncounted_seconds: Option<u64> },
+    /// A sleep shorter than the timeout: the entry ran on through it.
+    CarriedOn,
+    /// With idle handling off, a sleep past the crash-recovery floor ended
+    /// the entry at the sleep (`at`, server clock): said, not asked.
+    StoppedForSleep { at: String },
+}
+
+/// What going to sleep did to the timer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SleepOutcome {
+    /// Nothing was running.
+    Nothing,
+    /// Left running; waking decides (`HoldOutcome::CarriedOn` or a stop).
+    Held,
+    /// Paused at `at` (server clock): no idle policy cached yet to measure
+    /// the sleep against, so it ended there, to be said on waking.
+    Paused { at: String },
 }
 
 /// For quit, sleep and shutdown: their stop is on disk before the request,
@@ -240,6 +257,8 @@ pub struct Tracker {
     recovered: Mutex<Option<crate::recovery::Recovered>>,
     /// Refusals any replay met, until the next status hands them over.
     refusals: Mutex<Vec<RefusedOp>>,
+    /// Held while a sleep is settled, so two can't send two stops.
+    settling_sleep: Mutex<()>,
 }
 
 /// The cache as the queue's running-entry store, counting each write as a
@@ -286,7 +305,10 @@ impl Tracker {
         // As last measured, so a launch that starts offline is on the
         // server's clock too.
         let offset = cached.server_clock_offset_ms.unwrap_or(0);
-        let recovered = crate::recovery::recovered(&cached, local_now_ms() + offset);
+        // A sleep left the entry open, and the app didn't survive to wake:
+        // the sleep hold knows better than crash recovery where it ended.
+        let slept_open = IdleHoldStore::new(data_dir).load().is_some_and(|h| h.timer_running);
+        let recovered = crate::recovery::recovered(&cached, local_now_ms() + offset).filter(|_| !slept_open);
         Self {
             owner,
             backoff: Mutex::default(),
@@ -302,6 +324,7 @@ impl Tracker {
             last_idle: Mutex::new(None),
             server_offset_ms: AtomicI64::new(offset),
             refusals: Mutex::default(),
+            settling_sleep: Mutex::default(),
         }
     }
 
@@ -677,9 +700,20 @@ impl Tracker {
         idle::iso_from_ms(self.now_ms() - idle_seconds as i64 * 1000)
     }
 
+    /// While a hold exists the idle stretch is already being dealt with —
+    /// after a wake, the idle reading still counts from before the sleep,
+    /// and acting on it would overwrite the sleep hold or stop twice.
+    fn hold_waiting(&self) -> ApiResult<()> {
+        match self.holds.load() {
+            Some(_) => Err(ApiError::Http { status: 0, message: "An idle stretch is already waiting to be settled.".into() }),
+            None => Ok(()),
+        }
+    }
+
     /// `auto_subtract`: end the entry where input stopped.
     pub fn auto_stop(&self, idle_seconds: u64) -> ApiResult<Settled> {
         let _guard = self.act();
+        self.hold_waiting()?;
         let at = self.input_stopped_iso(idle_seconds);
         self.pending().stop_at(self.token(), &self.api, Some(&at), Some(StopReason::Idle))
     }
@@ -688,6 +722,7 @@ impl Tracker {
     /// can't also lose the question; it's withdrawn if the stop fails.
     pub fn hold_at_timeout(&self, idle_seconds: u64) -> ApiResult<IdleHold> {
         let _guard = self.act();
+        self.hold_waiting()?;
         let pending = self.pending();
         let Some(running) = pending.current() else {
             return Err(ApiError::Http { status: 0, message: "No timer is currently running.".into() });
@@ -701,6 +736,7 @@ impl Tracker {
             idle_started_at,
             returned_at: None,
             reason: HoldReason::Timeout,
+            timer_running: false,
         };
         self.holds.save(&hold);
         match pending.stop_at(self.token(), &self.api, Some(&hold.idle_started_at), Some(StopReason::Idle)) {
@@ -721,37 +757,79 @@ impl Tracker {
         self.holds.mark_returned(&self.input_stopped_iso(idle_seconds))
     }
 
-    /// The machine is about to sleep: with idle handling on, end the entry
-    /// where input stopped and hold the stretch, to be resumed or asked
-    /// about on wake; otherwise just pause. Runs under logind's delay lock;
-    /// `at_local_ms` is when the signal arrived, so a late write still
-    /// records the right time rather than one after wake.
-    pub fn hold_for_sleep(&self, at_local_ms: i64) {
-        let _guard = self.act();
-        let pending = self.pending_at(at_local_ms);
-        let running = pending.current().filter(|e| e.paused_at.is_none());
-        let policy = self.cache.read().idle_policy.filter(|p| p.handling != IdleHandling::Off);
-        let (Some(running), Some(_)) = (running, policy) else {
+    /// The machine is about to sleep. Sleep stops nothing: it notes where
+    /// input stopped (with idle handling off, the sleep itself, since time
+    /// without input still counts) and leaves the entry running, for waking
+    /// to settle (`settle_hold`). Written to disk only — no request, and
+    /// not behind a flush the timer lock might be waiting on — so it's down
+    /// before the machine is. Should it never wake, the server ends the
+    /// entry at the last heartbeat, and the stop sent on the next wake
+    /// corrects that to where input stopped. With no idle policy cached yet
+    /// there's nothing to measure against: it pauses as before.
+    /// `at_local_ms` is when the signal arrived.
+    pub fn hold_for_sleep(&self, at_local_ms: i64) -> SleepOutcome {
+        let offset = self.server_offset_ms.load(Ordering::Relaxed);
+        let Some(running) = self.cache.read().running_entry.filter(|e| e.paused_at.is_none()) else {
+            return SleepOutcome::Nothing;
+        };
+        let Some(policy) = self.cache.read().idle_policy else {
+            let _guard = self.act();
+            let pending = self.pending_at(at_local_ms);
             if let Err(e) = pending.pause_durably(self.token(), &self.parting_api, None, Some(StopReason::Sleep)) {
                 eprintln!("pause on suspend failed: {}", e.message());
             }
-            return;
+            return SleepOutcome::Paused { at: idle::iso_from_ms(at_local_ms + offset) };
         };
-        let reading = *self.last_idle.lock().unwrap_or_else(|e| e.into_inner());
-        let stopped_ms = idle::when_input_stopped(reading, at_local_ms)
-            + self.server_offset_ms.load(Ordering::Relaxed);
-        let idle_started_at = not_before_start(&idle::iso_from_ms(stopped_ms), Some(&running));
-        let hold = IdleHold {
+        let held_from_ms = match policy.handling {
+            IdleHandling::Off => at_local_ms,
+            _ => idle::when_input_stopped(*self.last_idle.lock().unwrap_or_else(|e| e.into_inner()), at_local_ms),
+        };
+        let idle_started_at = not_before_start(&idle::iso_from_ms(held_from_ms + offset), Some(&running));
+        self.holds.save(&IdleHold {
             project_id: running.project_id,
             task_id: running.task_id,
             idle_started_at,
             returned_at: None,
             reason: HoldReason::Sleep,
-        };
-        // Written before the stop, so a machine that never wakes still has it.
-        self.holds.save(&hold);
-        if let Err(e) = pending.pause_durably(self.token(), &self.parting_api, Some(&hold.idle_started_at), Some(StopReason::Sleep)) {
-            eprintln!("hold on suspend failed: {}", e.message());
+            timer_running: true,
+        });
+        SleepOutcome::Held
+    }
+
+    /// Settles a timer left running across a sleep: on wake, and at launch
+    /// (a relaunch is a wake too). Back before the timeout the hold just
+    /// goes; past it the entry ends where input stopped, as a named stop,
+    /// and the hold is left as an ordinary one. The stop goes first and
+    /// the hold changes after, so a crash between repeats the stop (a
+    /// no-op) rather than losing the question. One at a time: a wake and a
+    /// launch read arriving together must not send two stops.
+    fn settle_slept_timer(&self) -> Option<HoldOutcome> {
+        let _once = self.settling_sleep.lock().unwrap_or_else(|e| e.into_inner());
+        let stored = self.holds.load().filter(|h| h.timer_running)?;
+        let hold = self.holds.mark_returned(&self.now_iso()).unwrap_or(stored);
+        let policy = self.cache.read().idle_policy;
+        match idle::sleep_hold_on_wake(Some(&hold), policy.as_ref(), crate::recovery::floor_ms(), self.now_ms()) {
+            SleepWake::Nothing => None,
+            SleepWake::CarryOn => {
+                self.holds.clear();
+                Some(HoldOutcome::CarriedOn)
+            }
+            SleepWake::Stop => {
+                {
+                    let _guard = self.act();
+                    let pending = self.pending();
+                    pending.retry_now();
+                    if let Err(e) = pending.pause_durably(self.token(), &self.parting_api, Some(&hold.idle_started_at), Some(StopReason::Sleep)) {
+                        eprintln!("stop after sleep failed: {}", e.message());
+                    }
+                }
+                if policy.is_some_and(|p| p.handling == IdleHandling::Off) {
+                    self.holds.clear();
+                    return Some(HoldOutcome::StoppedForSleep { at: hold.idle_started_at });
+                }
+                self.holds.save(&IdleHold { timer_running: false, ..hold });
+                None
+            }
         }
     }
 
@@ -767,6 +845,12 @@ impl Tracker {
 
     /// Settles a hold left by a sleep, or by a quit/crash while one waited.
     pub fn settle_hold(&self) -> Option<HoldOutcome> {
+        // A timer the sleep left running is decided here, locally, before
+        // the server is asked: its own entry would read as "tracking
+        // elsewhere" and swallow the sleep.
+        if let Some(outcome) = self.settle_slept_timer() {
+            return Some(outcome);
+        }
         let stored = self.holds.load()?;
         // The sleep's own stop may still be queued (the network often goes
         // down with the machine). Until it lands the server still shows the
@@ -868,5 +952,123 @@ impl Tracker {
         self.holds.clear();
         // Queued timer changes stay: they're this person's hours, stamped
         // with them, and replay at their next sign-in here.
+    }
+}
+
+#[cfg(test)]
+mod sleep_tests {
+    use super::*;
+    use crate::api::IdleHandling;
+    use crate::pending::PendingOp;
+
+    /// A tracker whose server never answers, with `e1` running since two
+    /// hours ago and `handling` cached as the idle policy.
+    fn offline_tracker(dir: &Path, handling: Option<IdleHandling>) -> Tracker {
+        let session = Session {
+            email: "me@example.com".into(),
+            name: "Me".into(),
+            organisation_name: "Org".into(),
+            device_id: "dev".into(),
+            user_id: Some("u".into()),
+            organisation_id: Some("o".into()),
+            device_token: "token".into(),
+        };
+        let started = idle::iso_from_ms(local_now_ms() - 2 * 3_600_000);
+        let t = Tracker::new("http://127.0.0.1:9", dir, session);
+        t.cache.update(|c| {
+            c.running_entry = Some(TimeEntry {
+                id: "e1".into(),
+                project_id: Some("p1".into()),
+                task_id: None,
+                started_at: started.clone(),
+                ended_at: None,
+                paused_at: None,
+                paused_seconds: 0,
+            });
+            c.idle_policy = handling.map(|handling| IdlePolicy { handling, threshold_minutes: 5, timezone: None });
+        });
+        t
+    }
+
+    const MINUTE: i64 = 60_000;
+
+    #[test]
+    fn going_to_sleep_stops_nothing_and_sends_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = offline_tracker(dir.path(), Some(IdleHandling::Flag));
+        assert_eq!(t.hold_for_sleep(local_now_ms()), SleepOutcome::Held);
+        assert!(t.hold().is_some_and(|h| h.timer_running && h.reason == HoldReason::Sleep));
+        assert_eq!(t.queued(), 0);
+        assert!(t.is_tracking(), "the entry is still running");
+    }
+
+    #[test]
+    fn waking_before_the_timeout_carries_on_with_no_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = offline_tracker(dir.path(), Some(IdleHandling::Flag));
+        t.hold_for_sleep(local_now_ms() - MINUTE);
+        assert_eq!(t.settle_hold(), Some(HoldOutcome::CarriedOn));
+        assert_eq!(t.hold(), None);
+        assert_eq!(t.queued(), 0);
+        assert!(t.is_tracking());
+    }
+
+    #[test]
+    fn waking_past_the_timeout_ends_the_entry_at_the_sleep_and_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = offline_tracker(dir.path(), Some(IdleHandling::Flag));
+        t.hold_for_sleep(local_now_ms() - 60 * MINUTE);
+        let slept_at = t.hold().unwrap().idle_started_at;
+        let outcome = t.settle_hold();
+        assert!(matches!(&outcome, Some(HoldOutcome::Ask(h)) if !h.timer_running && h.idle_started_at == slept_at), "{outcome:?}");
+        // Offline, the stop waits: named, dated at the sleep, saying why.
+        let queued = t.pending().load();
+        assert!(matches!(queued.as_slice(),
+            [PendingOp::Stop { at, entry_id: Some(e), reason: Some(r), .. }] if *at == slept_at && e == "e1" && r == "sleep"), "{queued:?}");
+        assert!(!t.is_tracking());
+    }
+
+    #[test]
+    fn with_idle_handling_off_a_long_sleep_is_said_not_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = offline_tracker(dir.path(), Some(IdleHandling::Off));
+        let slept_ms = local_now_ms() - 10 * MINUTE;
+        t.hold_for_sleep(slept_ms);
+        assert_eq!(t.settle_hold(), Some(HoldOutcome::StoppedForSleep { at: idle::iso_from_ms(slept_ms) }));
+        assert_eq!(t.hold(), None);
+        assert_eq!(t.queued(), 1);
+    }
+
+    #[test]
+    fn with_no_policy_cached_sleep_pauses_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = offline_tracker(dir.path(), None);
+        assert!(matches!(t.hold_for_sleep(local_now_ms()), SleepOutcome::Paused { .. }));
+        assert_eq!(t.hold(), None);
+        assert!(matches!(t.pending().load().as_slice(), [PendingOp::Stop { reason: Some(r), .. }] if r == "sleep"));
+    }
+
+    #[test]
+    fn the_idle_check_after_a_wake_leaves_the_sleep_hold_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = offline_tracker(dir.path(), Some(IdleHandling::Flag));
+        t.hold_for_sleep(local_now_ms() - 60 * MINUTE);
+        let before = t.hold();
+        assert!(t.hold_at_timeout(3_600).is_err());
+        assert!(t.auto_stop(3_600).is_err());
+        assert_eq!(t.hold(), before);
+        assert_eq!(t.queued(), 0);
+    }
+
+    #[test]
+    fn a_crash_while_asleep_is_settled_by_the_sleep_hold_not_crash_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = offline_tracker(dir.path(), Some(IdleHandling::Flag));
+        t.touch_running();
+        t.hold_for_sleep(local_now_ms() - 60 * MINUTE);
+        drop(t);
+        let relaunched = offline_tracker(dir.path(), Some(IdleHandling::Flag));
+        assert!(relaunched.take_recovery().is_none());
+        assert!(matches!(relaunched.settle_hold(), Some(HoldOutcome::Ask(_))));
     }
 }

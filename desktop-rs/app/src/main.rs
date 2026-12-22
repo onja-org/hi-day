@@ -380,8 +380,9 @@ fn show_main(session: Session) {
     });
     recover_interrupted_timer();
     refresh_tray();
-    refresh_status();
-    // A hold left from before a quit, crash or sleep is settled once we know where things stand.
+    // A hold left from before a quit, crash or sleep is settled first — a
+    // sleep that left the entry open is decided before anything reads the
+    // server's view of it — and then the status is read.
     settle_hold();
 }
 
@@ -1137,14 +1138,28 @@ fn check_idle() {
     );
 }
 
+/// Settles any hold, then reads the status: in that order, so a sleep's
+/// stop lands before a refresh (or a midnight split) acts on the entry it
+/// ends.
 fn settle_hold() {
-    with_tracker(|t| (t.settle_hold(), t.now_ms()), |(outcome, now_ms)| match outcome {
+    with_tracker(|t| (t.settle_hold(), t.now_ms()), |(outcome, now_ms)| {
+        show_hold_outcome(outcome, now_ms);
+        refresh_status();
+    });
+}
+
+fn show_hold_outcome(outcome: Option<HoldOutcome>, now_ms: i64) {
+    match outcome {
         None => {}
+        Some(HoldOutcome::CarriedOn) => hide_hold(),
+        Some(HoldOutcome::StoppedForSleep { at }) => {
+            hide_hold();
+            stopped_for_sleep(&at);
+        }
         Some(HoldOutcome::Resumed(settled)) => {
             hide_hold();
             with_state(|s| s.running = running_from(settled.entry, now_ms));
             render_timer();
-            refresh_status();
         }
         Some(HoldOutcome::Ask(hold)) => show_hold(hold),
         Some(HoldOutcome::StayedStopped { away_seconds }) => {
@@ -1162,9 +1177,37 @@ fn settle_hold() {
                     secs / 60
                 ));
             }
-            refresh_status();
+        }
+    }
+}
+
+/// A sleep ended the timer outright: "Your timer stopped at 08:50 when the
+/// computer went to sleep."
+fn stopped_for_sleep(at: &str) {
+    with_state(|s| {
+        if s.running.take().is_some() {
+            s.stopped_by_agent = true;
         }
     });
+    render_timer();
+    show_notice(format!("Your timer stopped at {} when the computer went to sleep.", clock_time(at)));
+}
+
+/// When the last sleep and wake signals arrived, to drop repeats.
+static LAST_SLEEP_MS: Mutex<Option<i64>> = Mutex::new(None);
+static LAST_WAKE_MS: Mutex<Option<i64>> = Mutex::new(None);
+
+/// A sleep that paused the timer (no idle policy to go by), said on waking.
+static STOPPED_FOR_SLEEP_AT: Mutex<Option<String>> = Mutex::new(None);
+
+/// Whether this signal repeats the last of its kind; notes it if not.
+fn repeat_signal(last: &Mutex<Option<i64>>, at: i64) -> bool {
+    let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+    if idle::is_repeat_signal(*last, at) {
+        return true;
+    }
+    *last = Some(at);
+    false
 }
 
 /// How the person answers the idle question.
@@ -1931,10 +1974,13 @@ fn on_power_event(event: hiday_core::os::PowerEvent) {
     }
     match event {
         PowerEvent::Sleeping => {
+            if repeat_signal(&LAST_SLEEP_MS, at) {
+                return;
+            }
             if let Some(agent) = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                 agent.set_awake(false);
             }
-            t.hold_for_sleep(at);
+            let outcome = t.hold_for_sleep(at);
             if let Some(agent) = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                 agent.close_activity();
             }
@@ -1946,14 +1992,19 @@ fn on_power_event(event: hiday_core::os::PowerEvent) {
                     t.hold().map(|h| h.idle_started_at)
                 );
             }
-            let _ = slint::invoke_from_event_loop(|| {
-                with_state(|s| {
-                    if s.running.take().is_some() {
-                        s.stopped_by_agent = true;
-                    }
+            // Held, the entry is still running: waking decides. Paused, it
+            // ended here, and waking says so.
+            if let hiday_core::tracker::SleepOutcome::Paused { at } = outcome {
+                *STOPPED_FOR_SLEEP_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(at);
+                let _ = slint::invoke_from_event_loop(|| {
+                    with_state(|s| {
+                        if s.running.take().is_some() {
+                            s.stopped_by_agent = true;
+                        }
+                    });
+                    render_timer();
                 });
-                render_timer();
-            });
+            }
         }
         PowerEvent::ShuttingDown => {
             stop_capture();
@@ -1965,13 +2016,20 @@ fn on_power_event(event: hiday_core::os::PowerEvent) {
             }
         }
         PowerEvent::Woke => {
+            if repeat_signal(&LAST_WAKE_MS, at) {
+                return;
+            }
             if let Some(agent) = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                 agent.set_awake(true);
             }
             t.mark_woke();
-            let _ = slint::invoke_from_event_loop(|| {
+            let paused_at = STOPPED_FOR_SLEEP_AT.lock().unwrap_or_else(|e| e.into_inner()).take();
+            let _ = slint::invoke_from_event_loop(move || {
                 with_state(|s| s.auto_start_check = true);
-                refresh_status();
+                if let Some(at) = paused_at {
+                    stopped_for_sleep(&at);
+                }
+                // Settles the sleep, then refreshes.
                 settle_hold();
             });
         }

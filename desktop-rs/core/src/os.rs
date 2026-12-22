@@ -77,7 +77,7 @@ mod linux {
         };
         let inhibit = |what: &str| -> Option<zbus::zvariant::OwnedFd> {
             proxy
-                .call("Inhibit", &(what, "Hi Day", "Stopping the timer before the machine sleeps", "delay"))
+                .call("Inhibit", &(what, "Hi Day", "Saving the timer before the machine sleeps", "delay"))
                 .map_err(|e| eprintln!("logind delay lock for {what} refused: {e}"))
                 .ok()
         };
@@ -106,7 +106,7 @@ mod linux {
                     sleep_handler(PowerEvent::Woke);
                     // Ready to hold back the next sleep.
                     lock = reinhibit
-                        .call("Inhibit", &("sleep", "Hi Day", "Stopping the timer before the machine sleeps", "delay"))
+                        .call("Inhibit", &("sleep", "Hi Day", "Saving the timer before the machine sleeps", "delay"))
                         .ok();
                 }
             }

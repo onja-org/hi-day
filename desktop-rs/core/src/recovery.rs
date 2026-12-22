@@ -1,8 +1,9 @@
 //! A timer still running when the app starts — the counterpart of
-//! `recovered-timer.ts`. Every ordinary quit, sleep and shutdown pauses the
-//! timer first, which clears its liveness note, so one left marked running
-//! means a crash or a power cut: the stretch since the app was last alive
-//! is time nobody can account for. Short gaps are kept quietly, long ones
+//! `recovered-timer.ts`. Every ordinary quit and shutdown pauses the timer
+//! first, which clears its liveness note, and a sleep leaves a hold that
+//! settles it (a sleep the app didn't survive is the hold's to settle, not
+//! this); so one left marked running means a crash or a power cut: the
+//! stretch since the app was last alive is time nobody can account for. Short gaps are kept quietly, long ones
 //! are ended where the app was last seen, and the rest is asked about.
 
 use crate::api::TimeEntry;

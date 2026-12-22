@@ -42,7 +42,7 @@ Set `HIDAY_DEBUG_FOCUS=1`, `HIDAY_DEBUG_URL=1` or `HIDAY_DEBUG_SCREENSHOTS=1` to
   - At 150% scaling the image is full resolution.
 - [ ] **Idle.** Leave the machine alone past the idle limit and the "You were away" prompt appears.
 - [ ] **Lock.** Win+L pauses website time, and unlocking resumes it.
-- [ ] **Sleep and wake.** With the timer running, the entry stops at sleep. After a short sleep the timer resumes; after a long one Hi Day asks.
+- [ ] **Sleep and wake.** With the timer running, sleep stops nothing. After a sleep shorter than the idle limit the same entry carries on (no new entry on the web). After a longer one the entry ends where input stopped and Hi Day asks.
 - [ ] **Shutdown, restart and sign-out with the timer running.** The entry ends at that moment, not hours later.
 - [ ] **Second launch.** Opening Hi Day again while it runs brings up the running window and doesn't start a second copy.
 - [ ] **Launch at login.** Turn it on in tray → Preferences, sign out of Windows and back in, and Hi Day starts. Turn it off and it doesn't.
@@ -67,7 +67,7 @@ Set `HIDAY_DEBUG_FOCUS=1`, `HIDAY_DEBUG_URL=1` or `HIDAY_DEBUG_SCREENSHOTS=1` to
 - [ ] **Notifications.** macOS asks once whether to allow them, and "Not tracking time" reminders then appear. The very first one may not show while that question is still open.
 - [ ] **Idle.** The "You were away" prompt appears after the idle limit.
 - [ ] **Lock.** Ctrl+⌘+Q pauses website time.
-- [ ] **Sleep.** Closing the lid with the timer running ends the entry at sleep. Opening it resumes the timer, or asks.
+- [ ] **Sleep.** Closing the lid with the timer running stops nothing. Opening it soon carries the same entry on; after longer than the idle limit the entry ends where input stopped, and Hi Day asks.
 - [ ] **Shutdown with the timer running.** The entry ends at shutdown.
 - [ ] **Quitting from outside, with the timer running.** Dock → right-click → Quit, and Activity Monitor → Quit: the entry ends at that moment.
 - [ ] **Second launch.** Opening the app again while it runs shows the window.
