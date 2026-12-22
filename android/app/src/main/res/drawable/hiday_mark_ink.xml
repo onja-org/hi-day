@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The small mark on Ink that sits beside the wordmark in the title bar. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20dp"
+    android:height="20dp"
+    android:viewportWidth="120"
+    android:viewportHeight="120">
+    <path android:fillColor="#121117" android:pathData="M28,0 H92 A28,28 0 0 1 120,28 V92 A28,28 0 0 1 92,120 H28 A28,28 0 0 1 0,92 V28 A28,28 0 0 1 28,0 Z" />
+    <path android:fillColor="#FFC72C" android:pathData="M24,84 A36,36 0 0 1 96,84 Z" />
+    <path android:strokeColor="#FFC72C" android:strokeWidth="10" android:strokeLineCap="round"
+        android:pathData="M60,40 V30 M91.1,52.9 L98.2,45.8 M28.9,52.9 L21.8,45.8" />
+</vector>

@@ -49,6 +49,8 @@ export interface OfflineCacheState {
   workedSeconds: number | null;
   workedSecondsAt: string | null;
   today: CachedToday | null;
+  /** How far the server's clock is ahead of this machine's — see `ServerClock`. */
+  serverClockOffsetMs: number | null;
 }
 
 function emptyState(): OfflineCacheState {
@@ -65,6 +67,7 @@ function emptyState(): OfflineCacheState {
     workedSeconds: null,
     workedSecondsAt: null,
     today: null,
+    serverClockOffsetMs: null,
   };
 }
 
@@ -93,6 +96,12 @@ export class OfflineCache {
   constructor(
     private readonly userDataDir: string,
     private readonly now: () => Date = () => new Date(),
+    /**
+     * Stamps `runningSeenAt`, which can become a stop's end time (crash
+     * recovery ends an entry where the app was last seen), so main passes
+     * the server's clock — see `ServerClock`.
+     */
+    private readonly serverNow: () => Date = now,
   ) {}
 
   private get filePath(): string {
@@ -243,14 +252,14 @@ export class OfflineCache {
    */
   touchRunning(): void {
     if (!this.read().runningEntry) return;
-    this.remember({ runningSeenAt: this.now().toISOString() });
+    this.remember({ runningSeenAt: this.serverNow().toISOString() });
   }
 
   /** Notes the entry believed to be running, and that it was alive just now. */
   rememberRunning(entry: TimeEntry | null): void {
     this.remember({
       runningEntry: entry,
-      runningSeenAt: entry ? this.now().toISOString() : null,
+      runningSeenAt: entry ? this.serverNow().toISOString() : null,
     });
   }
 

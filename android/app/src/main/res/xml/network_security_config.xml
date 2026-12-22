@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Plain http is allowed so a self-hosted server on the local network
+     works: Android can't allow it by IP range. The sign-in screen's
+     ServerAddress check is the gate: it accepts http only for this phone
+     and private network addresses, as the desktop and iPhone apps do. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

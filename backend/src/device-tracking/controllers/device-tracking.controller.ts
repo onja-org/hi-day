@@ -4,6 +4,8 @@ import {
   Controller,
   ForbiddenException,
   Get,
+  HttpException,
+  Logger,
   Param,
   Post,
   Query,
@@ -17,7 +19,7 @@ import { DeviceProjectMemberGuard } from '../../devices/guards/device-project-me
 import { SubmitConsentDto } from '../../disclosure/dto/submit-consent.dto';
 import type { ConsentStatus } from '../../disclosure/services/disclosure.service';
 import { DisclosureService } from '../../disclosure/services/disclosure.service';
-import { TimeEntrySource } from '../../database/entities/time-entry-source.enum';
+import { timerSourceFor } from '../../devices/timer-source';
 import type { ProjectListItem } from '../../projects/services/projects.service';
 import { ProjectsService } from '../../projects/services/projects.service';
 import { ProjectsEnabledGuard } from '../../projects/guards/projects-enabled.guard';
@@ -41,6 +43,10 @@ import type { CaptureSettings } from '../../organisations/capture-settings';
 import type { TrackingReminderSettings } from '../../organisations/tracking-reminders';
 import type { IdlePolicy } from '../../organisations/idle-policy';
 import { OrganisationsService } from '../../organisations/services/organisations.service';
+import {
+  JobSitesService,
+  type JobSiteSummary,
+} from '../../organisations/services/job-sites.service';
 import { SyncUrlSessionsDto } from '../../url-sessions/dto/sync-url-sessions.dto';
 import type { SyncResult } from '../../url-sessions/services/url-sessions.service';
 import { UrlSessionsService } from '../../url-sessions/services/url-sessions.service';
@@ -59,11 +65,14 @@ import { ScreenshotsService } from '../../screenshots/services/screenshots.servi
 @Controller('device')
 @UseGuards(DeviceSessionGuard)
 export class DeviceTrackingController {
+  private readonly logger = new Logger(DeviceTrackingController.name);
+
   constructor(
     private readonly projectsService: ProjectsService,
     private readonly tasksService: TasksService,
     private readonly timeEntriesService: TimeEntriesService,
     private readonly organisationsService: OrganisationsService,
+    private readonly jobSitesService: JobSitesService,
     private readonly urlSessionsService: UrlSessionsService,
     private readonly appEventsService: AppEventsService,
     private readonly activitySamplesService: ActivitySamplesService,
@@ -71,6 +80,56 @@ export class DeviceTrackingController {
     private readonly disclosureService: DisclosureService,
     private readonly configService: ConfigService,
   ) {}
+
+  /**
+   * Logs a timer action the server refused, then refuses it as before. The
+   * agent tells the person the time could not be saved; without this the
+   * server kept no trace of which device, entry and operation it was, or
+   * why. Server faults (5xx) are not refusals, and are logged elsewhere.
+   */
+  private async refusalLogged<T>(
+    action: string,
+    request: DeviceAuthenticatedRequest,
+    details: Record<string, string | null | undefined>,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await run();
+    } catch (error) {
+      if (error instanceof HttpException && error.getStatus() < 500) {
+        const fields = Object.entries({
+          org: request.organisationId,
+          device: request.deviceId,
+          ...details,
+          status: String(error.getStatus()),
+        })
+          .filter(([, value]) => value !== undefined && value !== null)
+          .map(([key, value]) => `${key}=${value}`)
+          .join(' ');
+        this.logger.warn(
+          `[device-timer] ${action} refused ${fields}: ${error.message}`,
+        );
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * The Organisation's Job sites, for a phone's arrival and departure
+   * reminders (ADR-0042) — empty while location tracking is off, so a phone
+   * never watches places it has no business watching.
+   */
+  @Get('job-sites')
+  async jobSites(
+    @Req() request: DeviceAuthenticatedRequest,
+  ): Promise<JobSiteSummary[]> {
+    if (
+      !(await this.jobSitesService.isTrackingLocation(request.organisationId))
+    ) {
+      return [];
+    }
+    return this.jobSitesService.list(request.organisationId);
+  }
 
   @Get('idle-policy')
   idlePolicy(@Req() request: DeviceAuthenticatedRequest): Promise<IdlePolicy> {
@@ -109,14 +168,16 @@ export class DeviceTrackingController {
       consent: { required: boolean };
       reminders: TrackingReminderSettings;
       webAppUrl: string;
+      isAdmin: boolean;
     }
   > {
-    const [captureSettings, reminders] = await Promise.all([
+    const [captureSettings, reminders, isAdmin] = await Promise.all([
       this.organisationsService.getCaptureSettings(
         request.organisationId,
         request.userId,
       ),
       this.organisationsService.getTrackingReminders(request.organisationId),
+      this.organisationsService.isAdmin(request.organisationId, request.userId),
     ]);
     const consentStatus = await this.resolveConsentStatus(
       request,
@@ -127,6 +188,8 @@ export class DeviceTrackingController {
       consent: { required: consentStatus.required },
       reminders,
       webAppUrl: this.configService.getOrThrow<string>('FRONTEND_URL'),
+      // Lets a phone offer admin-only links (Delete account) to admins only.
+      isAdmin,
     };
   }
 
@@ -284,15 +347,28 @@ export class DeviceTrackingController {
     @Body() dto: StartTimeEntryDto,
     @Req() request: DeviceAuthenticatedRequest,
   ): Promise<TimeEntrySummary> {
-    return this.timeEntriesService.start(
-      request.organisationId,
-      request.userId,
-      projectId,
-      dto.taskId,
-      TimeEntrySource.AGENT,
-      request.deviceId,
-      dto.startedAt ? new Date(dto.startedAt) : undefined,
-      { operationId: dto.opId, idleSeconds: dto.idleSeconds },
+    return this.refusalLogged(
+      'start',
+      request,
+      { project: projectId, task: dto.taskId, op: dto.opId, at: dto.startedAt },
+      async () =>
+        this.timeEntriesService.start(
+          request.organisationId,
+          request.userId,
+          projectId,
+          dto.taskId,
+          timerSourceFor(request.devicePlatform),
+          request.deviceId,
+          dto.startedAt ? new Date(dto.startedAt) : undefined,
+          {
+            operationId: dto.opId,
+            idleSeconds: dto.idleSeconds,
+            location: await this.jobSitesService.stampFor(
+              request.organisationId,
+              dto.location,
+            ),
+          },
+        ),
     );
   }
 
@@ -301,15 +377,28 @@ export class DeviceTrackingController {
     @Body() dto: StartTimeEntryDto,
     @Req() request: DeviceAuthenticatedRequest,
   ): Promise<TimeEntrySummary> {
-    return this.timeEntriesService.start(
-      request.organisationId,
-      request.userId,
-      null,
-      dto.taskId,
-      TimeEntrySource.AGENT,
-      request.deviceId,
-      dto.startedAt ? new Date(dto.startedAt) : undefined,
-      { operationId: dto.opId, idleSeconds: dto.idleSeconds },
+    return this.refusalLogged(
+      'start',
+      request,
+      { task: dto.taskId, op: dto.opId, at: dto.startedAt },
+      async () =>
+        this.timeEntriesService.start(
+          request.organisationId,
+          request.userId,
+          null,
+          dto.taskId,
+          timerSourceFor(request.devicePlatform),
+          request.deviceId,
+          dto.startedAt ? new Date(dto.startedAt) : undefined,
+          {
+            operationId: dto.opId,
+            idleSeconds: dto.idleSeconds,
+            location: await this.jobSitesService.stampFor(
+              request.organisationId,
+              dto.location,
+            ),
+          },
+        ),
     );
   }
 
@@ -318,12 +407,26 @@ export class DeviceTrackingController {
     @Body() dto: StopTimeEntryDto,
     @Req() request: DeviceAuthenticatedRequest,
   ): Promise<TimeEntrySummary> {
-    return this.timeEntriesService.stop(
-      request.organisationId,
-      request.userId,
-      request.deviceId,
-      dto.endedAt ? new Date(dto.endedAt) : undefined,
-      { operationId: dto.opId, entryId: dto.entryId },
+    return this.refusalLogged(
+      'stop',
+      request,
+      { entry: dto.entryId, op: dto.opId, at: dto.endedAt },
+      async () =>
+        this.timeEntriesService.stop(
+          request.organisationId,
+          request.userId,
+          request.deviceId,
+          dto.endedAt ? new Date(dto.endedAt) : undefined,
+          {
+            operationId: dto.opId,
+            entryId: dto.entryId,
+            location: await this.jobSitesService.stampFor(
+              request.organisationId,
+              dto.location,
+            ),
+            stopReason: dto.reason,
+          },
+        ),
     );
   }
 
@@ -332,14 +435,25 @@ export class DeviceTrackingController {
     @Body() dto: SwitchTimeEntryDto,
     @Req() request: DeviceAuthenticatedRequest,
   ): Promise<TimeEntrySummary> {
-    return this.timeEntriesService.switchTo(
-      request.organisationId,
-      request.userId,
-      dto.projectId ?? null,
-      dto.taskId,
-      TimeEntrySource.AGENT,
-      request.deviceId,
-      { stopOperationId: dto.stopOpId, startOperationId: dto.startOpId },
+    return this.refusalLogged(
+      'switch',
+      request,
+      {
+        project: dto.projectId,
+        task: dto.taskId,
+        stopOp: dto.stopOpId,
+        startOp: dto.startOpId,
+      },
+      () =>
+        this.timeEntriesService.switchTo(
+          request.organisationId,
+          request.userId,
+          dto.projectId ?? null,
+          dto.taskId,
+          timerSourceFor(request.devicePlatform),
+          request.deviceId,
+          { stopOperationId: dto.stopOpId, startOperationId: dto.startOpId },
+        ),
     );
   }
 
@@ -359,11 +473,13 @@ export class DeviceTrackingController {
     @Body() dto: PauseTimeEntryDto,
     @Req() request: DeviceAuthenticatedRequest,
   ): Promise<TimeEntrySummary> {
-    return this.timeEntriesService.pause(
-      request.organisationId,
-      request.userId,
-      request.deviceId,
-      { operationId: dto.opId },
+    return this.refusalLogged('pause', request, { op: dto.opId }, () =>
+      this.timeEntriesService.pause(
+        request.organisationId,
+        request.userId,
+        request.deviceId,
+        { operationId: dto.opId, stopReason: dto.reason },
+      ),
     );
   }
 

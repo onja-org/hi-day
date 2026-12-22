@@ -2,8 +2,10 @@
 
 import { useState } from "react";
 import { useCurrentOrganisation } from "@/hooks/useCurrentOrganisation";
-import { formatClockTime } from "@/lib/formatClockTime";
 import { formatElapsed } from "@/lib/formatElapsed";
+import { formatTimeInZone } from "@/lib/timezone";
+import { recordedOffline } from "@/lib/recordedOffline";
+import { StoppedByHiDayTag } from "./StoppedByHiDayTag";
 import {
   entryEditBlockedReason,
   entrySplitBlockedReason,
@@ -18,6 +20,8 @@ import { TimeEntrySplitModal } from "./TimeEntrySplitModal";
 
 type TimeEntryDetailModalProps = {
   organisationId: string;
+  /** The calendar's zone: the card and the dialogs it opens show times in it. */
+  zone: string;
   entry: TimeEntryListItem;
   onClose: () => void;
 };
@@ -31,6 +35,7 @@ type OpenAction = "edit" | "split" | "delete" | null;
  */
 export function TimeEntryDetailModal({
   organisationId,
+  zone,
   entry,
   onClose,
 }: TimeEntryDetailModalProps) {
@@ -38,11 +43,13 @@ export function TimeEntryDetailModal({
   const organisationQuery = useCurrentOrganisation();
   const editBlocked = entryEditBlockedReason(entry);
   const splitBlocked = entrySplitBlockedReason(entry);
+  const offline = recordedOffline(entry);
 
   if (action === "edit") {
     return (
       <TimeEntryFormModal
         organisationId={organisationId}
+        zone={zone}
         entry={entry}
         onClose={onClose}
       />
@@ -54,6 +61,7 @@ export function TimeEntryDetailModal({
       <TimeEntrySplitModal
         organisationId={organisationId}
         entry={entry}
+        zone={zone}
         onClose={onClose}
       />
     );
@@ -64,6 +72,7 @@ export function TimeEntryDetailModal({
       <TimeEntryDeleteModal
         organisationId={organisationId}
         entry={entry}
+        zone={zone}
         onClose={onClose}
       />
     );
@@ -88,8 +97,8 @@ export function TimeEntryDetailModal({
           </span>
           <span className="flex flex-col text-right">
             <span className="text-sm text-slate-900">
-              {formatClockTime(entry.startedAt)} –{" "}
-              {entry.endedAt ? formatClockTime(entry.endedAt) : "now"}
+              {formatTimeInZone(entry.startedAt, zone)} –{" "}
+              {entry.endedAt ? formatTimeInZone(entry.endedAt, zone) : "now"}
             </span>
             <span className="text-xs text-slate-900/60">
               {new Date(entry.startedAt).toLocaleDateString([], {
@@ -97,6 +106,7 @@ export function TimeEntryDetailModal({
                 month: "short",
                 day: "numeric",
                 year: "numeric",
+                timeZone: zone,
               })}
             </span>
           </span>
@@ -114,7 +124,24 @@ export function TimeEntryDetailModal({
           <span className="rounded-full bg-cream px-2 py-0.5 text-xs text-primary-dark">
             {entry.source === "manual" ? "100% manual" : "0% manual"}
           </span>
+          {offline && (
+            <span className="rounded-full bg-cream px-2 py-0.5 text-xs text-primary-dark">
+              {offline.label}
+            </span>
+          )}
+          <StoppedByHiDayTag entry={entry} />
         </p>
+        {entry.stopReason === "page_no_contact" && (
+          <p className="text-xs text-slate-900/60">
+            Hi Day stopped this web timer because the page stopped checking in.
+            It ended at the page&apos;s last contact.
+          </p>
+        )}
+        {offline && (
+          <p className="text-xs text-slate-900/60">
+            {offline.explanation}
+          </p>
+        )}
 
         {(entry.canEdit || entry.canDelete) && (
           <>
@@ -148,7 +175,7 @@ export function TimeEntryDetailModal({
                 onClick={() => setAction("split")}
                 className="cursor-pointer rounded-brand-sm border-2 border-ink px-4 h-11 text-sm font-semibold text-slate-900 transition-colors duration-150 hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:border-input-border disabled:text-slate-900/40 disabled:hover:border-input-border disabled:hover:text-slate-900/40"
               >
-                Split
+                Split or remove time
               </button>
             </div>
             {(editBlocked ?? splitBlocked) && (

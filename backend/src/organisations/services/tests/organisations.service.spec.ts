@@ -5,6 +5,7 @@ import type { Entitlements } from '../../../entitlements/entitlements';
 import { AuditLogService } from '../../../audit-log/services/audit-log.service';
 import { Membership } from '../../../database/entities/membership.entity';
 import { MembershipRole } from '../../../database/entities/membership-role.enum';
+import { MembershipStatus } from '../../../database/entities/membership-status.enum';
 import { Organisation } from '../../../database/entities/organisation.entity';
 import { OrganisationRegion } from '../../../database/entities/organisation-region.enum';
 import { Team } from '../../../database/entities/team.entity';
@@ -354,12 +355,15 @@ describe('OrganisationsService', () => {
         timesheetRequireApproval: false,
         timesheetManagersApproveOwn: false,
         timesheetRequireReason: true,
+        locationTracking: false,
         screenshotsEnabled: false,
         screenshotFrequencySeconds: 600,
         screenshotRetentionDays: 30,
         workingHoursPerDay: 8,
         timezone: 'UTC',
         weekStartsOn: 'monday',
+        personalSummaryEmails: 'weekly',
+        teamSummaryEmails: 'weekly',
         membersCanDeleteScreenshots: false,
         canDeleteOwnScreenshots: false,
         membersCanViewOwnActivity: null,
@@ -484,6 +488,43 @@ describe('OrganisationsService', () => {
         delivery: 'notification',
         workingHoursPerDay: 8,
       });
+    });
+  });
+
+  describe('isAdmin', () => {
+    function makeService(exists: jest.Mock) {
+      return new OrganisationsService(
+        makeOrganisationsRepo(),
+        makeMembershipsRepo({ exists }),
+        makeTeamsRepo(),
+        makeAuditLogService().auditLogService,
+        makeTimeEntriesService(),
+        makeTrialService().trialService,
+      );
+    }
+
+    it('asks for an active admin Membership in this organisation only', async () => {
+      const exists = jest.fn().mockResolvedValue(true);
+
+      await expect(
+        makeService(exists).isAdmin('org-1', 'user-1'),
+      ).resolves.toBe(true);
+      expect(exists).toHaveBeenCalledWith({
+        where: {
+          userId: 'user-1',
+          organisationId: 'org-1',
+          status: MembershipStatus.ACTIVE,
+          role: MembershipRole.ADMIN,
+        },
+      });
+    });
+
+    it('is false for anyone without one', async () => {
+      const exists = jest.fn().mockResolvedValue(false);
+
+      await expect(
+        makeService(exists).isAdmin('org-1', 'user-2'),
+      ).resolves.toBe(false);
     });
   });
 
@@ -671,6 +712,123 @@ describe('OrganisationsService', () => {
   });
 
   describe('updateProfile', () => {
+    function switchingActivity(from: boolean | undefined, to: boolean) {
+      const organisation = {
+        id: 'org-1',
+        publicId: 100000,
+        name: 'Acme Inc',
+        settings: from === undefined ? {} : { activityTrackingEnabled: from },
+      } as unknown as Organisation;
+      const queryBuilder = {
+        update: jest.fn().mockReturnThis(),
+        set: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        execute: jest.fn().mockResolvedValue({ affected: 2 }),
+      };
+      const service = new OrganisationsService(
+        makeOrganisationsRepo({
+          findOneOrFail: jest.fn().mockResolvedValue(organisation),
+          save: jest.fn((entity: unknown) => Promise.resolve(entity)),
+        }),
+        makeMembershipsRepo({
+          createQueryBuilder: jest.fn().mockReturnValue(queryBuilder),
+        }),
+        makeTeamsRepo(),
+        makeAuditLogService().auditLogService,
+        makeTimeEntriesService(),
+        makeTrialService().trialService,
+      );
+      return {
+        queryBuilder,
+        run: () =>
+          service.updateProfile('org-1', 'user-1', {
+            activityTrackingEnabled: to,
+          }),
+      };
+    }
+
+    // Activity their agents measured until the switch still counts when it
+    // arrives late; members with their own override aren't affected.
+    it('stamps the switch-off for every member who inherits Record activity', async () => {
+      const { queryBuilder, run } = switchingActivity(true, false);
+
+      await run();
+
+      expect(queryBuilder.andWhere).toHaveBeenCalledWith(
+        '"activityTrackingEnabled" IS NULL',
+      );
+      expect(queryBuilder.execute).toHaveBeenCalled();
+    });
+
+    it('stamps nothing when Record activity was already off or goes on', async () => {
+      for (const [from, to] of [
+        [false, false],
+        [undefined, false],
+        [true, true],
+      ] as const) {
+        const { queryBuilder, run } = switchingActivity(from, to);
+        await run();
+        expect(queryBuilder.execute).not.toHaveBeenCalled();
+      }
+    });
+
+    function switchingLocation(from: boolean | undefined, to: boolean) {
+      const organisation = {
+        id: 'org-1',
+        publicId: 100000,
+        name: 'Acme Inc',
+        settings: from === undefined ? {} : { locationTracking: from },
+      } as unknown as Organisation;
+      const { auditLogService, record } = makeAuditLogService();
+      const service = new OrganisationsService(
+        makeOrganisationsRepo({
+          findOneOrFail: jest.fn().mockResolvedValue(organisation),
+          save: jest.fn((entity: unknown) => Promise.resolve(entity)),
+        }),
+        makeMembershipsRepo(),
+        makeTeamsRepo(),
+        auditLogService,
+        makeTimeEntriesService(),
+        makeTrialService().trialService,
+      );
+      return {
+        record,
+        organisation,
+        run: () =>
+          service.updateProfile('org-1', 'user-1', { locationTracking: to }),
+      };
+    }
+
+    // It changes what is collected about everyone, so who did it is kept.
+    it('records who turned phone location on, and who turned it off', async () => {
+      const on = switchingLocation(undefined, true);
+      const profile = await on.run();
+      expect(profile.locationTracking).toBe(true);
+      expect(on.record).toHaveBeenCalledWith(
+        undefined,
+        expect.objectContaining({
+          action: 'organisation.location_tracking_enabled',
+          actorUserId: 'user-1',
+        }),
+      );
+
+      const off = switchingLocation(true, false);
+      await off.run();
+      expect(off.record).toHaveBeenCalledWith(
+        undefined,
+        expect.objectContaining({
+          action: 'organisation.location_tracking_disabled',
+        }),
+      );
+    });
+
+    it('records nothing when phone location is saved unchanged', async () => {
+      const { record, run } = switchingLocation(false, false);
+      await run();
+      expect(record).not.toHaveBeenCalled();
+    });
+
     it('treats null on address, tax ID and website as clearing them', async () => {
       const organisation = {
         id: 'org-1',
@@ -1223,6 +1381,7 @@ describe('OrganisationsService', () => {
         screenshotsEnabled: false,
         screenshotFrequencySeconds: 600,
         screenshotRetentionDays: 30,
+        locationTracking: false,
       });
     });
 
@@ -1254,6 +1413,7 @@ describe('OrganisationsService', () => {
         screenshotsEnabled: true,
         screenshotFrequencySeconds: 120,
         screenshotRetentionDays: 7,
+        locationTracking: false,
       });
     });
 

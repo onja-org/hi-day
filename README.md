@@ -13,11 +13,14 @@ This is a pnpm monorepo with three apps:
 | [`backend/`](backend/README.md) | The API, shared by the web console and the desktop agent | NestJS, TypeORM, PostgreSQL |
 | [`frontend/`](frontend/README.md) | The web console | Next.js |
 | [`desktop/`](desktop/README.md) | The desktop agent: timer, idle detection, app and screenshot capture | Electron |
+| [`ios/`](ios/README.md) | The iPhone app: timer, offline queue, location stamps, Lock Screen and widget | Swift, SwiftUI |
+| [`android/`](android/README.md) | The Android app: timer and offline queue | Kotlin, Jetpack Compose |
 
 Other useful places:
 
 - [`CONTEXT.md`](CONTEXT.md) defines the domain terms we use (Organisation, Membership and so on).
 - [`docs/adr/`](docs/adr/) records past design decisions and why we made them.
+- [`docs/FEATURES.md`](docs/FEATURES.md) lists everything hiday does today.
 - [`docs/SELF_HOSTING.md`](docs/SELF_HOSTING.md) is the full guide to running hiday on your own server.
 - [`docs/`](docs/README.md) has the product spec, technical design and the rest of the docs.
 
@@ -81,7 +84,7 @@ The frontend proxies API calls to the backend, so keep the backend running.
 pnpm --filter desktop dev
 ```
 
-This needs the backend running and a display. If tests fail with a `NODE_MODULE_VERSION` error, rebuild the native modules with `pnpm --filter desktop rebuild:node`. See [desktop/README.md](desktop/README.md) for more.
+This needs the backend running and a display. See [desktop/README.md](desktop/README.md) for more.
 
 ### Checks
 

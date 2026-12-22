@@ -1,17 +1,22 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { allowedAppsNotice } from "@/lib/allowedAppsNotice";
+import { isTimerDisconnected } from "@/lib/isTimerDisconnected";
 import { unionActiveSeconds } from "@/lib/unionActiveSeconds";
 import { startTimeEntry } from "@/lib/startTimeEntry";
 import { webTimerConstraint } from "@/lib/webTimerConstraint";
 import { stopTimeEntry } from "@/lib/stopTimeEntry";
 import { switchTimeEntry } from "@/lib/switchTimeEntry";
 import { CURRENT_TIME_ENTRY_QUERY_KEY, useCurrentTimeEntry } from "./useCurrentTimeEntry";
+import { useCutWhileAway } from "./useCutWhileAway";
 import { DASHBOARD_SUMMARY_QUERY_KEY, useDashboardSummary } from "./useDashboardSummary";
 import { useCurrentOrganisation } from "./useCurrentOrganisation";
 import { useProjectsEnabled } from "./useProjectsEnabled";
 import { useMyProjects } from "./useMyProjects";
 import { TIME_ENTRIES_QUERY_KEY_PREFIX, useTimeEntries } from "./useTimeEntries";
+
+/** A one-second tick arriving later than this means the page was asleep. */
+const WOKE_AFTER_GAP_MS = 5_000;
 
 /**
  * All the state and actions a timer control needs — shared by the
@@ -114,6 +119,14 @@ export function useRunningTimer(organisationId: string) {
     },
   });
 
+  // A timer the server stopped while this page was quiet (ADR-0028).
+  const away = useCutWhileAway(
+    organisationId,
+    currentQuery.data?.cutWhileAway ?? null,
+    currentQuery.dataUpdatedAt,
+    invalidate,
+  );
+
   const stopMutation = useMutation({
     mutationFn: () => stopTimeEntry(organisationId),
     onSuccess: invalidate,
@@ -139,13 +152,29 @@ export function useRunningTimer(organisationId: string) {
   // clock stays frozen until it is stopped.
   const isPaused = entry?.pausedAt != null;
 
+  // When the page last came back from a sleep or a frozen tab: the time
+  // before it doesn't count towards "Not connected" (see isTimerDisconnected).
+  const [wokeAtMs, setWokeAtMs] = useState(0);
+  const refetchCurrent = currentQuery.refetch;
+
   // Ticks once a second so the clocks move between polls.
   useEffect(() => {
     if (!entry || isPaused) return;
 
-    const interval = setInterval(() => setLocalNowMs(Date.now()), 1000);
+    let lastTickMs = Date.now();
+    const interval = setInterval(() => {
+      const nowMs = Date.now();
+      // A tick this late means the page wasn't running: ask the server at
+      // once instead of waiting for the next poll.
+      if (nowMs - lastTickMs > WOKE_AFTER_GAP_MS) {
+        setWokeAtMs(nowMs);
+        void refetchCurrent();
+      }
+      lastTickMs = nowMs;
+      setLocalNowMs(nowMs);
+    }, 1000);
     return () => clearInterval(interval);
-  }, [entry, isPaused]);
+  }, [entry, isPaused, refetchCurrent]);
 
   /**
    * `elapsedMs` is the web timer's own time today — its entries only, so
@@ -163,6 +192,15 @@ export function useRunningTimer(organisationId: string) {
       : 0;
   const correctedNowMs = localNowMs + serverOffsetMs;
 
+  // A page that can't reach the server isn't recording, whatever its clock
+  // says, so the clock stops at the last answer instead of counting on.
+  const disconnected =
+    entry !== null &&
+    !isPaused &&
+    isTimerDisconnected(currentQuery.dataUpdatedAt, localNowMs, wokeAtMs);
+  const clockNowMs =
+    disconnected && serverNow ? new Date(serverNow).getTime() : correctedNowMs;
+
   const dayKey = new Date(localNowMs).toDateString();
   const todayRange = useMemo(() => {
     const from = new Date(dayKey);
@@ -179,7 +217,7 @@ export function useRunningTimer(organisationId: string) {
   const elapsedMs =
     unionActiveSeconds(
       webEntriesToday,
-      entry ? new Date(correctedNowMs) : null,
+      entry ? new Date(clockNowMs) : null,
     ) * 1000;
 
   // The day's total across every Project and device, shown beside the clock.
@@ -188,18 +226,28 @@ export function useRunningTimer(organisationId: string) {
   const workedTodayMs =
     (dashboardQuery.data?.workedTodaySeconds ?? 0) * 1000 +
     (entry && !isPaused && dashboardQuery.dataUpdatedAt
-      ? Math.max(0, localNowMs - dashboardQuery.dataUpdatedAt)
+      ? Math.max(
+          0,
+          (disconnected
+            ? Math.min(localNowMs, currentQuery.dataUpdatedAt)
+            : localNowMs) - dashboardQuery.dataUpdatedAt,
+        )
       : 0);
 
   return {
+    away,
     limitReached,
     dismissLimitReached: () => setLimitReached(null),
     isLoading:
       currentQuery.isLoading ||
       organisationQuery.isLoading ||
       projectsQuery.isLoading,
+    /** The running timer can't reach the server, so it isn't recording. */
+    disconnected,
+    // A failed poll after a good one is not an error: the timer is still
+    // shown, and turns `disconnected` if no answer comes in time.
     isError:
-      currentQuery.isError ||
+      (currentQuery.isError && !currentQuery.data) ||
       organisationQuery.isError ||
       (projectsEnabled && (projectsQuery.isError || !projectsQuery.data)),
     projectsEnabled,

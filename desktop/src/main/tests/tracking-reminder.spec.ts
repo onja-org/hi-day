@@ -37,8 +37,17 @@ describe('shouldRemind', () => {
     expect(shouldRemind(input({ stoppedByAgent: false }))).toBe(true);
   });
 
-  it('says nothing about a timer the agent stopped itself', () => {
-    expect(shouldRemind(input({ stoppedByAgent: true }))).toBe(false);
+  // It used to stay quiet here, on the grounds that the stop had already
+  // explained itself. But that message is easy to miss behind other
+  // windows, and the reminder now says why — so it has something to add.
+  it('reminds after a timer the agent stopped itself, now that it says why', () => {
+    expect(shouldRemind(input({ stoppedByAgent: true }))).toBe(true);
+  });
+
+  it('still waits while that stop is a question to answer', () => {
+    expect(
+      shouldRemind(input({ stoppedByAgent: true, awaitingIdleAnswer: true })),
+    ).toBe(false);
   });
 
   it('stays quiet while an idle stretch is waiting to be kept or discarded', () => {

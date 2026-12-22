@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
@@ -74,4 +74,73 @@ export function recordRelaunch(
   } catch {
     // See doc comment above.
   }
+}
+
+/**
+ * Forgets every relaunch — for a person who has read that the app keeps
+ * crashing and asked it to try again, which must not be refused by the
+ * very count that stopped it.
+ */
+export function clearRelaunchHistory(userDataDir: string): void {
+  try {
+    rmSync(historyFilePath(userDataDir), { force: true });
+  } catch {
+    // As `recordRelaunch`: the worst case is one fewer relaunch allowed.
+  }
+}
+
+export interface FatalErrorDeps {
+  /** A function, so it is read when a crash happens, after any `setPath`. */
+  userDataDir: () => string;
+  now: () => number;
+  log: (...args: unknown[]) => void;
+  relaunch: () => void;
+  exit: (code: number) => void;
+  /**
+   * Runs instead of a silent exit once relaunching has stopped helping —
+   * main tells the person and offers to try again. Must end the process
+   * itself, one way or the other.
+   */
+  crashLoop?: () => void;
+}
+
+/**
+ * What main runs on `uncaughtException` / `unhandledRejection`: relaunch
+ * into a fresh process rather than leave the person with a vanished app.
+ *
+ * It deliberately does **not** stop the running timer. The entry stays
+ * open on the server and in `offline-cache.json`, and the relaunched app's
+ * crash recovery decides what happens to it (ADR-0025, `recovered-timer.ts`):
+ * back within two minutes, it simply carries on. Pausing here used to clear
+ * the timer locally before the relaunch, so recovery found nothing, and
+ * one X11 race during a screenshot silently stopped somebody's tracking
+ * until they noticed and pressed Start again.
+ *
+ * Acts once per process. A single fault can raise several errors before
+ * the exit lands, and counting each as a relaunch used up the crash-loop
+ * allowance (`shouldRelaunch`) after only a couple of real crashes.
+ */
+export function createFatalErrorHandler(
+  deps: FatalErrorDeps,
+): (kind: string, error: unknown) => void {
+  let handling = false;
+  return (kind, error) => {
+    deps.log(`[fatal] unhandled ${kind}:`, error);
+    if (handling) return;
+    handling = true;
+
+    const userDataDir = deps.userDataDir();
+    const now = deps.now();
+    if (!shouldRelaunch(loadRelaunchHistory(userDataDir), now)) {
+      deps.log('[fatal] too many relaunches in the last minute — not retrying again.');
+      // Exiting in silence left somebody with an app that had vanished for
+      // good and no idea why, or that it could be started again.
+      if (deps.crashLoop) deps.crashLoop();
+      else deps.exit(1);
+      return;
+    }
+    recordRelaunch(userDataDir, now);
+    deps.relaunch();
+    deps.exit(1);
+  };
 }

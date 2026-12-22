@@ -12,6 +12,7 @@ import { MembershipRole } from '../../../database/entities/membership-role.enum'
 import { MembershipStatus } from '../../../database/entities/membership-status.enum';
 import { MembershipsService } from '../memberships.service';
 import { AuthService } from '../../../auth/services/auth.service';
+import { TwoFactorService } from '../../../auth/services/two-factor.service';
 import { User } from '../../../database/entities/user.entity';
 
 describe('MembershipsService', () => {
@@ -84,6 +85,16 @@ describe('MembershipsService', () => {
     };
   }
 
+  function makeTwoFactorService() {
+    const clear = jest.fn().mockResolvedValue(undefined);
+    const twoFactorService = {
+      isEnabled: (user: { twoFactorEnabledAt: Date | null }) =>
+        user.twoFactorEnabledAt != null,
+      clear,
+    } as unknown as TwoFactorService;
+    return { twoFactorService, clear };
+  }
+
   function makeService(
     overrides: {
       membershipsRepo?: Repository<Membership>;
@@ -92,6 +103,7 @@ describe('MembershipsService', () => {
       devicesService?: DevicesService;
       authService?: AuthService;
       timeEntriesService?: TimeEntriesService;
+      twoFactorService?: TwoFactorService;
     } = {},
   ) {
     return new MembershipsService(
@@ -104,6 +116,7 @@ describe('MembershipsService', () => {
         ({
           stopEntriesDisallowedByApps: jest.fn().mockResolvedValue(0),
         } as unknown as TimeEntriesService),
+      overrides.twoFactorService ?? makeTwoFactorService().twoFactorService,
       // Entitlements: Cloud reaches Stripe here, self-hosted does nothing.
       { syncSeats: jest.fn().mockResolvedValue(undefined) } as never,
     );
@@ -165,6 +178,7 @@ describe('MembershipsService', () => {
           teamIds: ['team-2'],
           status: MembershipStatus.ACTIVE,
           joinedAt: new Date('2026-01-01'),
+          twoFactorEnabled: false,
           projectIds: ['project-1', 'project-2'],
           expectedWorkDays: null,
           trackingDisabledDays: null,
@@ -172,6 +186,9 @@ describe('MembershipsService', () => {
           weeklyLimitHours: null,
           dailyLimitHours: null,
           canDeleteScreenshots: null,
+          managesTeam: false,
+          personalSummaryEmails: null,
+          teamSummaryEmails: null,
           screenshotFrequencySeconds: null,
           projectsEnabled: null,
           activityTrackingEnabled: null,
@@ -202,6 +219,34 @@ describe('MembershipsService', () => {
         'membership.status = :status',
         { status: MembershipStatus.ACTIVE },
       );
+    });
+
+    it('hides admins and anyone whose every scoped team they co-manage', async () => {
+      const findOne = jest.fn().mockResolvedValue({
+        id: 'caller-1',
+        role: MembershipRole.MANAGER,
+        teamMemberships: [{ teamId: 'team-1', isManager: true }],
+      });
+      const queryBuilder = makeQueryBuilder([]);
+      const service = makeService({
+        membershipsRepo: makeMembershipsRepo({ findOne, queryBuilder }),
+      });
+
+      await service.listActiveForOrganisation('org-1', 'caller-1');
+
+      // The hand-written mirror of canViewMembership, which can drift.
+      const exclusion = (
+        queryBuilder.andWhere.mock.calls as [string, unknown][]
+      ).find(([clause]) => clause.includes('EXISTS'));
+      const [sql, params] = exclusion ?? ['', undefined];
+      expect(sql).toContain('membership.role != :adminRole');
+      expect(sql).toContain('NOT plain."isManager"');
+      expect(sql).toContain('plain."teamId" IN (:...scopeTeamIds)');
+      expect(params).toEqual({
+        adminRole: MembershipRole.ADMIN,
+        callerId: 'caller-1',
+        scopeTeamIds: ['team-1'],
+      });
     });
 
     it('includes every team a returned member belongs to, not just the scoping team', async () => {
@@ -903,6 +948,8 @@ describe('MembershipsService', () => {
       { dailyLimitHours: 12 },
       { screenshotFrequencySeconds: 0 },
       { canDeleteScreenshots: true },
+      { personalSummaryEmails: 'off' },
+      { teamSummaryEmails: 'daily' },
     ] as const)(
       "rejects a manager changing a team member's setting override %p",
       async (dto) => {
@@ -1421,6 +1468,106 @@ describe('MembershipsService', () => {
     });
   });
 
+  describe('Record activity switch-off time', () => {
+    const caller = {
+      id: 'admin-membership',
+      userId: 'admin-1',
+      role: MembershipRole.ADMIN,
+      teamMemberships: [],
+    };
+
+    function memberWith(activityTrackingEnabled: boolean | null) {
+      return {
+        id: 'membership-1',
+        userId: 'user-1',
+        role: MembershipRole.MEMBER,
+        teamMemberships: [],
+        status: MembershipStatus.ACTIVE,
+        createdAt: new Date('2026-01-01'),
+        user: { email: 'a@b.test', name: 'A B' },
+        activityTrackingEnabled,
+        activityTrackingOffSince: null as Date | null,
+      };
+    }
+
+    /** A data source whose organisation records activity by default or not. */
+    function dataSourceRecording(organisationDefault: boolean) {
+      const { dataSource, save } = makeDataSource();
+      Object.assign(dataSource as object, {
+        getRepository: () => ({
+          findOne: jest.fn().mockResolvedValue({
+            settings: { activityTrackingEnabled: organisationDefault },
+          }),
+        }),
+      });
+      return { dataSource, save };
+    }
+
+    async function update(
+      member: ReturnType<typeof memberWith>,
+      organisationDefault: boolean,
+      activityTrackingEnabled: boolean | null,
+    ) {
+      const findOne = jest
+        .fn()
+        .mockResolvedValueOnce(caller)
+        .mockResolvedValueOnce(member);
+      const { dataSource } = dataSourceRecording(organisationDefault);
+      const service = makeService({
+        membershipsRepo: makeMembershipsRepo({ findOne }),
+        dataSource,
+      });
+      await service.update('org-1', 'membership-1', 'admin-1', {
+        activityTrackingEnabled,
+      });
+      return member;
+    }
+
+    it('stamps the moment an override turns recording off', async () => {
+      const member = await update(memberWith(null), true, false);
+
+      expect(member.activityTrackingOffSince).toBeInstanceOf(Date);
+    });
+
+    it('stamps clearing an override that kept recording on under an off default', async () => {
+      const member = await update(memberWith(true), false, null);
+
+      expect(member.activityTrackingOffSince).toBeInstanceOf(Date);
+    });
+
+    it('leaves it alone when recording was already off, or stays on', async () => {
+      expect(
+        (await update(memberWith(false), true, null)).activityTrackingOffSince,
+      ).toBeNull();
+      expect(
+        (await update(memberWith(null), false, false)).activityTrackingOffSince,
+      ).toBeNull();
+      expect(
+        (await update(memberWith(null), true, true)).activityTrackingOffSince,
+      ).toBeNull();
+    });
+
+    it('stamps everyone an override kept on when "Apply to all" clears them under an off default', async () => {
+      const queryBuilder = makeQueryBuilder();
+      Object.assign(queryBuilder, {
+        update: jest.fn().mockReturnThis(),
+        set: jest.fn().mockReturnThis(),
+        execute: jest.fn().mockResolvedValue({ affected: 0 }),
+      });
+      const { dataSource } = dataSourceRecording(false);
+      const service = makeService({
+        membershipsRepo: makeMembershipsRepo({ queryBuilder }),
+        dataSource,
+      });
+
+      await service.resetAllActivityTrackingOverrides('org-1', 'admin-1');
+
+      expect(queryBuilder.andWhere).toHaveBeenCalledWith(
+        '"activityTrackingEnabled" = true',
+      );
+    });
+  });
+
   describe('update — timesheet overrides', () => {
     it('sets both timesheet overrides when provided', async () => {
       const caller = {
@@ -1618,6 +1765,199 @@ describe('MembershipsService', () => {
         ['an-admin', 'skipped'],
         ['other-team', 'skipped'],
       ]);
+    });
+  });
+
+  describe('resetTwoFactor', () => {
+    function target(overrides: Partial<Membership> = {}) {
+      return {
+        id: 'membership-2',
+        userId: 'user-2',
+        organisationId: 'org-1',
+        role: MembershipRole.MEMBER,
+        status: MembershipStatus.ACTIVE,
+        createdAt: new Date('2026-01-01'),
+        teamMemberships: [],
+        user: {
+          id: 'user-2',
+          email: 'sam@acme.test',
+          name: 'Sam',
+          twoFactorEnabledAt: new Date('2026-02-01'),
+        },
+        ...overrides,
+      } as unknown as Membership;
+    }
+
+    it('turns it off for the member and records who did it', async () => {
+      const { dataSource } = makeDataSource();
+      const { auditLogService, record } = makeAuditLogService();
+      const { twoFactorService, clear } = makeTwoFactorService();
+      const service = makeService({
+        membershipsRepo: makeMembershipsRepo({
+          findOne: jest.fn().mockResolvedValue(target()),
+        }),
+        dataSource,
+        auditLogService,
+        twoFactorService,
+      });
+
+      const result = await service.resetTwoFactor(
+        'org-1',
+        'admin-user',
+        'membership-2',
+      );
+
+      expect(clear).toHaveBeenCalledWith(expect.anything(), 'user-2');
+      expect(record).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          action: 'membership.two_factor_reset',
+          organisationId: 'org-1',
+          actorUserId: 'admin-user',
+          metadata: { membershipId: 'membership-2', userId: 'user-2' },
+        }),
+      );
+      expect(result.twoFactorEnabled).toBe(false);
+    });
+
+    it('only looks for the member inside this organisation', async () => {
+      const findOne = jest.fn().mockResolvedValue(null);
+      const service = makeService({
+        membershipsRepo: makeMembershipsRepo({ findOne }),
+      });
+
+      await expect(
+        service.resetTwoFactor('org-1', 'admin-user', 'membership-9'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(findOne).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            id: 'membership-9',
+            organisationId: 'org-1',
+          }) as unknown,
+        }),
+      );
+    });
+
+    it("refuses an admin's own account", async () => {
+      const { twoFactorService, clear } = makeTwoFactorService();
+      const service = makeService({
+        membershipsRepo: makeMembershipsRepo({
+          findOne: jest
+            .fn()
+            .mockResolvedValue(target({ userId: 'admin-user' })),
+        }),
+        twoFactorService,
+      });
+
+      await expect(
+        service.resetTwoFactor('org-1', 'admin-user', 'membership-2'),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(clear).not.toHaveBeenCalled();
+    });
+
+    it('says so when it is already off', async () => {
+      const off = target();
+      off.user.twoFactorEnabledAt = null;
+      const service = makeService({
+        membershipsRepo: makeMembershipsRepo({
+          findOne: jest.fn().mockResolvedValue(off),
+        }),
+      });
+
+      await expect(
+        service.resetTwoFactor('org-1', 'admin-user', 'membership-2'),
+      ).rejects.toBeInstanceOf(ConflictException);
+    });
+  });
+
+  describe('resetTwoFactorMany', () => {
+    function member(
+      id: string,
+      userId: string,
+      twoFactorEnabledAt: Date | null,
+    ) {
+      return {
+        id,
+        userId,
+        organisationId: 'org-1',
+        status: MembershipStatus.ACTIVE,
+        user: { id: userId, email: `${userId}@acme.test`, twoFactorEnabledAt },
+      } as unknown as Membership;
+    }
+
+    it('resets everyone who has it on and skips who it does not apply to', async () => {
+      const find = jest
+        .fn()
+        .mockResolvedValue([
+          member('m-admin', 'admin-user', new Date()),
+          member('m-2', 'user-2', new Date()),
+          member('m-3', 'user-3', null),
+          member('m-4', 'user-4', new Date()),
+        ]);
+      const { dataSource } = makeDataSource();
+      const { auditLogService, record } = makeAuditLogService();
+      const { twoFactorService, clear } = makeTwoFactorService();
+      const service = makeService({
+        membershipsRepo: makeMembershipsRepo({ find }),
+        dataSource,
+        auditLogService,
+        twoFactorService,
+      });
+
+      const results = await service.resetTwoFactorMany('org-1', 'admin-user', [
+        'm-admin',
+        'm-2',
+        'm-3',
+        'm-4',
+        'm-gone',
+        'm-2',
+      ]);
+
+      expect(results.map((r) => [r.membershipId, r.outcome])).toEqual([
+        ['m-admin', 'skipped'],
+        ['m-2', 'reset'],
+        ['m-3', 'skipped'],
+        ['m-4', 'reset'],
+        ['m-gone', 'skipped'],
+      ]);
+      expect(clear).toHaveBeenCalledTimes(2);
+      expect(clear).toHaveBeenCalledWith(expect.anything(), 'user-2');
+      expect(clear).toHaveBeenCalledWith(expect.anything(), 'user-4');
+      expect(record).toHaveBeenCalledTimes(2);
+      expect(record).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          action: 'membership.two_factor_reset',
+          organisationId: 'org-1',
+          actorUserId: 'admin-user',
+          metadata: { membershipId: 'm-4', userId: 'user-4' },
+        }),
+      );
+    });
+
+    it('only looks for members inside this organisation', async () => {
+      const find = jest.fn().mockResolvedValue([]);
+      const { twoFactorService, clear } = makeTwoFactorService();
+      const service = makeService({
+        membershipsRepo: makeMembershipsRepo({ find }),
+        twoFactorService,
+      });
+
+      const results = await service.resetTwoFactorMany('org-1', 'admin-user', [
+        'm-elsewhere',
+      ]);
+
+      expect(find).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            organisationId: 'org-1',
+            status: MembershipStatus.ACTIVE,
+          }) as unknown,
+        }),
+      );
+      expect(results[0].outcome).toBe('skipped');
+      expect(clear).not.toHaveBeenCalled();
     });
   });
 });

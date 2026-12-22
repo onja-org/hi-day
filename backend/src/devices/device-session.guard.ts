@@ -9,6 +9,9 @@ import type { Request } from 'express';
 import { IsNull, Repository } from 'typeorm';
 import { hashToken } from '../common/hash-token.util';
 import { DeviceSession } from '../database/entities/device-session.entity';
+import { Membership } from '../database/entities/membership.entity';
+import { MembershipStatus } from '../database/entities/membership-status.enum';
+import { DevicePlatform } from '../database/entities/device-platform.enum';
 
 export interface DeviceAuthenticatedRequest extends Request {
   deviceId: string;
@@ -22,6 +25,8 @@ export interface DeviceAuthenticatedRequest extends Request {
    */
   userId: string;
   organisationId: string;
+  /** Whether this is the desktop app or a phone — see `timerSourceFor`. */
+  devicePlatform: DevicePlatform;
 }
 
 const SIGNED_OUT_MESSAGE =
@@ -32,6 +37,8 @@ export class DeviceSessionGuard implements CanActivate {
   constructor(
     @InjectRepository(DeviceSession)
     private readonly deviceSessions: Repository<DeviceSession>,
+    @InjectRepository(Membership)
+    private readonly memberships: Repository<Membership>,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -46,7 +53,7 @@ export class DeviceSessionGuard implements CanActivate {
 
     const session = await this.deviceSessions.findOne({
       where: { tokenHash: hashToken(token), revokedAt: IsNull() },
-      relations: { organisation: true },
+      relations: { organisation: true, device: true },
     });
 
     // A suspended organisation's sessions are revoked at suspension; this
@@ -55,10 +62,26 @@ export class DeviceSessionGuard implements CanActivate {
       throw new UnauthorizedException(SIGNED_OUT_MESSAGE);
     }
 
+    // Deactivation revokes sessions by the Device's organisation, which a
+    // re-pair into another organisation moves — so a session can outlive
+    // its Membership. Checked against the session's own user and org.
+    const stillMember = await this.memberships.exists({
+      where: {
+        userId: session.userId,
+        organisationId: session.organisationId,
+        status: MembershipStatus.ACTIVE,
+      },
+    });
+
+    if (!stillMember) {
+      throw new UnauthorizedException(SIGNED_OUT_MESSAGE);
+    }
+
     request.deviceId = session.deviceId;
     request.deviceSessionId = session.id;
     request.userId = session.userId;
     request.organisationId = session.organisationId;
+    request.devicePlatform = session.device.platform;
     return true;
   }
 

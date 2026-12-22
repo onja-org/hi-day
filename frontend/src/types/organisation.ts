@@ -1,5 +1,6 @@
 import type { ApiResult } from "./api";
 import type { MembershipRole } from "./membership";
+import type { SummaryFrequency } from "./summaryEmails";
 
 export type IdleHandling = "off" | "flag" | "auto_subtract";
 
@@ -103,6 +104,9 @@ export type OrganisationProfile = {
   timesheetManagersApproveOwn: boolean;
   /** Whether the Reason field is compulsory when time is added, edited or deleted. */
   timesheetRequireReason: boolean;
+  /** Whether phones record where they are when a timer starts and stops.
+   * Optional so a backend that predates it reads as off. */
+  locationTracking?: boolean;
   screenshotsEnabled: boolean;
   screenshotFrequencySeconds: number;
   screenshotRetentionDays: number;
@@ -112,6 +116,10 @@ export type OrganisationProfile = {
   timezone: string;
   /** 'monday' until an admin changes it. */
   weekStartsOn: WeekStart;
+  /** The organisation's summary email defaults — what Settings ›
+   * Notifications shows, not anyone's own override. */
+  personalSummaryEmails: SummaryFrequency;
+  teamSummaryEmails: SummaryFrequency;
   /** Whether *you* track time against Projects: your own override, else the
    * organisation default. Off unless an admin turns it on. */
   projectsEnabled: boolean;
@@ -187,10 +195,13 @@ export type UpdateOrganisationInput = {
   timesheetRequireApproval?: boolean;
   timesheetManagersApproveOwn?: boolean;
   timesheetRequireReason?: boolean;
+  locationTracking?: boolean;
   screenshotsEnabled?: boolean;
   screenshotFrequencySeconds?: number;
   screenshotRetentionDays?: number;
   workingHoursPerDay?: number;
+  personalSummaryEmails?: SummaryFrequency;
+  teamSummaryEmails?: SummaryFrequency;
 };
 
 export type UpdateOrganisationResult = ApiResult<{

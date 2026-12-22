@@ -19,7 +19,10 @@ import { Project } from './entities/project.entity';
 import { ProjectMembership } from './entities/project-membership.entity';
 import { ProjectTeam } from './entities/project-team.entity';
 import { RefreshToken } from './entities/refresh-token.entity';
+import { TwoFactorRecoveryCode } from './entities/two-factor-recovery-code.entity';
+import { TwoFactorTrustedBrowser } from './entities/two-factor-trusted-browser.entity';
 import { SavedReport } from './entities/saved-report.entity';
+import { SummaryEmailSend } from './entities/summary-email-send.entity';
 import { Screenshot } from './entities/screenshot.entity';
 import { Subscription } from './entities/subscription.entity';
 import { Task } from './entities/task.entity';
@@ -28,6 +31,8 @@ import { TeamMembership } from './entities/team-membership.entity';
 import { TimeEntry } from './entities/time-entry.entity';
 import { TimeEntryPause } from './entities/time-entry-pause.entity';
 import { TimesheetReason } from './entities/timesheet-reason.entity';
+import { JobSite } from './entities/job-site.entity';
+import { WorkClassification } from './entities/work-classification.entity';
 import { UrlSession } from './entities/url-session.entity';
 import { User } from './entities/user.entity';
 
@@ -49,6 +54,8 @@ export default new DataSource({
     InviteLink,
     AuditLog,
     RefreshToken,
+    TwoFactorRecoveryCode,
+    TwoFactorTrustedBrowser,
     Device,
     DevicePairingRequest,
     DeviceSession,
@@ -58,6 +65,8 @@ export default new DataSource({
     TimeEntry,
     TimeEntryPause,
     TimesheetReason,
+    JobSite,
+    WorkClassification,
     UrlSession,
     AppEvent,
     Screenshot,
@@ -65,6 +74,7 @@ export default new DataSource({
     ConsentRecord,
     Note,
     SavedReport,
+    SummaryEmailSend,
     Subscription,
   ],
   // Both extensions, so the one data source serves the TypeScript CLI in

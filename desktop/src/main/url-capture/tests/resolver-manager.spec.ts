@@ -255,4 +255,53 @@ describe('ResolverManager', () => {
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 100));
     expect(restartingCount).toBe(3);
   });
+
+  describe('stopped and started again', () => {
+    it('leaves one healthy side-car when started again before the old one has exited', async () => {
+      manager = new ResolverManager(spawnConfigFor('happy-path.json'), {
+        ...silentOptions,
+        ...NO_WATCHDOG_INTERFERENCE,
+      });
+      const restarts: unknown[] = [];
+      manager.on('restarting', (event) => restarts.push(event));
+      const firstReady = waitForEvent(manager, 'ready');
+      manager.start();
+      await firstReady;
+
+      // A timer paused and resumed at once.
+      const secondReady = waitForEvent(manager, 'ready');
+      manager.stop();
+      manager.start();
+      await secondReady;
+
+      const outcome = await manager.resolve(111, 222);
+      await new Promise((r) => setTimeout(r, 150)); // the old child's exit lands meanwhile
+
+      expect(outcome.ok).toBe(true);
+      expect(restarts).toEqual([]);
+    });
+
+    it('never lets a restart scheduled before a stop spawn a second side-car', async () => {
+      manager = new ResolverManager(spawnConfigFor('ready-then-crash-on-resolve.json'), {
+        ...silentOptions,
+        ...NO_WATCHDOG_INTERFERENCE,
+        baseBackoffMs: 150,
+      });
+      let readies = 0;
+      manager.on('ready', () => {
+        readies += 1;
+      });
+      const restarting = waitForEvent(manager, 'restarting');
+      manager.start();
+      await manager.resolve(1, 1); // crashes it; a restart is scheduled
+      await restarting;
+
+      manager.stop();
+      manager.start();
+      await new Promise((r) => setTimeout(r, 400)); // well past the backoff
+
+      expect(readies).toBe(2); // the first child and the new one — no third
+    });
+  });
 });
+

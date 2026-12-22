@@ -11,12 +11,19 @@ export type CloseAction = 'minimize' | 'quit';
 interface SetupState {
   closeAction?: CloseAction;
   waylandScreenshotGranted?: boolean;
+  /** From before tokens were kept per screen setup — see `waylandScreenCastToken`. */
   waylandScreenCastToken?: string;
+  /** ScreenCast restore tokens, one per screen setup (screen-setup.ts). */
+  waylandScreenCastTokens?: Record<string, string>;
   reminderSettings?: ReminderSettings;
   compactAlwaysOnTop?: boolean;
   autoStartTimer?: boolean;
   lastAutoStartedBoot?: string;
   lastAutoStartedDay?: string;
+  /** The last day a timer was seen running here — see `rememberTimerRan`. */
+  lastTimerRunDay?: string;
+  /** A stop Hi Day made itself and has not said why yet — see `rememberAppStop`. */
+  pendingAppStop?: PendingAppStop;
   webAppUrl?: string;
   serverUrl?: string;
 }
@@ -63,21 +70,38 @@ export function markWaylandScreenshotGranted(userDataDir: string): void {
 
 /**
  * The ScreenCast portal's restore token for the silent Wayland capture path
- * (see screencast-portal.ts). Separate from `waylandScreenshotGranted`: that
- * one records the Screenshot portal's grant, which stays the fallback.
- * Single-use — every capture hands back a new one to store in its place.
+ * (see screencast-portal.ts), for one screen setup (screen-setup.ts): GNOME
+ * remembers a choice as one particular screen, so each setup keeps its own.
+ * Separate from `waylandScreenshotGranted`: that one records the Screenshot
+ * portal's grant, which stays the fallback. Single-use — every capture
+ * hands back a new one to store in its place.
+ *
+ * An earlier version kept a single token for no recorded setup. Until a
+ * token is saved under a setup it answers for any — the setup in use when
+ * the update lands is the likeliest to be the one it was made in.
  */
-export function waylandScreenCastToken(userDataDir: string): string | null {
-  return read(userDataDir).waylandScreenCastToken ?? null;
+export function waylandScreenCastToken(
+  userDataDir: string,
+  setupKey: string,
+): string | null {
+  const state = read(userDataDir);
+  if (state.waylandScreenCastTokens) {
+    return state.waylandScreenCastTokens[setupKey] ?? null;
+  }
+  return state.waylandScreenCastToken ?? null;
 }
 
 export function rememberWaylandScreenCastToken(
   userDataDir: string,
+  setupKey: string,
   token: string | null,
 ): void {
   const state = read(userDataDir);
-  if (token) state.waylandScreenCastToken = token;
-  else delete state.waylandScreenCastToken;
+  const tokens = { ...(state.waylandScreenCastTokens ?? {}) };
+  if (token) tokens[setupKey] = token;
+  else delete tokens[setupKey];
+  state.waylandScreenCastTokens = tokens;
+  delete state.waylandScreenCastToken;
   write(userDataDir, state);
 }
 
@@ -184,6 +208,46 @@ export function rememberAutoStarted(
   const state: SetupState = { ...read(userDataDir), lastAutoStartedDay: day };
   if (boot !== null) state.lastAutoStartedBoot = boot;
   write(userDataDir, state);
+}
+
+/**
+ * The last day a timer ran on this machine. Auto-start is for the start of
+ * the working day, and a day a timer has already run on has started — so a
+ * relaunch later that day is not a morning, whoever started the timer.
+ */
+export function lastTimerRunDay(userDataDir: string): string | null {
+  return read(userDataDir).lastTimerRunDay ?? null;
+}
+
+/** Written only when the day changes: the gate reports every poll. */
+export function rememberTimerRan(userDataDir: string, day: string): void {
+  const state = read(userDataDir);
+  if (state.lastTimerRunDay === day) return;
+  write(userDataDir, { ...state, lastTimerRunDay: day });
+}
+
+/**
+ * A running timer Hi Day ended, or left open, as it went away by itself —
+ * restarting for an update, or the computer shutting down. On disk because
+ * the process saying why is never the one that stopped it.
+ */
+export interface PendingAppStop {
+  reason: 'update' | 'shutdown';
+  /** When, on the machine's clock, as the person would read it. */
+  at: string;
+}
+
+export function rememberAppStop(userDataDir: string, stop: PendingAppStop): void {
+  write(userDataDir, { ...read(userDataDir), pendingAppStop: stop });
+}
+
+/** Read and forgotten in one go: the reason is said once. */
+export function takeAppStop(userDataDir: string): PendingAppStop | null {
+  const state = read(userDataDir);
+  if (!state.pendingAppStop) return null;
+  const { pendingAppStop, ...rest } = state;
+  write(userDataDir, rest);
+  return pendingAppStop;
 }
 
 function write(userDataDir: string, state: SetupState): void {

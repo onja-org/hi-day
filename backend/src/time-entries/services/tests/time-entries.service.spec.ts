@@ -4,7 +4,17 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
-import { Between, EntityManager, FindOperator, Not, Repository } from 'typeorm';
+import {
+  Between,
+  EntityManager,
+  IsNull,
+  MoreThan,
+  FindOperator,
+  type FindOneOptions,
+  type FindOptionsWhere,
+  Not,
+  Repository,
+} from 'typeorm';
 import { AuditLogService } from '../../../audit-log/services/audit-log.service';
 import { CaptureCleanupService } from '../../../captures/services/capture-cleanup.service';
 import type { PrunedCaptures } from '../../../captures/services/capture-cleanup.service';
@@ -22,6 +32,7 @@ import { TimeEntryPause } from '../../../database/entities/time-entry-pause.enti
 import { TimeEntrySource } from '../../../database/entities/time-entry-source.enum';
 import { TimeEntryType } from '../../../database/entities/time-entry-type.enum';
 import { TimeEntriesService } from '../time-entries.service';
+import type { TimeEntrySummary } from '../time-entries.service';
 
 describe('TimeEntriesService', () => {
   function makeTimeEntriesRepo(overrides: Partial<Repository<TimeEntry>> = {}) {
@@ -209,6 +220,43 @@ describe('TimeEntriesService', () => {
           projectsEnabled,
         },
       }),
+      // The day-boundary splitter asks which timezones are in use.
+      createQueryBuilder: jest.fn(() => ({
+        select: jest.fn().mockReturnThis(),
+        getRawMany: jest.fn().mockResolvedValue([{ zone: timezone }]),
+      })),
+    } as unknown as Repository<Organisation>;
+  }
+
+  type SplitQuery = {
+    where: { startedAt?: { value: Date } };
+    order?: Record<string, string>;
+  };
+
+  /** The splitter's own candidate queries — the abandoned-web-timer sweep
+   * that runs first uses `find` too, unordered. */
+  function splitQueries(find: jest.Mock): SplitQuery[] {
+    return (find.mock.calls as [SplitQuery][])
+      .map(([options]) => options)
+      .filter((options) => options.order?.startedAt === 'ASC');
+  }
+
+  /** Each split query's cut-off instant, in order. */
+  function splitCutOffs(find: jest.Mock): string[] {
+    return splitQueries(find).map((options) =>
+      options.where.startedAt!.value.toISOString(),
+    );
+  }
+
+  /** Organisations spread over several timezones, for the splitter. */
+  function makeZonesRepo(zones: string[]): Repository<Organisation> {
+    return {
+      createQueryBuilder: jest.fn(() => ({
+        select: jest.fn().mockReturnThis(),
+        getRawMany: jest
+          .fn()
+          .mockResolvedValue(zones.map((zone) => ({ zone }))),
+      })),
     } as unknown as Repository<Organisation>;
   }
 
@@ -266,6 +314,27 @@ describe('TimeEntriesService', () => {
     source: TimeEntrySource.WEB,
     deviceId: null,
   } as TimeEntry;
+
+  /** Answers `/current`'s two lookups: the cut entry, then "anything since?". */
+  /** An Organisation whose only setting that matters is its idle policy. */
+  function orgWithIdle(
+    idleHandling: string,
+    idleThresholdMinutes: number,
+    timezone = 'UTC',
+  ) {
+    return {
+      findOne: jest.fn().mockResolvedValue({
+        settings: { timezone, idleHandling, idleThresholdMinutes },
+      }),
+    } as unknown as Repository<Organisation>;
+  }
+
+  function findCutThen(cut: TimeEntry, since: TimeEntry | null) {
+    return jest.fn((options: FindOneOptions<TimeEntry>) => {
+      const where = options.where as FindOptionsWhere<TimeEntry>;
+      return Promise.resolve(where.closedAsAbandoned === true ? cut : since);
+    });
+  }
 
   describe('projects setting', () => {
     it('starts a timer with no project when projects are off', async () => {
@@ -387,6 +456,39 @@ describe('TimeEntriesService', () => {
   });
 
   describe('start', () => {
+    it('keeps where the phone was when it started (ADR-0042)', async () => {
+      const create = jest.fn((input: Partial<TimeEntry>) => input as TimeEntry);
+      const service = makeService({
+        timeEntriesRepo: makeTimeEntriesRepo({ create }),
+      });
+
+      await service.start(
+        'org-1',
+        'user-1',
+        'project-1',
+        undefined,
+        TimeEntrySource.AGENT,
+        'device-1',
+        undefined,
+        {
+          location: {
+            latitude: -18.9,
+            longitude: 47.5,
+            accuracyMeters: 12,
+            jobSiteName: 'Office',
+          },
+        },
+      );
+
+      expect(create.mock.calls[0][0]).toMatchObject({
+        startLatitude: -18.9,
+        startLongitude: 47.5,
+        startAccuracyMeters: 12,
+        startJobSiteName: 'Office',
+      });
+      expect(create.mock.calls[0][0]).not.toHaveProperty('stopLatitude');
+    });
+
     it('starts a timer and records an audit log entry', async () => {
       const { auditLogService, record } = makeAuditLogService();
       const service = makeService({ auditLogService });
@@ -964,10 +1066,655 @@ describe('TimeEntriesService', () => {
 
         expect(update).not.toHaveBeenCalled();
       });
+
+      /**
+       * The tab came back before the hourly cut ran. Stamping it would count
+       * the quiet stretch nobody confirmed, so it is cut at its last poll
+       * exactly as the cron would have cut it.
+       */
+      it('cuts at the last poll when a quiet tab polls again after the grace period', async () => {
+        const lastSeenAt = new Date(Date.now() - 31 * 60_000);
+        const entry = {
+          ...runningEntry,
+          id: 'on-web',
+          deviceId: null,
+          lastSeenAt,
+        } as TimeEntry;
+        const saved = { ...entry };
+        const manager = {
+          findOne: jest.fn().mockResolvedValue(saved),
+          save: jest.fn((row: TimeEntry) =>
+            Promise.resolve(Object.assign(saved, row)),
+          ),
+          getRepository: jest.fn(() => ({
+            findOne: jest.fn().mockResolvedValue(null),
+            save: jest.fn(),
+          })),
+        };
+        const service = makeService({
+          timeEntriesRepo: makeTimeEntriesRepo({
+            find: jest
+              .fn()
+              .mockResolvedValueOnce([entry])
+              .mockResolvedValue([]),
+          }),
+          dataSource: {
+            transaction: jest.fn((cb: (m: unknown) => unknown) => cb(manager)),
+          },
+        });
+
+        const current = await service.currentForAccount('org-1', 'user-1');
+
+        expect(saved.endedAt).toEqual(lastSeenAt);
+        expect(saved.closedAsAbandoned).toBe(true);
+        expect(current.entry).toBeNull();
+      });
+    });
+
+    describe('cutWhileAway', () => {
+      const cutAt = new Date('2026-11-19T04:30:46.000Z');
+      // The same day as the cut, in UTC (the test Organisation's zone).
+      beforeEach(() => {
+        jest.useFakeTimers({ now: new Date('2026-11-19T06:10:00.000Z') });
+      });
+      afterEach(() => {
+        jest.useRealTimers();
+      });
+
+      const cutEntry = {
+        ...runningEntry,
+        id: 'on-web',
+        organisationId: 'org-1',
+        projectId: 'project-1',
+        taskId: 'task-1',
+        startedAt: new Date('2026-11-19T04:28:41.000Z'),
+        endedAt: cutAt,
+        lastSeenAt: cutAt,
+        deviceId: null,
+        closedAsAbandoned: true,
+      } as TimeEntry;
+
+      /**
+       * Nothing is running and the latest web timer was cut while its tab
+       * was quiet: the page is told, so the person can say whether they
+       * were working instead of finding the time gone.
+       */
+      it('offers the cut timer back when nothing has started since', async () => {
+        const service = makeService({
+          timeEntriesRepo: makeTimeEntriesRepo({
+            find: jest.fn().mockResolvedValue([]),
+            findOne: findCutThen(cutEntry, null),
+          }),
+        });
+
+        const current = await service.currentForAccount('org-1', 'user-1');
+
+        expect(current.entry).toBeNull();
+        expect(current.cutWhileAway).toEqual({
+          entryId: 'on-web',
+          startedAt: cutEntry.startedAt,
+          endedAt: cutAt,
+          projectId: 'project-1',
+          taskId: 'task-1',
+          returnedAt: new Date('2026-11-19T06:10:00.000Z'),
+          canKeep: true,
+        });
+      });
+
+      /**
+       * Once the cut's day is over, Keep would count a night or a weekend
+       * with one click, so the page is only told what happened.
+       */
+      it('no longer offers Keep once the day of the cut has ended', async () => {
+        jest.setSystemTime(new Date('2026-11-20T00:05:00.000Z'));
+        const service = makeService({
+          timeEntriesRepo: makeTimeEntriesRepo({
+            find: jest.fn().mockResolvedValue([]),
+            findOne: findCutThen(cutEntry, null),
+          }),
+        });
+
+        const current = await service.currentForAccount('org-1', 'user-1');
+
+        expect(current.cutWhileAway?.entryId).toBe('on-web');
+        expect(current.cutWhileAway?.canKeep).toBe(false);
+      });
+
+      /** The day is the Organisation's, not the server's. */
+      it("counts the day in the Organisation's zone", async () => {
+        // 21:30 UTC on the 19th is already the 20th in Antananarivo (UTC+3).
+        jest.setSystemTime(new Date('2026-11-19T21:30:00.000Z'));
+        const service = makeService({
+          timeEntriesRepo: makeTimeEntriesRepo({
+            find: jest.fn().mockResolvedValue([]),
+            findOne: findCutThen(cutEntry, null),
+          }),
+          organisationsRepo: orgWithIdle('flag', 20, 'Indian/Antananarivo'),
+        });
+
+        const current = await service.currentForAccount('org-1', 'user-1');
+
+        expect(current.cutWhileAway?.canKeep).toBe(false);
+      });
+
+      /**
+       * ADR-0028: `auto_subtract` and `off` have nothing to ask, so the cut
+       * stays, but the page still says what happened instead of stopping
+       * silently.
+       */
+      it.each(['auto_subtract', 'off'])(
+        'reports the cut without offering Keep when idle handling is %s',
+        async (idleHandling) => {
+          const service = makeService({
+            timeEntriesRepo: makeTimeEntriesRepo({
+              find: jest.fn().mockResolvedValue([]),
+              findOne: findCutThen(cutEntry, null),
+            }),
+            organisationsRepo: orgWithIdle(idleHandling, 20),
+          });
+
+          const current = await service.currentForAccount('org-1', 'user-1');
+
+          expect(current.cutWhileAway?.entryId).toBe('on-web');
+          expect(current.cutWhileAway?.canKeep).toBe(false);
+        },
+      );
+
+      describe('back within the idle threshold', () => {
+        /** A cut 40 min ago, under a 60 min threshold. */
+        function recentCut(): TimeEntry {
+          // 40 min before the clock above: the same day.
+          const endedAt = new Date('2026-11-19T05:30:00.000Z');
+          return {
+            ...cutEntry,
+            startedAt: new Date(endedAt.getTime() - 60 * 60_000),
+            endedAt,
+            lastSeenAt: endedAt,
+          };
+        }
+
+        /**
+         * ADR-0028: back before the timeout picks up as if it never stopped.
+         * The timer starts again from the cut, so nothing is lost, and no
+         * question is shown.
+         */
+        it('reopens the cut timer, with no question', async () => {
+          const cut = recentCut();
+          const restarted = {
+            ...runningEntry,
+            id: 'on-web',
+            deviceId: null,
+          };
+          const service = makeService({
+            timeEntriesRepo: makeTimeEntriesRepo({
+              find: jest
+                .fn()
+                .mockResolvedValueOnce([])
+                .mockResolvedValue([restarted]),
+              findOne: findCutThen(cut, null),
+            }),
+            organisationsRepo: orgWithIdle('flag', 60),
+          });
+          const reopen = jest
+            .spyOn(service as never, 'reopenCutEntry')
+            .mockResolvedValue({ id: 'on-web' } as never);
+
+          const current = await service.currentForAccount('org-1', 'user-1');
+
+          expect(reopen).toHaveBeenCalledWith(
+            'org-1',
+            'user-1',
+            expect.objectContaining({
+              entryId: 'on-web',
+              endedAt: cut.endedAt,
+            }),
+          );
+          expect(current.entry?.id).toBe('on-web');
+          expect(current.cutWhileAway).toBeNull();
+        });
+
+        /** Past the threshold it's the person's call, as on the desktop. */
+        it('asks instead once the threshold has passed', async () => {
+          const service = makeService({
+            timeEntriesRepo: makeTimeEntriesRepo({
+              find: jest.fn().mockResolvedValue([]),
+              findOne: findCutThen(recentCut(), null),
+            }),
+            organisationsRepo: orgWithIdle('flag', 20),
+          });
+          const reopen = jest.spyOn(service as never, 'reopenCutEntry');
+
+          const current = await service.currentForAccount('org-1', 'user-1');
+
+          expect(reopen).not.toHaveBeenCalled();
+          expect(current.cutWhileAway?.entryId).toBe('on-web');
+        });
+
+        /** A refused restart (a work limit, say) leaves the question instead. */
+        it('asks instead when the restart is refused', async () => {
+          const service = makeService({
+            timeEntriesRepo: makeTimeEntriesRepo({
+              find: jest.fn().mockResolvedValue([]),
+              findOne: findCutThen(recentCut(), null),
+            }),
+            organisationsRepo: orgWithIdle('flag', 60),
+          });
+          jest
+            .spyOn(service as never, 'reopenCutEntry')
+            .mockRejectedValue(
+              new ForbiddenException('Daily limit reached.') as never,
+            );
+
+          const current = await service.currentForAccount('org-1', 'user-1');
+
+          expect(current.entry).toBeNull();
+          expect(current.cutWhileAway?.entryId).toBe('on-web');
+        });
+      });
+
+      /**
+       * A timer on another Device that started before the cut and ran on
+       * through it already covers the time away, so it isn't offered either.
+       * The lookup asks for anything still running or ended after the cut.
+       */
+      it('looks for anything running through the time away, not only started after it', async () => {
+        const findOne = findCutThen(cutEntry, null);
+        const service = makeService({
+          timeEntriesRepo: makeTimeEntriesRepo({
+            find: jest.fn().mockResolvedValue([]),
+            findOne,
+          }),
+        });
+
+        await service.currentForAccount('org-1', 'user-1');
+
+        const overlapQuery = findOne.mock.calls
+          .map(([options]) => options.where)
+          .find(Array.isArray) as FindOptionsWhere<TimeEntry>[];
+        expect(overlapQuery).toEqual([
+          expect.objectContaining({
+            organisationId: 'org-1',
+            id: Not('on-web'),
+            endedAt: IsNull(),
+          }),
+          expect.objectContaining({
+            organisationId: 'org-1',
+            id: Not('on-web'),
+            endedAt: MoreThan(cutAt),
+          }),
+        ]);
+      });
+
+      it('does not offer it while a timer elsewhere runs through the time away', async () => {
+        const onDesktop = {
+          ...runningEntry,
+          id: 'on-desktop',
+          deviceId: 'device-1',
+          startedAt: new Date('2026-11-19T04:00:00.000Z'),
+          endedAt: null,
+        } as TimeEntry;
+        const service = makeService({
+          timeEntriesRepo: makeTimeEntriesRepo({
+            find: jest.fn().mockResolvedValue([]),
+            findOne: findCutThen(cutEntry, onDesktop),
+          }),
+        });
+
+        const current = await service.currentForAccount('org-1', 'user-1');
+
+        expect(current.cutWhileAway).toBeNull();
+      });
+
+      /** Reopening it would overlap whatever came after, so it isn't offered. */
+      it('does not offer it once anything has started after the cut', async () => {
+        const later = {
+          ...runningEntry,
+          id: 'later',
+          startedAt: new Date('2026-11-19T06:00:00.000Z'),
+        };
+        const service = makeService({
+          timeEntriesRepo: makeTimeEntriesRepo({
+            find: jest.fn().mockResolvedValue([]),
+            findOne: findCutThen(cutEntry, later),
+          }),
+        });
+
+        const current = await service.currentForAccount('org-1', 'user-1');
+
+        expect(current.cutWhileAway).toBeNull();
+      });
+    });
+  });
+
+  describe('answerCutWhileAway', () => {
+    const cutAt = new Date('2026-11-19T04:30:46.000Z');
+    const returnedAt = new Date('2026-11-19T06:10:00.000Z');
+    // Answered later the same day, in UTC (the test Organisation's zone).
+    beforeEach(() => {
+      jest.useFakeTimers({ now: new Date('2026-11-19T06:20:00.000Z') });
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    /** Past the cut's day, Keep and Discard aren't offered, so neither is taken. */
+    it.each(['keep', 'discard'] as const)(
+      'refuses %s once the day of the cut has ended',
+      async (answer) => {
+        jest.setSystemTime(new Date('2026-11-20T08:00:00.000Z'));
+        const { service, start } = serviceOffering();
+
+        await expect(
+          service.answerCutWhileAway('org-1', 'user-1', 'on-web', answer),
+        ).rejects.toBeInstanceOf(BadRequestException);
+        expect(start).not.toHaveBeenCalled();
+      },
+    );
+
+    function cutEntry(): TimeEntry {
+      return {
+        ...runningEntry,
+        id: 'on-web',
+        organisationId: 'org-1',
+        membershipId: 'm-1',
+        projectId: 'project-1',
+        taskId: 'task-1',
+        startedAt: new Date('2026-11-19T04:28:41.000Z'),
+        endedAt: cutAt,
+        lastSeenAt: cutAt,
+        deviceId: null,
+        closedAsAbandoned: true,
+      };
+    }
+
+    /** `/current` offers this cut: the same two lookups it makes. */
+    function serviceOffering(since: TimeEntry | null = null) {
+      const service = makeService({
+        timeEntriesRepo: makeTimeEntriesRepo({
+          findOne: findCutThen(cutEntry(), since),
+        }),
+      });
+      const start = jest
+        .spyOn(service, 'start')
+        .mockResolvedValue({ id: 'new-entry' } as TimeEntrySummary);
+      const reopen = jest
+        .spyOn(service as never, 'reopenCutEntry')
+        .mockResolvedValue({ id: 'on-web' } as never);
+      return { service, start, reopen };
+    }
+
+    /** ADR-0028 Keep: the cut entry carries on, so the time away counts. */
+    it('keeps the time away by reopening the cut entry', async () => {
+      const { service, start, reopen } = serviceOffering();
+
+      const result = await service.answerCutWhileAway(
+        'org-1',
+        'user-1',
+        'on-web',
+        'keep',
+      );
+
+      expect(reopen).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        expect.objectContaining({ entryId: 'on-web', endedAt: cutAt }),
+      );
+      expect(start).not.toHaveBeenCalled();
+      expect(result?.id).toBe('on-web');
+    });
+
+    /** The ticket's Discard: the time away is dropped, and a new timer starts now. */
+    it('discards the time away by starting a new timer from now', async () => {
+      const { service, start } = serviceOffering();
+
+      await service.answerCutWhileAway('org-1', 'user-1', 'on-web', 'discard');
+
+      expect(start).toHaveBeenCalledWith(
+        'org-1',
+        'user-1',
+        'project-1',
+        'task-1',
+        TimeEntrySource.WEB,
+        null,
+      );
+    });
+
+    /** Under `auto_subtract` Keep isn't offered, so it can't be taken. */
+    it('refuses an answer when idle handling is not flag', async () => {
+      const service = makeService({
+        timeEntriesRepo: makeTimeEntriesRepo({
+          findOne: findCutThen(cutEntry(), null),
+        }),
+        organisationsRepo: orgWithIdle('auto_subtract', 20),
+      });
+      const start = jest.spyOn(service, 'start');
+      const reopen = jest.spyOn(service as never, 'reopenCutEntry');
+
+      await expect(
+        service.answerCutWhileAway('org-1', 'user-1', 'on-web', 'keep'),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(start).not.toHaveBeenCalled();
+      expect(reopen).not.toHaveBeenCalled();
+    });
+
+    /** Only the cut `/current` offered this person, so never a colleague's. */
+    it('refuses an entry it did not offer', async () => {
+      const { service, start } = serviceOffering();
+
+      await expect(
+        service.answerCutWhileAway('org-1', 'user-1', 'not-offered', 'keep'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(start).not.toHaveBeenCalled();
+    });
+
+    /** A timer started since settled it, and so did a second tab's answer. */
+    it('refuses once anything has started after the cut', async () => {
+      const { service, start } = serviceOffering({
+        ...runningEntry,
+        id: 'later',
+        startedAt: returnedAt,
+      });
+
+      await expect(
+        service.answerCutWhileAway('org-1', 'user-1', 'on-web', 'keep'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(start).not.toHaveBeenCalled();
+    });
+
+    /** ADR-0028: a refused restart keeps the question open. */
+    it('passes a refused reopen back, and keeps the question', async () => {
+      const { service, reopen } = serviceOffering();
+      reopen.mockRejectedValue(
+        new ForbiddenException('Daily limit reached.') as never,
+      );
+
+      await expect(
+        service.answerCutWhileAway('org-1', 'user-1', 'on-web', 'keep'),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      // Nothing was written, so /current still offers the same cut.
+    });
+
+    describe('Keep, end to end', () => {
+      /** The service with only the transaction's re-read mocked. */
+      function keepSetup(running: TimeEntry[] = []) {
+        const data = makeDataSource();
+        data.managerFindOne.mockResolvedValue(cutEntry());
+        const audit = makeAuditLogService();
+        const service = makeService({
+          timeEntriesRepo: makeTimeEntriesRepo({
+            find: jest.fn().mockResolvedValue(running),
+            findOne: findCutThen(cutEntry(), null),
+          }),
+          tasksRepo: makeTasksRepo({
+            findOne: jest.fn().mockResolvedValue(baseTask),
+          }),
+          dataSource: data.dataSource,
+          auditLogService: audit.auditLogService,
+        });
+        return { service, data, audit };
+      }
+
+      /**
+       * The ticket's Keep: the entry carries on from where it was cut and
+       * is running again, as if it never stopped. The time away was only
+       * confirmed by the person, so it's tagged for an admin.
+       */
+      it('reopens the same entry and tags the time away', async () => {
+        const { service, data, audit } = keepSetup();
+
+        await service.answerCutWhileAway('org-1', 'user-1', 'on-web', 'keep');
+
+        const saved = data.managerSave.mock.calls[0][0] as TimeEntry;
+        expect(saved).toMatchObject({
+          id: 'on-web',
+          startedAt: new Date('2026-11-19T04:28:41.000Z'),
+          endedAt: null,
+          closedAsAbandoned: false,
+          lastSeenAt: new Date('2026-11-19T06:20:00.000Z'),
+          // 04:30:46 to 06:20:00.
+          reportedLateSeconds: 6554,
+        });
+        const [, row] = audit.record.mock.calls[0] as [
+          unknown,
+          { action: string; metadata: Record<string, unknown> },
+        ];
+        expect(row.action).toBe('time_entry.kept_after_browser_offline');
+        expect(row.metadata).toMatchObject({
+          timeEntryId: 'on-web',
+          keptSeconds: 6554,
+        });
+      });
+
+      /** Another tab got there first: nothing is reopened twice. */
+      it('refuses while a web timer is already running', async () => {
+        const { service, data } = keepSetup([
+          { ...runningEntry, id: 'other-tab', deviceId: null },
+        ]);
+
+        await expect(
+          service.answerCutWhileAway('org-1', 'user-1', 'on-web', 'keep'),
+        ).rejects.toBeInstanceOf(ConflictException);
+        expect(data.managerSave).not.toHaveBeenCalled();
+      });
+
+      /** Answered already, between `/current` and this answer. */
+      it('refuses when the entry is no longer the cut one', async () => {
+        const { service, data } = keepSetup();
+        data.managerFindOne.mockResolvedValue({
+          ...cutEntry(),
+          endedAt: null,
+          closedAsAbandoned: false,
+        });
+
+        await expect(
+          service.answerCutWhileAway('org-1', 'user-1', 'on-web', 'keep'),
+        ).rejects.toBeInstanceOf(NotFoundException);
+        expect(data.managerSave).not.toHaveBeenCalled();
+      });
     });
   });
 
   describe('stop', () => {
+    // "Why did my timer stop?" used to need the person asked. The Device
+    // now says why it ended an entry, and the timesheet shows it.
+    it('records why the Device ended the entry', async () => {
+      const save = jest.fn((entry: TimeEntry) => Promise.resolve(entry));
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({ ...runningEntry }),
+        save,
+      });
+      const service = makeService({ timeEntriesRepo });
+
+      await service.stop('org-1', 'user-1', 'device-1', undefined, {
+        stopReason: 'idle',
+      });
+
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({ stopReason: 'idle' }),
+      );
+    });
+
+    it('records an update restart Hi Day ended after the hour', async () => {
+      const save = jest.fn((entry: TimeEntry) => Promise.resolve(entry));
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({ ...runningEntry }),
+        save,
+      });
+      const service = makeService({ timeEntriesRepo });
+
+      await service.stop('org-1', 'user-1', 'device-1', undefined, {
+        stopReason: 'app_update',
+      });
+
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({ stopReason: 'app_update' }),
+      );
+    });
+
+    it('records no reason when the person stopped it', async () => {
+      const save = jest.fn((entry: TimeEntry) => Promise.resolve(entry));
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({ ...runningEntry }),
+        save,
+      });
+      const service = makeService({ timeEntriesRepo });
+
+      await service.stop('org-1', 'user-1', 'device-1');
+
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({ stopReason: null }),
+      );
+    });
+
+    it('stops all the same on a reason it does not know, keeping none', async () => {
+      const save = jest.fn((entry: TimeEntry) => Promise.resolve(entry));
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({ ...runningEntry }),
+        save,
+      });
+      const service = makeService({ timeEntriesRepo });
+
+      const result = await service.stop(
+        'org-1',
+        'user-1',
+        'device-1',
+        undefined,
+        {
+          stopReason: 'something-newer',
+        },
+      );
+
+      expect(result.endedAt).not.toBeNull();
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({ stopReason: null }),
+      );
+    });
+
+    it('keeps where the phone was when it stopped (ADR-0042)', async () => {
+      const save = jest.fn((entry: TimeEntry) => Promise.resolve(entry));
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({ ...runningEntry }),
+        save,
+      });
+      const service = makeService({ timeEntriesRepo });
+
+      await service.stop('org-1', 'user-1', null, undefined, {
+        location: {
+          latitude: -18.9,
+          longitude: 47.5,
+          accuracyMeters: 12,
+          jobSiteName: 'Office',
+        },
+      });
+
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          stopLatitude: -18.9,
+          stopJobSiteName: 'Office',
+        }),
+      );
+    });
+
     it('stops the running timer and records an audit log entry', async () => {
       const timeEntriesRepo = makeTimeEntriesRepo({
         findOne: jest.fn().mockResolvedValue({ ...runningEntry }),
@@ -1030,7 +1777,7 @@ describe('TimeEntriesService', () => {
       ).rejects.toBeInstanceOf(ConflictException);
     });
 
-    it('rejects a stop dated in the future', async () => {
+    it('rejects a stop from the web dated in the future', async () => {
       const timeEntriesRepo = makeTimeEntriesRepo({
         findOne: jest.fn().mockResolvedValue({ ...runningEntry }),
       });
@@ -1039,6 +1786,160 @@ describe('TimeEntriesService', () => {
       await expect(
         service.stop('org-1', 'user-1', null, new Date(Date.now() + 60_000)),
       ).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    // A Device's clock running ahead of ours: refusing its stop left the
+    // entry open and capture running after the person had stopped.
+    it("ends a Device's stop dated in the future now instead of refusing it", async () => {
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({
+          ...runningEntry,
+          deviceId: 'device-1',
+          startedAt: new Date(Date.now() - 60 * 60 * 1000),
+        }),
+      });
+      const { auditLogService, record } = makeAuditLogService();
+      const service = makeService({ timeEntriesRepo, auditLogService });
+      const before = Date.now();
+
+      const result = await service.stop(
+        'org-1',
+        'user-1',
+        'device-1',
+        new Date(Date.now() + 5 * 60_000),
+      );
+
+      const endedAt = (result.endedAt as Date).getTime();
+      expect(endedAt).toBeGreaterThanOrEqual(before);
+      expect(endedAt).toBeLessThanOrEqual(Date.now());
+      const call = record.mock.calls[0] as [
+        unknown,
+        { metadata: Record<string, unknown> },
+      ];
+      expect(call[1].metadata.clockAheadSeconds).toBeGreaterThanOrEqual(299);
+      expect(call[1].metadata).not.toHaveProperty('backdatedSeconds');
+    });
+
+    // Replaying an offline start then its stop, both stamped ahead: the
+    // start is pulled back to now, and the stop can land the same instant.
+    it("never refuses a Device's future stop, even on an entry that began this instant", async () => {
+      const startedAt = new Date(Date.now() + 1_000);
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({
+          ...runningEntry,
+          deviceId: 'device-1',
+          startedAt,
+        }),
+      });
+      const service = makeService({ timeEntriesRepo });
+
+      const result = await service.stop(
+        'org-1',
+        'user-1',
+        'device-1',
+        new Date(Date.now() + 5 * 60_000),
+      );
+
+      expect((result.endedAt as Date).getTime()).toBe(startedAt.getTime() + 1);
+    });
+
+    // An idle stop is dated where input stopped, which for a timer the
+    // agent started by itself can be before the entry began; and a start
+    // the server moved forward can pass a stop already queued. Refusing
+    // either left the person told their time "could not be saved".
+    it("ends a Device's stop dated before its entry started at the start instead of refusing it", async () => {
+      const startedAt = new Date(Date.now() - 10 * 60_000);
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({
+          ...runningEntry,
+          deviceId: 'device-1',
+          startedAt,
+        }),
+      });
+      const { auditLogService, record } = makeAuditLogService();
+      const service = makeService({ timeEntriesRepo, auditLogService });
+
+      const result = await service.stop(
+        'org-1',
+        'user-1',
+        'device-1',
+        new Date(startedAt.getTime() - 20 * 60_000),
+        { entryId: runningEntry.id },
+      );
+
+      expect((result.endedAt as Date).getTime()).toBe(startedAt.getTime() + 1);
+      const call = record.mock.calls[0] as [
+        unknown,
+        { metadata: Record<string, unknown> },
+      ];
+      expect(call[1].metadata.beforeStartSeconds).toBe(1200);
+    });
+
+    it("ends a Device's stop dated exactly at its start at the start instead of refusing it", async () => {
+      const startedAt = new Date(Date.now() - 10 * 60_000);
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({
+          ...runningEntry,
+          deviceId: 'device-1',
+          startedAt,
+        }),
+      });
+      const service = makeService({ timeEntriesRepo });
+
+      const result = await service.stop(
+        'org-1',
+        'user-1',
+        'device-1',
+        new Date(startedAt.getTime()),
+        { entryId: runningEntry.id },
+      );
+
+      expect((result.endedAt as Date).getTime()).toBe(startedAt.getTime() + 1);
+    });
+
+    // An agent from before stops named their entry: its stop may be a stale
+    // one whose start was lost, and ending what runs now would stop a timer
+    // somebody is using.
+    it("still refuses a Device's stop dated before the start when it names no entry", async () => {
+      const startedAt = new Date(Date.now() - 10 * 60_000);
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({
+          ...runningEntry,
+          deviceId: 'device-1',
+          startedAt,
+        }),
+      });
+      const service = makeService({ timeEntriesRepo });
+
+      await expect(
+        service.stop(
+          'org-1',
+          'user-1',
+          'device-1',
+          new Date(startedAt.getTime() - 20 * 60_000),
+        ),
+      ).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it("keeps a Device's stop dated in the past where it was", async () => {
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({
+          ...runningEntry,
+          deviceId: 'device-1',
+          startedAt: new Date(Date.now() - 60 * 60 * 1000),
+        }),
+      });
+      const service = makeService({ timeEntriesRepo });
+      const backdated = new Date(Date.now() - 10 * 60_000);
+
+      const result = await service.stop(
+        'org-1',
+        'user-1',
+        'device-1',
+        backdated,
+      );
+
+      expect(result.endedAt).toEqual(backdated);
     });
   });
 
@@ -1119,6 +2020,27 @@ describe('TimeEntriesService', () => {
       const EVENING = new Date('2026-11-09T18:05:00.000Z');
       const MIDNIGHT = new Date('2026-11-10T00:00:00.000Z');
       const REALLY_STOPPED = new Date('2026-11-09T21:41:00.000Z');
+
+      // "Now" is the morning after that night. Left to the real clock, the
+      // night fell past the server's 30-day backdating limit a month on,
+      // and these failed for a reason that has nothing to do with them.
+      // Only Date is faked; timers stay real.
+      beforeEach(() => {
+        jest.useFakeTimers({
+          now: new Date('2026-11-10T08:00:00.000Z'),
+          doNotFake: [
+            'nextTick',
+            'setImmediate',
+            'clearImmediate',
+            'setTimeout',
+            'clearTimeout',
+            'setInterval',
+            'clearInterval',
+            'queueMicrotask',
+          ],
+        });
+      });
+      afterEach(() => jest.useRealTimers());
 
       /** What the day-boundary split leaves behind: a closed half and an open one. */
       function splitOvernight() {
@@ -1606,6 +2528,95 @@ describe('TimeEntriesService', () => {
       });
     });
 
+    /**
+     * A Device's times are its own to choose, and anyone with its token can
+     * send a start weeks back. Refusing that would refuse real offline
+     * hours, so the entry is tagged for an admin to look at instead.
+     */
+    describe('reported late', () => {
+      async function deviceStart(
+        startedAgoMs: number,
+        options: { idleSeconds?: number; idleThresholdMinutes?: number } = {},
+      ) {
+        const create = jest.fn(
+          (input: Partial<TimeEntry>) => input as TimeEntry,
+        );
+        const organisationsRepo = makeOrganisationsRepo();
+        if (options.idleThresholdMinutes !== undefined) {
+          (organisationsRepo.findOne as jest.Mock).mockResolvedValue({
+            settings: {
+              timezone: 'UTC',
+              projectsEnabled: true,
+              idleThresholdMinutes: options.idleThresholdMinutes,
+            },
+          });
+        }
+        const service = makeService({
+          timeEntriesRepo: makeTimeEntriesRepo({
+            create: create as unknown as Repository<TimeEntry>['create'],
+          }),
+          organisationsRepo,
+        });
+        await service.start(
+          'org-1',
+          'user-1',
+          'project-1',
+          undefined,
+          TimeEntrySource.AGENT,
+          'device-1',
+          new Date(Date.now() - startedAgoMs),
+          { idleSeconds: options.idleSeconds },
+        );
+        return create.mock.calls[0][0].reportedLateSeconds;
+      }
+
+      it('tags a device start the server hears about hours later', async () => {
+        const late = await deviceStart(3 * 60 * 60 * 1000);
+        expect(late).toBeGreaterThanOrEqual(3 * 60 * 60 - 1);
+        expect(late).toBeLessThanOrEqual(3 * 60 * 60 + 1);
+      });
+
+      it('leaves a start a few minutes late untagged — a dropped connection', async () => {
+        expect(await deviceStart(10 * 60 * 1000)).toBeNull();
+      });
+
+      it('does not count kept idle time, which is already shown as idle', async () => {
+        const twoHours = 2 * 60 * 60;
+        expect(
+          await deviceStart(twoHours * 1000, { idleSeconds: twoHours - 60 }),
+        ).toBeNull();
+      });
+
+      it('allows for a short sleep resumed from the last input, up to the idle threshold', async () => {
+        expect(
+          await deviceStart(25 * 60 * 1000, { idleThresholdMinutes: 30 }),
+        ).toBeNull();
+        expect(
+          await deviceStart(45 * 60 * 1000, { idleThresholdMinutes: 30 }),
+        ).toBeGreaterThan(0);
+      });
+
+      it('leaves a start at "now" untagged', async () => {
+        const create = jest.fn(
+          (input: Partial<TimeEntry>) => input as TimeEntry,
+        );
+        const service = makeService({
+          timeEntriesRepo: makeTimeEntriesRepo({
+            create: create as unknown as Repository<TimeEntry>['create'],
+          }),
+        });
+        await service.start(
+          'org-1',
+          'user-1',
+          'project-1',
+          undefined,
+          TimeEntrySource.AGENT,
+          'device-1',
+        );
+        expect(create.mock.calls[0][0].reportedLateSeconds).toBeNull();
+      });
+    });
+
     describe('extending an entry the sweeper closed', () => {
       it('extends it to the stop the device actually made', async () => {
         const swept = sweptEntry(SWEPT_AGO_MS);
@@ -1631,6 +2642,33 @@ describe('TimeEntriesService', () => {
         expect(result.endedAt).toEqual(reallyStoppedAt);
         expect(save).toHaveBeenCalledWith(
           expect.objectContaining({ closedAsAbandoned: false }),
+        );
+      });
+
+      // Everything past the sweeper's end is time the server is only now
+      // hearing about.
+      it('tags the extended entry as reported late, from the last heartbeat', async () => {
+        const swept = sweptEntry(SWEPT_AGO_MS);
+        const save = jest.fn((input: Partial<TimeEntry>) =>
+          Promise.resolve({ id: 'entry-1', ...input } as TimeEntry),
+        );
+        const service = makeService({
+          timeEntriesRepo: makeTimeEntriesRepo({
+            findOne: sweptRepoFindOne(swept),
+            save: save as unknown as Repository<TimeEntry>['save'],
+          }),
+        });
+
+        await service.stop(
+          'org-1',
+          'user-1',
+          'device-1',
+          new Date(Date.now() - 60_000),
+        );
+
+        const saved = save.mock.calls[0][0];
+        expect(saved.reportedLateSeconds).toBeGreaterThanOrEqual(
+          SWEPT_AGO_MS / 1000 - 1,
         );
       });
 
@@ -1935,6 +2973,35 @@ describe('TimeEntriesService', () => {
       expect(update).toHaveBeenCalledTimes(2);
     });
 
+    it('records that the allowed-apps setting ended the entry', async () => {
+      const { dataSource, update } = makeDataSource();
+      const service = makeService({
+        timeEntriesRepo: makeTimeEntriesRepo({
+          find: jest.fn().mockResolvedValue([
+            {
+              id: 'entry-1',
+              source: TimeEntrySource.WEB,
+              membership: { allowedApps: null },
+            },
+          ]),
+        }),
+        organisationsRepo: {
+          findOne: jest.fn().mockResolvedValue({
+            settings: { allowedApps: 'desktop_only' },
+          }),
+        } as unknown as Repository<Organisation>,
+        dataSource,
+      });
+
+      await service.stopEntriesDisallowedByApps('org-1');
+
+      expect(update).toHaveBeenCalledWith(
+        TimeEntry,
+        expect.anything(),
+        expect.objectContaining({ stopReason: 'app_not_allowed' }),
+      );
+    });
+
     it('leaves a running agent timer alone under the same setting', async () => {
       const { dataSource, update } = makeDataSource();
       const service = makeService({
@@ -2139,6 +3206,43 @@ describe('TimeEntriesService', () => {
       expect(update).toHaveBeenCalledTimes(2);
     });
 
+    it('records that the limit ended the entry, and which one', async () => {
+      const { dataSource, update } = makeDataSource();
+      const service = makeService({
+        organisationsRepo: makeOrgRepo({ dailyLimitHours: 1 }),
+        timeEntriesRepo: makePollRepo(twoHoursToday),
+        dataSource,
+      });
+
+      await service.currentForAccount('org-1', 'user-1');
+
+      expect(update).toHaveBeenCalledWith(
+        TimeEntry,
+        expect.anything(),
+        expect.objectContaining({ stopReason: 'daily_limit' }),
+      );
+    });
+
+    // The web and the agent each poll every fifteen seconds; the limits,
+    // zone and week start all live on the one Organisation row.
+    it('reads the Organisation once per poll', async () => {
+      const { dataSource } = makeDataSource();
+      const organisationsRepo = makeOrgRepo({
+        dailyLimitHours: 8,
+        weeklyLimitHours: 40,
+      });
+      const findOne = jest.spyOn(organisationsRepo, 'findOne');
+      const service = makeService({
+        organisationsRepo,
+        timeEntriesRepo: makePollRepo(twoHoursToday),
+        dataSource,
+      });
+
+      await service.currentForAccount('org-1', 'user-1');
+
+      expect(findOne).toHaveBeenCalledTimes(1);
+    });
+
     it('reports nothing while the limit is not reached', async () => {
       const { dataSource, update } = makeDataSource();
       const service = makeService({
@@ -2161,6 +3265,165 @@ describe('TimeEntriesService', () => {
       });
 
       await expect(start(service)).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    describe('switching', () => {
+      // The web timer: on the web, `deviceId` is null.
+      const webTimer = {
+        id: 'web-timer',
+        membershipId: 'm-1',
+        deviceId: null,
+        projectId: 'project-1',
+        taskId: null,
+        startedAt: new Date(Date.now() - 60 * 1000),
+        endedAt: null,
+      } as unknown as TimeEntry;
+
+      /** `running` answers the running lookup; `worked` the limit's own,
+       * the only one that filters `startedAt`. */
+      function makeSwitchRepo(
+        running: TimeEntry[],
+        worked: Partial<TimeEntry>[] = [],
+      ) {
+        return makeTimeEntriesRepo({
+          find: jest.fn((options: { where?: Record<string, unknown> }) =>
+            Promise.resolve(
+              options.where && 'startedAt' in options.where ? worked : running,
+            ),
+          ),
+        });
+      }
+
+      function switchTo(
+        service: ReturnType<typeof makeService>,
+        projectId = 'project-1',
+        options: { startOperationId?: string } = {},
+      ) {
+        return service.switchTo(
+          'org-1',
+          'user-1',
+          projectId,
+          undefined,
+          TimeEntrySource.WEB,
+          null,
+          options,
+        );
+      }
+
+      it('refuses to start tracking on a day tracking is switched off', async () => {
+        const { dataSource, transaction } = makeDataSource();
+        const service = makeService({
+          organisationsRepo: makeOrgRepo({ trackingDisabledDays: [TODAY] }),
+          timeEntriesRepo: makeSwitchRepo([]),
+          dataSource,
+        });
+
+        await expect(switchTo(service)).rejects.toBeInstanceOf(
+          ForbiddenException,
+        );
+        expect(transaction).not.toHaveBeenCalled();
+      });
+
+      it('refuses a switch to another project once the daily limit is reached, leaving the timer running', async () => {
+        const { dataSource, transaction } = makeDataSource();
+        const service = makeService({
+          organisationsRepo: makeOrgRepo({ dailyLimitHours: 1 }),
+          timeEntriesRepo: makeSwitchRepo([webTimer], twoHoursToday),
+          dataSource,
+        });
+
+        await expect(switchTo(service, 'project-2')).rejects.toBeInstanceOf(
+          ForbiddenException,
+        );
+        expect(transaction).not.toHaveBeenCalled();
+      });
+
+      it('refuses once the weekly limit is reached', async () => {
+        const { dataSource, transaction } = makeDataSource();
+        const service = makeService({
+          organisationsRepo: makeOrgRepo({ weeklyLimitHours: 1 }),
+          timeEntriesRepo: makeSwitchRepo([webTimer], twoHoursToday),
+          dataSource,
+        });
+
+        await expect(switchTo(service, 'project-2')).rejects.toBeInstanceOf(
+          ForbiddenException,
+        );
+        expect(transaction).not.toHaveBeenCalled();
+      });
+
+      it('treats another Task on the same Project as new tracking', async () => {
+        const service = makeService({
+          organisationsRepo: makeOrgRepo({ trackingDisabledDays: [TODAY] }),
+          timeEntriesRepo: makeSwitchRepo([{ ...webTimer, taskId: 'task-1' }]),
+        });
+
+        await expect(switchTo(service)).rejects.toBeInstanceOf(
+          ForbiddenException,
+        );
+      });
+
+      it('lets this Device continue its own timer — the split the agent makes at midnight', async () => {
+        const { dataSource, transaction } = makeDataSource();
+        const service = makeService({
+          organisationsRepo: makeOrgRepo({ trackingDisabledDays: [TODAY] }),
+          timeEntriesRepo: makeSwitchRepo([webTimer]),
+          dataSource,
+        });
+
+        await switchTo(service);
+
+        expect(transaction).toHaveBeenCalled();
+      });
+
+      it('checks a switch that resumes a paused timer', async () => {
+        const service = makeService({
+          organisationsRepo: makeOrgRepo({ trackingDisabledDays: [TODAY] }),
+          timeEntriesRepo: makeSwitchRepo([webTimer]),
+          timeEntryPausesRepo: makeTimeEntryPausesRepo({
+            findOne: jest.fn().mockResolvedValue({
+              timeEntryId: 'web-timer',
+              pausedAt: new Date(),
+              resumedAt: null,
+            }),
+          }),
+        });
+
+        await expect(switchTo(service)).rejects.toBeInstanceOf(
+          ForbiddenException,
+        );
+      });
+
+      it('checks the same Project when it is running only on another Device', async () => {
+        const service = makeService({
+          organisationsRepo: makeOrgRepo({ trackingDisabledDays: [TODAY] }),
+          timeEntriesRepo: makeSwitchRepo([
+            { ...webTimer, deviceId: 'device-1' },
+          ]),
+        });
+
+        await expect(switchTo(service)).rejects.toBeInstanceOf(
+          ForbiddenException,
+        );
+      });
+
+      it('answers a replayed switch with what it wrote, even on a day tracking is off', async () => {
+        const { dataSource, transaction } = makeDataSource();
+        const service = makeService({
+          organisationsRepo: makeOrgRepo({ trackingDisabledDays: [TODAY] }),
+          timeEntriesRepo: makeTimeEntriesRepo({
+            findOne: jest.fn().mockResolvedValue({ ...webTimer }),
+          }),
+          dataSource,
+        });
+
+        const result = await switchTo(service, 'project-1', {
+          startOperationId: 'op-1',
+        });
+
+        expect(result.id).toBe('web-timer');
+        expect(transaction).not.toHaveBeenCalled();
+      });
     });
 
     describe('where the weekly limit counts from', () => {
@@ -2577,6 +3840,117 @@ describe('TimeEntriesService', () => {
         );
 
         expect(result.membershipId).toBe('m-2');
+      });
+
+      describe('a project manager who is a plain member', () => {
+        const projectManager = {
+          id: 'm-pm',
+          role: MembershipRole.MEMBER,
+          timesheetModifyTime: 'add_edit',
+        } as const;
+
+        /** The caller manages project-1; `rows` gives everyone else's. */
+        function projectMembershipsFor(rows: Record<string, string>) {
+          return makeProjectMembershipsRepo({
+            findOne: jest.fn((options: { where: { membershipId: string } }) => {
+              const id = options.where.membershipId;
+              if (id === 'm-pm') {
+                return Promise.resolve({ id: 'pm-pm', role: 'manager' });
+              }
+              return Promise.resolve(
+                rows[id] ? { id: `pm-${id}`, role: rows[id] } : null,
+              );
+            }),
+          });
+        }
+
+        function addFor(
+          target: { id: string; role: MembershipRole },
+          options: {
+            projectRoles?: Record<string, string>;
+            onProjectTeam?: boolean;
+          } = {},
+        ) {
+          const service = makeService({
+            membershipsRepo: makeMembershipsRepoFor(projectManager, target),
+            projectMembershipsRepo: projectMembershipsFor(
+              options.projectRoles ?? {},
+            ),
+            projectTeamsRepo: makeProjectTeamsRepo(
+              jest
+                .fn()
+                .mockResolvedValue(
+                  options.onProjectTeam ? { id: 'project-team-1' } : null,
+                ),
+            ),
+          });
+          return service.createManual('org-1', 'user-1', 'project-1', {
+            membershipId: target.id,
+            startedAt: '2026-01-01T09:00:00.000Z',
+            endedAt: '2026-01-01T10:00:00.000Z',
+          });
+        }
+
+        // The ticket's case: an admin may track on any Project, which used
+        // to be all it took — even with no connection to this one.
+        it("can't add time to an org admin's timesheet", async () => {
+          await expect(
+            addFor({ id: 'm-admin', role: MembershipRole.ADMIN }),
+          ).rejects.toBeInstanceOf(ForbiddenException);
+        });
+
+        it("can't add time to an org manager's timesheet, even one on the project", async () => {
+          await expect(
+            addFor(
+              { id: 'm-manager', role: MembershipRole.MANAGER },
+              { projectRoles: { 'm-manager': 'member' } },
+            ),
+          ).rejects.toBeInstanceOf(ForbiddenException);
+        });
+
+        it("can't add time for a member who isn't on the project", async () => {
+          await expect(
+            addFor({ id: 'm-elsewhere', role: MembershipRole.MEMBER }),
+          ).rejects.toBeInstanceOf(ForbiddenException);
+        });
+
+        it('can add time for a member on the project through a team', async () => {
+          const result = await addFor(
+            { id: 'm-team', role: MembershipRole.MEMBER },
+            { onProjectTeam: true },
+          );
+
+          expect(result.membershipId).toBe('m-team');
+        });
+      });
+
+      // Holding both reaches keeps both: managing a Project must not narrow
+      // what an admin could already do.
+      it('lets an admin who also manages the project add time for another admin', async () => {
+        const service = makeService({
+          membershipsRepo: makeMembershipsRepoFor(
+            { id: 'm-admin', role: MembershipRole.ADMIN },
+            { id: 'm-admin-2', role: MembershipRole.ADMIN } as never,
+          ),
+          projectMembershipsRepo: makeProjectMembershipsRepo({
+            findOne: jest
+              .fn()
+              .mockResolvedValue({ id: 'pm-1', role: 'manager' }),
+          }),
+        });
+
+        const result = await service.createManual(
+          'org-1',
+          'admin-1',
+          'project-1',
+          {
+            membershipId: 'm-admin-2',
+            startedAt: '2026-01-01T09:00:00.000Z',
+            endedAt: '2026-01-01T10:00:00.000Z',
+          },
+        );
+
+        expect(result.membershipId).toBe('m-admin-2');
       });
 
       // How an admin fills an untracked gap on a member's timesheet: the
@@ -3215,6 +4589,160 @@ describe('TimeEntriesService', () => {
       ).rejects.toBeInstanceOf(ConflictException);
     });
 
+    describe('start time of a running entry', () => {
+      const ownRunning = { ...runningEntry, membershipId: 'm-admin' };
+
+      it('moves the start earlier and keeps the timer running, with an audit row', async () => {
+        const timeEntriesRepo = makeTimeEntriesRepo({
+          findOne: findEntryThenNoOverlap({ ...ownRunning }),
+        });
+        const { auditLogService, record } = makeAuditLogService();
+        const service = makeService({
+          timeEntriesRepo,
+          auditLogService,
+          membershipsRepo: makeAdminMembershipsRepo(),
+        });
+        const earlier = '2026-01-01T07:30:00.000Z';
+
+        const result = await service.update(
+          'org-1',
+          'admin-1',
+          'entry-running',
+          { startedAt: earlier },
+        );
+
+        expect(result.startedAt).toEqual(new Date(earlier));
+        expect(result.endedAt).toBeNull();
+        const call = record.mock.calls[0] as [
+          unknown,
+          { action: string; metadata: { changed: Record<string, unknown> } },
+        ];
+        expect(call[1].action).toBe('time_entry.updated');
+        expect(call[1].metadata.changed).toHaveProperty('startedAt');
+        expect(call[1].metadata.changed).not.toHaveProperty('endedAt');
+      });
+
+      it('checks the new span against other entries up to now', async () => {
+        const findOne = findEntryThenNoOverlap({ ...ownRunning });
+        const service = makeService({
+          timeEntriesRepo: makeTimeEntriesRepo({ findOne }),
+          membershipsRepo: makeAdminMembershipsRepo(),
+        });
+        const before = Date.now();
+
+        await service.update('org-1', 'admin-1', 'entry-running', {
+          startedAt: '2026-01-01T07:30:00.000Z',
+        });
+
+        const overlapQuery = findOne.mock.calls[1] as [
+          {
+            where: {
+              startedAt: FindOperator<Date>;
+              id: FindOperator<string>;
+            }[];
+          },
+        ];
+        const [closed] = overlapQuery[0].where;
+        expect(closed.id).toEqual(Not('entry-running'));
+        // The span runs to "now", since the entry has no end yet.
+        expect(closed.startedAt.value.getTime()).toBeGreaterThanOrEqual(before);
+      });
+
+      it('refuses a start that overlaps another entry', async () => {
+        const timeEntriesRepo = makeTimeEntriesRepo({
+          findOne: jest
+            .fn()
+            .mockResolvedValueOnce({ ...ownRunning })
+            .mockResolvedValue({ id: 'entry-earlier' }),
+        });
+        const service = makeService({
+          timeEntriesRepo,
+          membershipsRepo: makeAdminMembershipsRepo(),
+        });
+
+        await expect(
+          service.update('org-1', 'admin-1', 'entry-running', {
+            startedAt: '2026-01-01T07:30:00.000Z',
+          }),
+        ).rejects.toThrow(/overlap/);
+      });
+
+      // The entries it runs into are finished, but this one is running: a
+      // merge can't be offered, since merging needs an end on every piece.
+      it('never offers a merge when moving a running start over another entry', async () => {
+        const finished = {
+          id: 'entry-earlier',
+          startedAt: new Date('2026-01-01T07:00:00Z'),
+          endedAt: new Date('2026-01-01T08:00:00Z'),
+        };
+        const timeEntriesRepo = makeTimeEntriesRepo({
+          findOne: jest
+            .fn()
+            .mockResolvedValueOnce({ ...ownRunning })
+            .mockResolvedValue(finished),
+          find: jest.fn().mockResolvedValue([finished]),
+        });
+        const service = makeService({
+          timeEntriesRepo,
+          membershipsRepo: makeAdminMembershipsRepo(),
+        });
+
+        const error = (await service
+          .update('org-1', 'admin-1', 'entry-running', {
+            startedAt: '2026-01-01T07:30:00.000Z',
+          })
+          .catch((caught: unknown) => caught)) as ConflictException;
+
+        expect(error).toBeInstanceOf(ConflictException);
+        expect(error.getResponse()).toMatchObject({
+          canMerge: false,
+          overlaps: [{ id: 'entry-earlier' }],
+        });
+      });
+
+      it('refuses a start later than the first pause', async () => {
+        const timeEntryPausesRepo = makeTimeEntryPausesRepo({
+          findOne: jest.fn().mockResolvedValue({
+            id: 'pause-1',
+            timeEntryId: 'entry-running',
+            pausedAt: new Date('2026-01-01T10:00:00Z'),
+            resumedAt: new Date('2026-01-01T10:15:00Z'),
+          }),
+        });
+        const service = makeService({
+          timeEntriesRepo: makeTimeEntriesRepo({
+            findOne: findEntryThenNoOverlap({ ...ownRunning }),
+          }),
+          timeEntryPausesRepo,
+          membershipsRepo: makeAdminMembershipsRepo(),
+        });
+
+        await expect(
+          service.update('org-1', 'admin-1', 'entry-running', {
+            startedAt: '2026-01-01T10:30:00.000Z',
+          }),
+        ).rejects.toThrow(
+          'Start time must be before this timer was first paused.',
+        );
+      });
+
+      it('skips the start checks when only the project changes', async () => {
+        const findOne = findEntryThenNoOverlap({ ...ownRunning });
+        const service = makeService({
+          timeEntriesRepo: makeTimeEntriesRepo({ findOne }),
+          membershipsRepo: makeAdminMembershipsRepo(),
+        });
+
+        await service.update('org-1', 'admin-1', 'entry-running', {
+          projectId: 'project-2',
+          startedAt: ownRunning.startedAt.toISOString(),
+        });
+
+        // Only the entry lookup itself: no overlap query.
+        expect(findOne).toHaveBeenCalledTimes(1);
+      });
+    });
+
     it('throws when the entry does not exist', async () => {
       const service = makeService({
         membershipsRepo: makeAdminMembershipsRepo(),
@@ -3317,6 +4845,44 @@ describe('TimeEntriesService', () => {
       return { service, ...dataSourceParts, ...auditParts };
     }
 
+    // The tapped stop now ends the second half; the start stays put.
+    it('hands the stop location to the second half (ADR-0042)', async () => {
+      const { service, manager, managerSave } = makeSplitService({
+        entry: {
+          startLatitude: 1,
+          startLongitude: 2,
+          startAccuracyMeters: 3,
+          startJobSiteName: 'Office',
+          stopLatitude: 4,
+          stopLongitude: 5,
+          stopAccuracyMeters: 6,
+          stopJobSiteName: 'Yard',
+        },
+      });
+
+      await service.split('org-1', 'admin-1', 'entry-done', {
+        at: '2026-01-01T10:00:00.000Z',
+      });
+
+      const [, secondHalf] = (manager.create as jest.Mock).mock.calls[0] as [
+        unknown,
+        Partial<TimeEntry>,
+      ];
+      expect(secondHalf).toMatchObject({
+        stopLatitude: 4,
+        stopJobSiteName: 'Yard',
+      });
+      expect(secondHalf).not.toHaveProperty('startLatitude');
+      const firstHalf = (managerSave.mock.calls as unknown[][])
+        .map((call) => call[0] as Partial<TimeEntry>)
+        .find((saved) => saved.id === 'entry-done');
+      expect(firstHalf).toMatchObject({
+        startJobSiteName: 'Office',
+        stopLatitude: null,
+        stopJobSiteName: null,
+      });
+    });
+
     it('shortens the original to the split point and opens a second half', async () => {
       const { service } = makeSplitService();
 
@@ -3348,6 +4914,24 @@ describe('TimeEntriesService', () => {
         taskId: 'task-9',
         source: TimeEntrySource.AGENT,
         deviceId: 'device-1',
+      });
+    });
+
+    // Cutting an entry must not clear what the timesheet says about how
+    // late its time reached the server.
+    it('carries the reported-late tag onto the second half', async () => {
+      const { service, manager } = makeSplitService({
+        entry: { reportedLateSeconds: 3 * 60 * 60 },
+      });
+
+      await service.split('org-1', 'admin-1', 'entry-done', {
+        at: '2026-01-01T10:00:00.000Z',
+      });
+
+      const createCalls = (manager.create as jest.Mock).mock
+        .calls as unknown[][];
+      expect(createCalls[0][1]).toMatchObject({
+        reportedLateSeconds: 3 * 60 * 60,
       });
     });
 
@@ -3845,6 +5429,23 @@ describe('TimeEntriesService', () => {
   });
 
   describe('pause', () => {
+    it('records why the Device paused it, as a stop does', async () => {
+      const save = jest.fn((entry: unknown) => Promise.resolve(entry));
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest.fn().mockResolvedValue({ ...runningEntry }),
+        save,
+      });
+      const service = makeService({ timeEntriesRepo });
+
+      await service.pause('org-1', 'user-1', 'device-1', {
+        stopReason: 'shutdown',
+      });
+
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({ stopReason: 'shutdown' }),
+      );
+    });
+
     // A Time entry is one unbroken span now: pausing ends it, and pressing
     // play starts another. The hole-in-an-entry model made Duration
     // disagree with the Start-End shown beside it.
@@ -3966,6 +5567,94 @@ describe('TimeEntriesService', () => {
   });
 
   describe('list', () => {
+    it('says where a phone was at the start and stop, or null (ADR-0042)', async () => {
+      const entry = {
+        id: 'entry-phone',
+        membershipId: 'm-1',
+        projectId: null,
+        taskId: null,
+        startedAt: new Date('2026-01-01T09:00:00Z'),
+        endedAt: new Date('2026-01-01T10:00:00Z'),
+        source: TimeEntrySource.AGENT,
+        deviceId: 'device-1',
+        startLatitude: -18.9,
+        startLongitude: 47.5,
+        startAccuracyMeters: 12,
+        startJobSiteName: 'Office',
+        stopLatitude: null,
+        stopLongitude: null,
+        stopAccuracyMeters: null,
+        stopJobSiteName: null,
+      } as unknown as TimeEntry;
+      const service = makeService({
+        timeEntriesRepo: makeTimeEntriesRepo({
+          find: jest.fn().mockResolvedValue([entry]),
+        }),
+      });
+
+      const [listed] = await service.list('org-1', 'user-1');
+
+      expect(listed.startLocation).toEqual({
+        latitude: -18.9,
+        longitude: 47.5,
+        accuracyMeters: 12,
+        jobSiteName: 'Office',
+      });
+      expect(listed.stopLocation).toBeNull();
+    });
+
+    /**
+     * A web timer Hi Day stopped because its page stopped checking in says
+     * so, so the person can see why it ended — in the page's words, not a
+     * Device's.
+     */
+    it('says which web entries Hi Day stopped after losing contact', async () => {
+      const ended = {
+        membershipId: 'm-1',
+        projectId: null,
+        taskId: null,
+        startedAt: new Date('2026-01-01T09:00:00Z'),
+        endedAt: new Date('2026-01-01T10:00:00Z'),
+        closedAsAbandoned: true,
+      };
+      const entries = [
+        {
+          ...ended,
+          id: 'web-cut',
+          source: TimeEntrySource.WEB,
+          deviceId: null,
+        },
+        {
+          ...ended,
+          id: 'web-stopped',
+          source: TimeEntrySource.WEB,
+          deviceId: null,
+          closedAsAbandoned: false,
+        },
+        {
+          ...ended,
+          id: 'desktop-cut',
+          source: TimeEntrySource.AGENT,
+          deviceId: 'device-1',
+        },
+      ] as unknown as TimeEntry[];
+      const service = makeService({
+        timeEntriesRepo: makeTimeEntriesRepo({
+          find: jest.fn().mockResolvedValue(entries),
+        }),
+      });
+
+      const listed = await service.list('org-1', 'user-1');
+
+      expect(
+        Object.fromEntries(listed.map((item) => [item.id, item.stopReason])),
+      ).toEqual({
+        'web-cut': 'page_no_contact',
+        'web-stopped': null,
+        'desktop-cut': 'no_contact',
+      });
+    });
+
     it('resolves project/task names and computes duration for a completed entry', async () => {
       const completedEntry = {
         id: 'entry-done',
@@ -4152,6 +5841,116 @@ describe('TimeEntriesService', () => {
 
       const call = find.mock.calls[0] as [{ where: Record<string, unknown> }];
       expect(call[0].where).not.toHaveProperty('startedAt');
+    });
+
+    describe('paging', () => {
+      // `count` entries one minute apart, newest first, as the query orders
+      // them.
+      function rows(count: number, offset = 0): TimeEntry[] {
+        return Array.from({ length: count }, (_, i) => {
+          const n = offset + i;
+          return {
+            id: `entry-${String(n).padStart(4, '0')}`,
+            membershipId: 'm-1',
+            projectId: null,
+            taskId: null,
+            startedAt: new Date(Date.UTC(2026, 0, 31, 0, -n)),
+            endedAt: new Date(Date.UTC(2026, 0, 31, 0, -n, 30)),
+            source: TimeEntrySource.AGENT,
+            deviceId: null,
+            project: null,
+            task: null,
+          } as unknown as TimeEntry;
+        });
+      }
+
+      it('returns one page and a cursor at its oldest entry when more remain', async () => {
+        const all = rows(201);
+        const find = jest.fn().mockResolvedValue(all);
+        const service = makeService({
+          timeEntriesRepo: makeTimeEntriesRepo({ find }),
+        });
+
+        const page = await service.listPage('org-1', 'user-1');
+
+        expect(page.entries).toHaveLength(200);
+        expect(page.nextCursor).toEqual({
+          startedAt: all[199].startedAt,
+          id: all[199].id,
+        });
+        const call = find.mock.calls[0] as [{ take: number; order: unknown }];
+        expect(call[0].take).toBe(201);
+        expect(call[0].order).toEqual({ startedAt: 'DESC', id: 'DESC' });
+      });
+
+      it('returns no cursor on the last page', async () => {
+        const service = makeService({
+          timeEntriesRepo: makeTimeEntriesRepo({
+            find: jest.fn().mockResolvedValue(rows(200)),
+          }),
+        });
+
+        const page = await service.listPage('org-1', 'user-1');
+
+        expect(page.entries).toHaveLength(200);
+        expect(page.nextCursor).toBeNull();
+      });
+
+      it('starts strictly after the cursor, breaking startedAt ties by id', async () => {
+        const find = jest.fn().mockResolvedValue([]);
+        const service = makeService({
+          timeEntriesRepo: makeTimeEntriesRepo({ find }),
+        });
+        const cursor = {
+          startedAt: new Date('2026-01-15T09:00:00.000Z'),
+          id: 'entry-0100',
+        };
+
+        await service.listPage(
+          'org-1',
+          'user-1',
+          undefined,
+          undefined,
+          undefined,
+          cursor,
+        );
+
+        const call = find.mock.calls[0] as [
+          { where: Record<string, FindOperator<unknown>>[] },
+        ];
+        const [older, tied] = call[0].where;
+        expect(older.startedAt.type).toBe('lessThan');
+        expect(older.startedAt.value).toEqual(cursor.startedAt);
+        expect(tied.startedAt.type).toBe('equal');
+        expect(tied.startedAt.value).toEqual(cursor.startedAt);
+        expect(tied.id.type).toBe('lessThan');
+        expect(tied.id.value).toBe('entry-0100');
+      });
+
+      it('listAllInRange follows every page, so no entry beyond the first 200 is lost', async () => {
+        const all = rows(450);
+        const find = jest
+          .fn()
+          .mockResolvedValueOnce(all.slice(0, 201))
+          .mockResolvedValueOnce(all.slice(200, 401))
+          .mockResolvedValueOnce(all.slice(400));
+        const service = makeService({
+          timeEntriesRepo: makeTimeEntriesRepo({ find }),
+        });
+
+        const entries = await service.listAllInRange(
+          'org-1',
+          'user-1',
+          undefined,
+          new Date('2026-01-01T00:00:00.000Z'),
+          new Date('2026-01-31T23:59:59.999Z'),
+        );
+
+        expect(find).toHaveBeenCalledTimes(3);
+        expect(entries.map((entry) => entry.id)).toEqual(
+          all.map((entry) => entry.id),
+        );
+      });
     });
 
     it('marks canEdit false for a plain member viewing their own entries', async () => {
@@ -4455,6 +6254,35 @@ describe('TimeEntriesService', () => {
       return service.list('org-1', 'user-1');
     }
 
+    it('lists why the Device ended an entry', async () => {
+      const result = await listWith([], {
+        stopReason: 'sleep',
+      });
+
+      expect(result[0].stopReason).toBe('sleep');
+    });
+
+    it('lists an entry the server closed for want of contact as such', async () => {
+      // The sweeper ends an entry whose Device went quiet; nobody sent a
+      // stop, so this is the only way that reason reaches the timesheet.
+      const result = await listWith([], {
+        stopReason: null,
+        closedAsAbandoned: true,
+        deviceId: 'device-1',
+      });
+
+      expect(result[0].stopReason).toBe('no_contact');
+    });
+
+    it('lists no reason for an entry the person stopped', async () => {
+      const result = await listWith([], {
+        stopReason: null,
+        closedAsAbandoned: false,
+      });
+
+      expect(result[0].stopReason).toBeNull();
+    });
+
     it('averages the samples covering an entry', async () => {
       const result = await listWith(
         [
@@ -4480,6 +6308,43 @@ describe('TimeEntriesService', () => {
 
       // 30 min at 0% and 30 min at 100%, not 90 min at 0% and 30 at 100%.
       expect(result[0].activePercentage).toBe(50);
+    });
+
+    it('adds up the keystrokes, clicks and movement inside the entry', async () => {
+      const result = await listWith(
+        [
+          {
+            ...makeSample('2026-01-05T08:50:00Z', '2026-01-05T09:10:00Z', 50),
+            keystrokes: 200,
+            mouseClicks: 20,
+            mouseMovement: 4000,
+          },
+          {
+            ...makeSample('2026-01-05T09:10:00Z', '2026-01-05T09:20:00Z', 50),
+            keystrokes: 30,
+            mouseClicks: 3,
+            mouseMovement: 600,
+          },
+        ],
+        {},
+      );
+
+      // Half of the first sample falls inside the entry, all of the second.
+      expect(result[0].inputCounts).toEqual({
+        keystrokes: 130,
+        mouseClicks: 13,
+        mouseMovement: 2600,
+      });
+    });
+
+    it('reports counts as null, not 0, when the agent could not count them', async () => {
+      const result = await listWith(
+        [makeSample('2026-01-05T09:00:00Z', '2026-01-05T09:10:00Z', 70)],
+        {},
+      );
+
+      expect(result[0].activePercentage).toBe(70);
+      expect(result[0].inputCounts).toBeNull();
     });
 
     // Null, not 0 — "nothing was measured" is a different claim from "they
@@ -4819,6 +6684,38 @@ describe('TimeEntriesService', () => {
 
       expect(tx.deleted).toEqual([{ id: 'entry-abandoned' }]);
       expect(tx.saved.endedAt).toBeNull();
+    });
+
+    /**
+     * A phone goes quiet as soon as it is pocketed — iOS and Android suspend
+     * the app — while its person keeps working, so its silence can't be read
+     * as having stopped. Only desktop Devices are swept.
+     */
+    it('leaves timers on phones running however long they have been quiet', async () => {
+      const andWhere = jest.fn().mockReturnThis();
+      const repo = makeTimeEntriesRepo({
+        createQueryBuilder: jest.fn(() => ({
+          innerJoin: jest.fn().mockReturnThis(),
+          where: jest.fn().mockReturnThis(),
+          andWhere,
+          select: jest.fn().mockReturnThis(),
+          addSelect: jest.fn().mockReturnThis(),
+          take: jest.fn().mockReturnThis(),
+          getRawAndEntities: jest
+            .fn()
+            .mockResolvedValue({ entities: [], raw: [] }),
+        })),
+      } as unknown as Partial<Repository<TimeEntry>>);
+      const service = makeService({ timeEntriesRepo: repo });
+
+      await service.closeEntriesFromDevicesThatWentAway(
+        new Date('2026-10-09T06:51:00.000Z'),
+      );
+
+      expect(andWhere).toHaveBeenCalledWith(
+        'device.platform NOT IN (:...mobilePlatforms)',
+        { mobilePlatforms: ['ios', 'android'] },
+      );
     });
 
     /**
@@ -5249,6 +7146,70 @@ describe('TimeEntriesService', () => {
       expect(next.startedAt.toISOString()).toBe('2026-01-05T21:00:00.000Z');
     });
 
+    it("splits a west-of-UTC organisation's timer at its own midnight, not the next UTC one", async () => {
+      // 01:00 on Tue 17 Nov in Los Angeles — UTC's midnight was 9 hours ago.
+      jest.useFakeTimers().setSystemTime(new Date('2026-11-17T09:00:00.000Z'));
+      const original = makeRunningEntry({
+        id: 'entry-orig',
+        // 21:00 on Mon 16 Nov in LA, after UTC's midnight: the old single
+        // UTC cut-off never selected it until the next UTC midnight.
+        startedAt: new Date('2026-11-17T05:00:00.000Z'),
+      });
+      const fake = makeFakeDataSource([original]);
+      const find = jest.fn().mockResolvedValue([original]);
+      const service = makeService({
+        timeEntriesRepo: makeTimeEntriesRepo({ find }),
+        organisationsRepo: makeOrganisationsRepo('America/Los_Angeles'),
+        dataSource: fake.dataSource,
+      });
+
+      await service.splitRunningEntriesAcrossDayBoundary();
+
+      // Oldest first, so a batch is never spent on entries that aren't due.
+      expect(splitCutOffs(find)).toEqual(['2026-11-17T08:00:00.000Z']);
+      expect(fake.entries.get('entry-orig')!.endedAt).toEqual(
+        new Date('2026-11-17T08:00:00.000Z'),
+      );
+    });
+
+    it('selects each timezone against its own midnight', async () => {
+      // 22:00 UTC: already Tuesday in Nairobi, still Monday in UTC and LA.
+      jest.useFakeTimers().setSystemTime(new Date('2026-11-16T22:00:00.000Z'));
+      const find = jest.fn().mockResolvedValue([]);
+      const service = makeService({
+        timeEntriesRepo: makeTimeEntriesRepo({ find }),
+        organisationsRepo: makeZonesRepo([
+          'Africa/Nairobi',
+          'UTC',
+          'America/Los_Angeles',
+        ]),
+      });
+
+      await service.splitRunningEntriesAcrossDayBoundary();
+
+      expect(splitCutOffs(find)).toEqual([
+        '2026-11-16T21:00:00.000Z',
+        '2026-11-16T00:00:00.000Z',
+        '2026-11-16T08:00:00.000Z',
+      ]);
+    });
+
+    it("falls back to UTC for a timezone Intl can't read, without stopping the others", async () => {
+      jest.useFakeTimers().setSystemTime(new Date('2026-11-17T10:00:00.000Z'));
+      const find = jest.fn().mockResolvedValue([]);
+      const service = makeService({
+        timeEntriesRepo: makeTimeEntriesRepo({ find }),
+        organisationsRepo: makeZonesRepo(['Not/AZone', 'Africa/Nairobi']),
+      });
+
+      await service.splitRunningEntriesAcrossDayBoundary();
+
+      expect(splitCutOffs(find)).toEqual([
+        '2026-11-17T00:00:00.000Z',
+        '2026-11-16T21:00:00.000Z',
+      ]);
+    });
+
     // Pausing ends an entry now, so no open pause can reach midnight. The
     // splitter used to close one at the boundary and open another on the
     // new entry, which manufactured rows holding nothing but a pause.
@@ -5318,6 +7279,439 @@ describe('TimeEntriesService', () => {
       expect(fake.entries.size).toBe(1);
       const entry = fake.entries.get('entry-today')!;
       expect(entry.endedAt).toBeNull();
+    });
+  });
+
+  describe('overlaps and merging', () => {
+    const at = (hhmm: string) => new Date(`2026-01-01T${hhmm}:00.000Z`);
+
+    function adminMemberships() {
+      return makeMembershipsRepo({
+        findOne: jest.fn().mockResolvedValue({
+          id: 'm-admin',
+          role: MembershipRole.ADMIN,
+          timesheetModifyTime: 'add_edit',
+        }),
+      });
+    }
+
+    // A desktop entry 10:00–11:00 with a 10:20–10:30 break.
+    const tracked = {
+      id: 'entry-tracked',
+      membershipId: 'm-admin',
+      projectId: 'project-1',
+      taskId: null,
+      startedAt: at('10:00'),
+      endedAt: at('11:00'),
+      source: TimeEntrySource.AGENT,
+      deviceId: 'device-a',
+      project: { name: 'Website' },
+    } as unknown as TimeEntry;
+    const trackedBreak = {
+      id: 'pause-1',
+      timeEntryId: 'entry-tracked',
+      pausedAt: at('10:20'),
+      resumedAt: at('10:30'),
+    } as TimeEntryPause;
+
+    function setup(clash: TimeEntry = tracked) {
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest
+          .fn()
+          .mockResolvedValueOnce(clash)
+          .mockResolvedValue({ ...clash }),
+        // The full clash list, then nothing more for the grown span to reach.
+        find: jest.fn().mockResolvedValueOnce([clash]).mockResolvedValue([]),
+      });
+      const timeEntryPausesRepo = makeTimeEntryPausesRepo({
+        find: jest.fn().mockResolvedValue([trackedBreak]),
+      });
+      const data = makeDataSource();
+      const audit = makeAuditLogService();
+      const service = makeService({
+        membershipsRepo: adminMemberships(),
+        timeEntriesRepo,
+        timeEntryPausesRepo,
+        dataSource: data.dataSource,
+        auditLogService: audit.auditLogService,
+      });
+      return { service, ...data, ...audit };
+    }
+
+    const manualOverTracked = {
+      startedAt: at('09:00').toISOString(),
+      endedAt: at('10:15').toISOString(),
+    };
+
+    it('names the overlapping entries and offers a merge when refusing', async () => {
+      const { service } = setup();
+
+      const error = (await service
+        .createManual('org-1', 'user-1', 'project-1', manualOverTracked)
+        .catch((caught: unknown) => caught)) as ConflictException;
+
+      expect(error).toBeInstanceOf(ConflictException);
+      expect(error.message).toContain('overlap');
+      expect(error.getResponse()).toMatchObject({
+        canMerge: true,
+        overlaps: [
+          {
+            id: 'entry-tracked',
+            projectName: 'Website',
+            startedAt: at('10:00'),
+            endedAt: at('11:00'),
+          },
+        ],
+      });
+    });
+
+    it('does not offer a merge when an overlapping entry is still running', async () => {
+      const { service } = setup({ ...tracked, endedAt: null });
+
+      const error = (await service
+        .createManual('org-1', 'user-1', 'project-1', manualOverTracked)
+        .catch((caught: unknown) => caught)) as ConflictException;
+
+      expect(error.getResponse()).toMatchObject({ canMerge: false });
+    });
+
+    it('merges added time into the tracked entry, counting shared time once', async () => {
+      const { service, update, managerSave, remove, record } = setup();
+
+      await service.createManual('org-1', 'user-1', 'project-1', {
+        ...manualOverTracked,
+        merge: true,
+      });
+
+      // The tracked row survives, stretched over both, on the chosen project.
+      expect(update).toHaveBeenCalledWith(
+        TimeEntry,
+        { id: 'entry-tracked' },
+        {
+          startedAt: at('09:00'),
+          endedAt: at('11:00'),
+          projectId: 'project-1',
+          taskId: null,
+        },
+      );
+      // The old pauses go; the only gap nobody worked is the 10:20 break.
+      const deletedTargets = (remove.mock.calls as [unknown][]).map(
+        ([target]) => target,
+      );
+      expect(deletedTargets).toContain(TimeEntryPause);
+      const pausesSaved = managerSave.mock.calls
+        .map(([saved]) => saved as unknown as Partial<TimeEntryPause>)
+        .filter((saved) => 'pausedAt' in saved);
+      expect(pausesSaved).toEqual([
+        expect.objectContaining({
+          timeEntryId: 'entry-tracked',
+          pausedAt: at('10:20'),
+          resumedAt: at('10:30'),
+        }),
+      ]);
+      // 09:00–10:20 plus 10:30–11:00 worked now, against 50 minutes before.
+      const call = record.mock.calls[0] as [
+        unknown,
+        { action: string; metadata: Record<string, unknown> },
+      ];
+      expect(call[1].action).toBe('time_entry.merged');
+      expect(call[1].metadata).toMatchObject({
+        timeEntryId: 'entry-tracked',
+        mergedTimeEntryIds: [],
+        addedSeconds: 60 * 60,
+        origin: 'add',
+      });
+    });
+
+    it('keeps the reported-late tag of an entry merged into', async () => {
+      const { service, update } = setup({
+        ...tracked,
+        reportedLateSeconds: 7200,
+      });
+
+      await service.createManual('org-1', 'user-1', 'project-1', {
+        ...manualOverTracked,
+        merge: true,
+      });
+
+      expect(update).toHaveBeenCalledWith(
+        TimeEntry,
+        { id: 'entry-tracked' },
+        expect.objectContaining({ reportedLateSeconds: 7200 }),
+      );
+    });
+
+    it('refuses to merge into an entry that is still running', async () => {
+      const { service } = setup({ ...tracked, endedAt: null });
+
+      await expect(
+        service.createManual('org-1', 'user-1', 'project-1', {
+          ...manualOverTracked,
+          merge: true,
+        }),
+      ).rejects.toThrow(/still running/);
+    });
+
+    it('merges an edited entry and deletes the pieces that are not kept', async () => {
+      // A manual entry edited to run over the tracked one: the tracked row
+      // survives and the manual one goes.
+      const manualEntry = {
+        id: 'entry-manual',
+        membershipId: 'm-admin',
+        projectId: 'project-1',
+        taskId: null,
+        startedAt: at('08:00'),
+        endedAt: at('09:00'),
+        source: TimeEntrySource.MANUAL,
+        deviceId: null,
+      } as TimeEntry;
+      const timeEntriesRepo = makeTimeEntriesRepo({
+        findOne: jest
+          .fn()
+          .mockResolvedValueOnce(manualEntry)
+          .mockResolvedValueOnce(tracked)
+          .mockResolvedValue({ ...tracked }),
+        find: jest.fn().mockResolvedValueOnce([tracked]).mockResolvedValue([]),
+      });
+      const data = makeDataSource();
+      const service = makeService({
+        membershipsRepo: adminMemberships(),
+        timeEntriesRepo,
+        dataSource: data.dataSource,
+      });
+
+      await service.update('org-1', 'admin-1', 'entry-manual', {
+        endedAt: at('10:30').toISOString(),
+        merge: true,
+      });
+
+      const deleted = data.remove.mock.calls.find(
+        ([target]) => target === TimeEntry,
+      ) as [unknown, { id: FindOperator<string[]> }];
+      expect(deleted[1].id.value).toEqual(['entry-manual']);
+      expect(data.update).toHaveBeenCalledWith(
+        TimeEntry,
+        { id: 'entry-tracked' },
+        expect.objectContaining({
+          startedAt: at('08:00'),
+          endedAt: at('11:00'),
+        }),
+      );
+    });
+  });
+
+  describe('cutRange', () => {
+    const at = (hhmm: string) => new Date(`2026-01-01T${hhmm}:00.000Z`);
+    const entry = {
+      id: 'entry-done',
+      membershipId: 'm-other',
+      projectId: 'project-1',
+      taskId: 'task-9',
+      startedAt: at('09:00'),
+      endedAt: at('17:00'),
+      source: TimeEntrySource.AGENT,
+      deviceId: 'device-1',
+    } as TimeEntry;
+
+    function setup(
+      overrides: { entry?: Partial<TimeEntry>; requireReason?: boolean } = {},
+    ) {
+      const data = makeDataSource();
+      let pieces = 0;
+      data.managerSave.mockImplementation((input: Partial<TimeEntry>) =>
+        Promise.resolve({
+          id: input.id ?? `piece-${++pieces}`,
+          ...input,
+        } as TimeEntry),
+      );
+      const audit = makeAuditLogService();
+      const cleanup = makeCaptureCleanup();
+      const service = makeService({
+        timeEntriesRepo: makeTimeEntriesRepo({
+          findOne: jest
+            .fn()
+            .mockResolvedValue({ ...entry, ...overrides.entry }),
+        }),
+        organisationsRepo: makeOrganisationsRepo(
+          'UTC',
+          'off',
+          overrides.requireReason ?? false,
+        ),
+        membershipsRepo: makeMembershipsRepo({
+          findOne: jest.fn().mockResolvedValue({
+            id: 'm-admin',
+            role: MembershipRole.ADMIN,
+            timesheetModifyTime: 'add_edit',
+          }),
+        }),
+        dataSource: data.dataSource,
+        auditLogService: audit.auditLogService,
+        captureCleanup: cleanup.captureCleanup,
+      });
+      return { service, ...data, ...audit, ...cleanup };
+    }
+
+    const spans = (entries: { startedAt: Date; endedAt: Date | null }[]) =>
+      entries.map((piece) => [
+        piece.startedAt.toISOString().slice(11, 16),
+        piece.endedAt?.toISOString().slice(11, 16),
+      ]);
+
+    it("gives the stop's location to whichever piece still ends at the tapped stop (ADR-0042)", async () => {
+      const { service, managerSave } = setup({
+        entry: { stopLatitude: 4, stopLongitude: 5, stopAccuracyMeters: 6 },
+      });
+
+      await service.cutRange('org-1', 'admin-1', 'entry-done', {
+        from: at('12:00').toISOString(),
+        to: at('13:00').toISOString(),
+        mode: 'split',
+      });
+
+      // The last save of each row is how it was left.
+      const rows = new Map<string, Partial<TimeEntry>>();
+      for (const [row] of managerSave.mock.calls as [Partial<TimeEntry>][]) {
+        rows.set(row.id ?? `new-${rows.size}`, { ...row });
+      }
+      const pieces = [...rows.values()];
+      const endsAtStop = pieces.filter(
+        (piece) => piece.endedAt?.getTime() === at('17:00').getTime(),
+      );
+      expect(endsAtStop).toHaveLength(1);
+      expect(endsAtStop[0].stopLatitude).toBe(4);
+      for (const piece of pieces) {
+        if (piece !== endsAtStop[0]) {
+          expect(piece.stopLatitude ?? null).toBeNull();
+        }
+      }
+    });
+
+    it('removes the range and keeps the time either side as two entries', async () => {
+      const { service, remove, pruneUncovered, record } = setup();
+
+      const { entries } = await service.cutRange(
+        'org-1',
+        'admin-1',
+        'entry-done',
+        {
+          from: at('12:00').toISOString(),
+          to: at('13:00').toISOString(),
+          mode: 'remove',
+        },
+      );
+
+      expect(spans(entries)).toEqual([
+        ['09:00', '12:00'],
+        ['13:00', '17:00'],
+      ]);
+      expect(entries[0].id).toBe('entry-done');
+      expect(remove).toHaveBeenCalledWith(TimeEntry, { id: 'piece-2' });
+      expect(pruneUncovered).toHaveBeenCalledWith(
+        expect.anything(),
+        'm-other',
+        {
+          from: at('12:00'),
+          to: at('13:00'),
+        },
+      );
+      const call = record.mock.calls[0] as [
+        unknown,
+        { action: string; metadata: Record<string, unknown> },
+      ];
+      expect(call[1].action).toBe('time_entry.range_removed');
+      expect(call[1].metadata).toMatchObject({
+        startedAt: at('12:00'),
+        endedAt: at('13:00'),
+        membershipId: 'm-other',
+      });
+    });
+
+    it('splits into three entries, keeping the range as its own', async () => {
+      const { service, remove, pruneUncovered, record } = setup();
+
+      const { entries } = await service.cutRange(
+        'org-1',
+        'admin-1',
+        'entry-done',
+        {
+          from: at('12:00').toISOString(),
+          to: at('13:00').toISOString(),
+          mode: 'split',
+        },
+      );
+
+      expect(spans(entries)).toEqual([
+        ['09:00', '12:00'],
+        ['12:00', '13:00'],
+        ['13:00', '17:00'],
+      ]);
+      expect(remove).not.toHaveBeenCalled();
+      expect(pruneUncovered).not.toHaveBeenCalled();
+      const call = record.mock.calls[0] as [unknown, { action: string }];
+      expect(call[1].action).toBe('time_entry.split');
+    });
+
+    it('leaves one entry when the removed range starts at the entry start', async () => {
+      const { service, remove } = setup();
+
+      const { entries } = await service.cutRange(
+        'org-1',
+        'admin-1',
+        'entry-done',
+        {
+          from: at('09:00').toISOString(),
+          to: at('10:00').toISOString(),
+          mode: 'remove',
+        },
+      );
+
+      expect(spans(entries)).toEqual([['10:00', '17:00']]);
+      expect(remove).toHaveBeenCalledWith(TimeEntry, { id: 'entry-done' });
+    });
+
+    it.each([
+      ['covers the whole entry', '09:00', '17:00', /whole entry/],
+      [
+        'falls outside the entry',
+        '08:00',
+        '10:00',
+        /between the start and end/,
+      ],
+      ['ends before it starts', '13:00', '12:00', /end after it starts/],
+    ])('refuses a range that %s', async (_case, from, to, message) => {
+      const { service } = setup();
+
+      await expect(
+        service.cutRange('org-1', 'admin-1', 'entry-done', {
+          from: at(from).toISOString(),
+          to: at(to).toISOString(),
+          mode: 'remove',
+        }),
+      ).rejects.toThrow(message);
+    });
+
+    it('refuses an entry that is still running', async () => {
+      const { service } = setup({ entry: { endedAt: null } });
+
+      await expect(
+        service.cutRange('org-1', 'admin-1', 'entry-done', {
+          from: at('12:00').toISOString(),
+          to: at('13:00').toISOString(),
+          mode: 'remove',
+        }),
+      ).rejects.toThrow(/not stopped/);
+    });
+
+    it('needs a reason to remove time when the organisation requires one', async () => {
+      const { service } = setup({ requireReason: true });
+
+      await expect(
+        service.cutRange('org-1', 'admin-1', 'entry-done', {
+          from: at('12:00').toISOString(),
+          to: at('13:00').toISOString(),
+          mode: 'remove',
+        }),
+      ).rejects.toThrow(/reason/);
     });
   });
 });

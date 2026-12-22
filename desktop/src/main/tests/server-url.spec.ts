@@ -55,8 +55,9 @@ describe('what the login screen is told', () => {
   });
 
   /** Read-only rather than hidden, so the reason is visible. */
-  it('is read-only where DESKTOP_API_URL is set', () => {
+  it('is read-only where DESKTOP_API_URL is set in a dev build', () => {
     const { subject } = setting({
+      packaged: false,
       env: { DESKTOP_API_URL: 'https://staging.example.test' },
     });
 
@@ -64,6 +65,20 @@ describe('what the login screen is told', () => {
       url: 'https://staging.example.test',
       isDefault: false,
       canEdit: false,
+    });
+  });
+
+  /** Set before launching an installed app, it would redirect the device's
+   * token and hours without a sign-in. */
+  it('ignores DESKTOP_API_URL in an installed build', () => {
+    const { subject } = setting({
+      env: { DESKTOP_API_URL: 'https://elsewhere.example.test' },
+    });
+
+    expect(subject.state()).toEqual({
+      url: 'https://api.hiday.io',
+      isDefault: true,
+      canEdit: true,
     });
   });
 });
@@ -135,6 +150,7 @@ describe('saving a server address', () => {
 
   it('refuses to save while DESKTOP_API_URL is in charge', async () => {
     const { subject, probe } = setting({
+      packaged: false,
       env: { DESKTOP_API_URL: 'https://staging.example.test' },
     });
 

@@ -90,8 +90,8 @@ export function TimeActivityReportActions({
       <ExportButtons
         csv={entriesToCsv(entries ?? [], zone, projectsEnabled)}
         buildPdf={() => {
-          const { columns, rows } = timeActivityTable(entries ?? [], grouping, teamNames, idleMembers, weekStart, projectsEnabled, zone);
-          return reportTableToPdf(columns, rows, "Time and activity report", formatReportRange(range, zone));
+          const { columns, rows, mergeFirstColumn } = timeActivityTable(entries ?? [], grouping, teamNames, idleMembers, weekStart, projectsEnabled, zone);
+          return reportTableToPdf(columns, rows, "Time and activity report", formatReportRange(range, zone), false, mergeFirstColumn);
         }}
         filenameBase={filenameBase}
         disabled={(entries ?? []).length === 0}

@@ -55,12 +55,3 @@ specifically — 24 breaks Electron's native modules.
 - `CONTEXT.md` defines the domain terms. Use them.
 - Per-package conventions live in `backend/CLAUDE.md` and
   `frontend/CLAUDE.md`.
-
-## Tests failing before you changed anything?
-
-If desktop tests mention `NODE_MODULE_VERSION`, the native module is built
-for a different Node:
-
-```bash
-pnpm --filter desktop rebuild:node
-```

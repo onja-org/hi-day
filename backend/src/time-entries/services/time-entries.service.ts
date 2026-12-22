@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
   Injectable,
   Logger,
   NotFoundException,
@@ -9,6 +10,7 @@ import {
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import {
+  And,
   Between,
   DataSource,
   EntityManager,
@@ -21,16 +23,27 @@ import {
   MoreThan,
   MoreThanOrEqual,
   Not,
+  Raw,
   Repository,
 } from 'typeorm';
 import { AuditLogService } from '../../audit-log/services/audit-log.service';
 import { CaptureCleanupService } from '../../captures/services/capture-cleanup.service';
+import { isValidTimezone } from '../../common/timezone.util';
 import type { PrunedCaptures } from '../../captures/services/capture-cleanup.service';
+import {
+  inputCountsIn,
+  inputCountsOf,
+  InputCounts,
+} from '../../common/input-counts.util';
 import { TimeEntryCoverageWindow } from '../../common/time-entry-coverage.util';
+import type { TimeEntryCursor } from '../../common/time-entry-cursor.util';
 import { attributeProjectSeconds } from '../../common/project-attribution.util';
 import {
   activeIntervals,
+  gapsWithin,
+  groupPausesByEntry,
   unionActiveSeconds,
+  unionSeconds,
 } from '../../common/time-entry-union.util';
 import type {
   ProjectInterval as SlotProjectInterval,
@@ -55,6 +68,7 @@ import {
   DEFAULT_WORK_TIME_LIMITS,
 } from '../../organisations/work-time-limits';
 import type { WorkTimeLimits } from '../../organisations/work-time-limits';
+import { DEFAULT_IDLE_POLICY } from '../../organisations/idle-policy';
 import { Organisation } from '../../database/entities/organisation.entity';
 import {
   DEFAULT_TIMESHEET_MODIFY_TIME,
@@ -76,15 +90,22 @@ import { TimeEntry } from '../../database/entities/time-entry.entity';
 import { TimeEntryPause } from '../../database/entities/time-entry-pause.entity';
 import { ActivitySample } from '../../database/entities/activity-sample.entity';
 import { Device } from '../../database/entities/device.entity';
+import { DevicePlatform } from '../../database/entities/device-platform.enum';
 import { TimeEntrySource } from '../../database/entities/time-entry-source.enum';
 import { TimeEntryType } from '../../database/entities/time-entry-type.enum';
 import { resolveProjectsEnabled } from '../../organisations/projects-setting';
 import { resolveActivityTrackingEnabled } from '../../organisations/capture-settings';
 import { hasTeamProjectAccess } from '../../projects/team-project-access.util';
 import { CreateManualTimeEntryDto } from '../dto/create-manual-time-entry.dto';
+import { CutTimeEntryRangeDto } from '../dto/cut-time-entry-range.dto';
 import { DeleteTimeEntryDto } from '../dto/delete-time-entry.dto';
 import { SplitTimeEntryDto } from '../dto/split-time-entry.dto';
 import { UpdateTimeEntryDto } from '../dto/update-time-entry.dto';
+import { locationColumns, readLocation } from '../entry-location';
+import type { LocationStamp } from '../../organisations/location-tracking';
+import { dateKeyInZone } from '../../common/calendar-week.util';
+import type { IdlePolicy } from '../../organisations/idle-policy';
+import { cleanStopReason, type StopReason } from '../stop-reason';
 
 const ORG_WIDE_ROLES = [MembershipRole.ADMIN, MembershipRole.MANAGER];
 
@@ -95,9 +116,9 @@ function canSeeAnyone(membership: Membership): boolean {
   return membership.role === MembershipRole.ADMIN || actsAsManager(membership);
 }
 
-// A personal timesheet listing, not a report — plenty for one person's own
-// history at a glance. Revisit with real pagination if/when this becomes a
-// manager-facing, multi-person view.
+// One page of a timesheet listing. Callers that need a whole range (reports,
+// a week's totals) follow `nextCursor` — see listAllInRange — rather than
+// trusting one page to hold everything.
 const LIST_LIMIT = 200;
 
 // Caps splitRunningEntriesAcrossDayBoundary's hourly scan, same reasoning as
@@ -105,6 +126,11 @@ const LIST_LIMIT = 200;
 // query isn't paired with a membershipId like everything else here, so it's
 // the one query in this service that scans across every org at once.
 const DAY_BOUNDARY_SPLIT_BATCH_SIZE = 200;
+
+// How many times a merge looks again for entries its grown span now reaches.
+// Each round can only add entries inside one person's day, so this is a
+// backstop against a runaway loop, not a limit anyone should meet.
+const MERGE_MAX_ROUNDS = 10;
 
 /**
  * How long a Device or a browser may go unheard before its running timer is
@@ -124,6 +150,12 @@ const WEB_HEARTBEAT_INTERVAL_MS = 60 * 1000;
 const ABANDONED_ENTRY_BATCH_SIZE = 200;
 
 /**
+ * Devices whose silence is not a sign their person stopped: the OS suspends
+ * the app in the background. Their timers are never closed as abandoned.
+ */
+const MOBILE_DEVICE_PLATFORMS = [DevicePlatform.IOS, DevicePlatform.ANDROID];
+
+/**
  * How far back a Device may date a start it is only now reporting. An
  * agent that was offline replays what it queued, so a backdated start is
  * ordinary rather than suspect — but a machine whose clock is wrong (or
@@ -140,6 +172,16 @@ const ABANDONED_ENTRY_BATCH_SIZE = 200;
  */
 const MAX_DEVICE_BACKDATE_MS = 30 * 24 * 60 * 60 * 1000;
 
+/**
+ * The least lateness `TimeEntry.reportedLateSeconds` records. Below it, a
+ * late report is a dropped connection or a slow answer to the idle prompt,
+ * not something an admin needs to look at. Raised to the organisation's
+ * idle threshold when that is longer, because coming back from a short
+ * sleep resumes the timer from the last input, up to that far back, with
+ * the Device online the whole time.
+ */
+const LATE_REPORT_FLOOR_MS = 15 * 60 * 1000;
+
 /** Postgres's unique-violation SQLSTATE, as TypeORM surfaces it. */
 function isUniqueViolation(error: unknown): boolean {
   return (
@@ -147,6 +189,13 @@ function isUniqueViolation(error: unknown): boolean {
     error !== null &&
     (error as { driverError?: { code?: string } }).driverError?.code === '23505'
   );
+}
+
+/** One member's entries, pauses and samples over a window — see `timelineWindow`. */
+export interface TimelineWindow {
+  entries: TimeEntry[];
+  pausesByEntry: Map<string, TimeEntryPause[]>;
+  samples: SlotSamplePeriod[];
 }
 
 export interface TimeEntrySummary {
@@ -173,6 +222,19 @@ export interface PauseSpan {
   pausedAt: Date;
   /** null while this particular span is still open (currently paused). */
   resumedAt: Date | null;
+}
+
+export interface TimeEntryListPage {
+  entries: TimeEntryListItem[];
+  /** Where the next (older) page starts; null on the last page. */
+  nextCursor: TimeEntryCursor | null;
+}
+
+/** What one entry's activity samples add up to. */
+interface EntryActivity {
+  percentage: number;
+  coveredSeconds: number;
+  inputCounts: InputCounts | null;
 }
 
 export interface TimeEntryListItem extends TimeEntrySummary {
@@ -207,6 +269,13 @@ export interface TimeEntryListItem extends TimeEntrySummary {
   activityCoveredSeconds: number | null;
   activityMeasurableSeconds: number | null;
   /**
+   * Keystrokes, mouse clicks and pointer travel over the measured part of
+   * the entry, shared out of each sample by overlap like the percentage.
+   * `null` when nothing measured could count them — "not available", never
+   * 0 (Wayland, a missing macOS permission, a blocked hook, an older agent).
+   */
+  inputCounts: InputCounts | null;
+  /**
    * Whether activity is being recorded for this entry's member *right now*
    * (the "Record activity" setting, their override else the org default).
    * Lets the timesheet say why a null `activePercentage` is blank —
@@ -222,6 +291,10 @@ export interface TimeEntryListItem extends TimeEntrySummary {
   /** Pairs with `type: 'resumed'`, which says *that* it happened where
    * this says how much. */
   idleSeconds: number | null;
+  /** See `TimeEntry.reportedLateSeconds`: null when heard in good time. */
+  reportedLateSeconds: number | null;
+  /** Why Hi Day ended it, or null when the person did — see `STOP_REASONS`. */
+  stopReason: StopReason | null;
   /** null while the entry is still running (endedAt is null). */
   durationSeconds: number | null;
   /** Whether the *viewer* can edit and split this entry — admin only. */
@@ -237,6 +310,15 @@ export interface TimeEntryListItem extends TimeEntrySummary {
    * pause history, not just live pause state.
    */
   pauses: PauseSpan[];
+  /**
+   * Where the phone was when the timer was started and stopped (ADR-0042),
+   * or null. Only on the timesheet list, so it reaches exactly the people
+   * `listPage` lets see the entry: an admin, a manager of the person's
+   * team, the person themself. Exports pick their own columns and leave
+   * it out.
+   */
+  startLocation: LocationStamp | null;
+  stopLocation: LocationStamp | null;
 }
 
 /**
@@ -252,6 +334,9 @@ type OverlapScope = 'tracked' | 'manual';
  * is not necessarily the one the person is looking at.
  */
 const LIMIT_NOTICE_WINDOW_MS = 2 * 60 * 1000;
+
+/** Organisation rows already read during one call; see `organisationRow`. */
+type OrganisationMemo = Map<string, Organisation | null>;
 
 export interface WorkTimeLimitReached {
   kind: 'daily' | 'weekly';
@@ -280,7 +365,39 @@ export interface CurrentTimeEntry {
    * the total already accrued instead of starting from zero (ADR-0022).
    */
   workedSeconds: number;
+  /**
+   * The web's own timer, cut at its last poll while its tab was quiet.
+   * Reported so the page can say so, and under `flag` offered back so the
+   * person can say whether they were working, but only when nothing of
+   * theirs overlaps the time since. Web only.
+   */
+  cutWhileAway?: CutWhileAway | null;
 }
+
+export interface CutWhileAway {
+  entryId: string;
+  startedAt: Date;
+  /** Where it was cut: its last poll. */
+  endedAt: Date;
+  projectId: string | null;
+  taskId: string | null;
+  /**
+   * The server's clock as this answer was made. The page keeps the first
+   * one it saw and sends it back with Discard, which starts again from
+   * when the person came back, not from when they answered.
+   */
+  returnedAt: Date;
+  /**
+   * Whether Keep and Discard are offered: only under `flag`, as on the
+   * desktop, and only on the day the timer was cut, in the Organisation's
+   * zone, so one click can't count a night or a weekend as work. Otherwise
+   * the page only says what happened.
+   */
+  canKeep: boolean;
+}
+
+/** The desktop's idle-hold answers (ADR-0028). */
+export type CutWhileAwayAnswer = 'keep' | 'discard';
 
 interface ValidatedStart {
   membership: Membership;
@@ -417,10 +534,27 @@ export class TimeEntriesService {
     userId: string,
   ): Promise<CurrentTimeEntry> {
     const membership = await this.getActiveMembership(organisationId, userId);
-    const running = await this.timeEntries.find({
+    let running = await this.timeEntries.find({
       where: { membershipId: membership.id, endedAt: IsNull() },
       order: { startedAt: 'ASC' },
     });
+    // A tab that comes back after the grace period is cut at its last poll,
+    // as the hourly sweep would have cut it. Stamping it instead would count
+    // a stretch nobody confirmed. Done before the limit check, so that
+    // stretch can't trip a limit either.
+    const quiet = running.find(
+      (entry) =>
+        entry.deviceId === null &&
+        entry.lastSeenAt != null &&
+        Date.now() - entry.lastSeenAt.getTime() > ABANDONED_TIMER_GRACE_MS,
+    );
+    if (quiet?.lastSeenAt) {
+      await this.closeAbandonedEntry(quiet, quiet.lastSeenAt, 'browser');
+      running = await this.timeEntries.find({
+        where: { membershipId: membership.id, endedAt: IsNull() },
+        order: { startedAt: 'ASC' },
+      });
+    }
     const limitReached = await this.stopIfOverWorkTimeLimit(
       membership,
       organisationId,
@@ -439,13 +573,282 @@ export class TimeEntriesService {
     if (own) await this.recordWebHeartbeat(own);
     const onADevice = live.find((entry) => entry.deviceId !== null) ?? null;
 
+    let cutWhileAway: CutWhileAway | null = null;
+    if (!own) {
+      const policy = await this.idlePolicyFor(organisationId);
+      cutWhileAway = await this.cutWhileAwayFor(
+        organisationId,
+        membership.id,
+        policy,
+      );
+      // ADR-0028: back before the idle timeout picks up as if it never
+      // stopped, with no question. Re-read so the page sees it running.
+      if (
+        cutWhileAway &&
+        (await this.restartWithinIdleThreshold(
+          organisationId,
+          userId,
+          cutWhileAway,
+          policy,
+        ))
+      ) {
+        return await this.currentForAccount(organisationId, userId);
+      }
+    }
+
     return {
       entry: own ? await this.toSummary(own) : null,
       elsewhere: onADevice ? await this.toSummary(onADevice) : null,
       now: new Date(),
       workedSeconds: await this.unionWorkedSeconds(live),
       ...(limitReached ? { limitReached } : {}),
+      cutWhileAway,
     };
+  }
+
+  /**
+   * The Organisation's idle policy, which decides what a web timer cut
+   * while its tab was quiet becomes, as it does for the desktop's idle hold.
+   */
+  private async idlePolicyFor(organisationId: string): Promise<IdlePolicy> {
+    const organisation = await this.organisations.findOne({
+      where: { id: organisationId },
+    });
+    const settings = (organisation?.settings ?? {}) as Partial<{
+      idleHandling: IdlePolicy['handling'];
+      idleThresholdMinutes: number;
+      timezone: string;
+    }>;
+    return {
+      handling: settings.idleHandling ?? DEFAULT_IDLE_POLICY.handling,
+      thresholdMinutes:
+        settings.idleThresholdMinutes ?? DEFAULT_IDLE_POLICY.thresholdMinutes,
+      timezone: settings.timezone ?? DEFAULT_IDLE_POLICY.timezone,
+    };
+  }
+
+  /**
+   * Reopens the cut timer when the page came back within the idle
+   * threshold, as if it never stopped. Only a threshold over the 30 min
+   * grace can reach this, since nothing is cut sooner. A refused reopen (a
+   * work limit, an archived Project, another tab that got there first)
+   * leaves the question for the person instead.
+   */
+  private async restartWithinIdleThreshold(
+    organisationId: string,
+    userId: string,
+    cut: CutWhileAway,
+    policy: IdlePolicy,
+  ): Promise<boolean> {
+    const awayMs = cut.returnedAt.getTime() - cut.endedAt.getTime();
+    if (!cut.canKeep || awayMs > policy.thresholdMinutes * 60_000) {
+      return false;
+    }
+    try {
+      await this.reopenCutEntry(organisationId, userId, cut);
+      return true;
+    } catch (error) {
+      if (error instanceof HttpException) return false;
+      throw error;
+    }
+  }
+
+  /**
+   * Keep: the cut entry carries on from where it was cut, running again as
+   * if it never stopped, so the time away counts. It goes through the same
+   * checks a start does. The time away was confirmed by the person, not
+   * seen by Hi Day, so past the late-report floor it is tagged for an admin
+   * the way a desktop's late-reported time is (`reportedLateSeconds`).
+   */
+  private async reopenCutEntry(
+    organisationId: string,
+    userId: string,
+    cut: CutWhileAway,
+  ): Promise<TimeEntrySummary> {
+    const { membership } = await this.validateStart(
+      organisationId,
+      userId,
+      cut.projectId,
+      cut.taskId ?? undefined,
+    );
+    await this.assertAppAllowed(
+      membership,
+      organisationId,
+      TimeEntrySource.WEB,
+    );
+    await this.assertWithinWorkTimeLimits(
+      membership,
+      organisationId,
+      cut.endedAt,
+    );
+    const running = await this.timeEntries.find({
+      where: { membershipId: membership.id, endedAt: IsNull() },
+      relations: { device: true },
+    });
+    if (running.some((entry) => entry.deviceId === null)) {
+      throw new ConflictException('A timer is already running on the web.');
+    }
+    await this.assertWebMatchesDevices(running, null, cut.projectId);
+
+    const now = new Date();
+    const keptSeconds = Math.round(
+      (now.getTime() - cut.endedAt.getTime()) / 1000,
+    );
+    const late = await this.lateReportSeconds(
+      organisationId,
+      now.getTime() - cut.endedAt.getTime(),
+    );
+
+    let reopened: TimeEntry;
+    try {
+      reopened = await this.dataSource.transaction(async (manager) => {
+        // Re-read inside the transaction: another tab may have answered.
+        const fresh = await manager.findOne(TimeEntry, {
+          where: { id: cut.entryId, organisationId },
+        });
+        if (
+          !fresh?.endedAt ||
+          !fresh.closedAsAbandoned ||
+          fresh.endedAt.getTime() !== cut.endedAt.getTime()
+        ) {
+          throw new NotFoundException(
+            'There is no stopped timer to answer for.',
+          );
+        }
+        fresh.endedAt = null;
+        fresh.closedAsAbandoned = false;
+        fresh.lastSeenAt = now;
+        if (late !== null) {
+          fresh.reportedLateSeconds = Math.max(
+            fresh.reportedLateSeconds ?? 0,
+            late,
+          );
+        }
+        const saved = await manager.save(fresh);
+        await this.auditLogService.record(manager, {
+          action: 'time_entry.kept_after_browser_offline',
+          organisationId,
+          actorUserId: userId,
+          metadata: {
+            timeEntryId: saved.id,
+            cutAt: cut.endedAt.toISOString(),
+            keptSeconds,
+          },
+        });
+        return saved;
+      });
+    } catch (error) {
+      // The web's one-timer index: another tab started one in between.
+      if (isUniqueViolation(error)) {
+        throw new ConflictException('A timer is already running on the web.');
+      }
+      throw error;
+    }
+    return await this.toSummary(reopened);
+  }
+
+  /**
+   * The person's latest web timer the sweep cut, if they can still take it
+   * back: nothing of theirs overlaps the time since the cut, whether it
+   * started after it or was already running through it, so reopening it
+   * can't count a stretch twice. Keep is only offered under `flag`: like
+   * the desktop's idle hold, `auto_subtract` and `off` have nothing to ask,
+   * so the page is only told what happened (ADR-0028).
+   */
+  private async cutWhileAwayFor(
+    organisationId: string,
+    membershipId: string,
+    policy: IdlePolicy,
+  ): Promise<CutWhileAway | null> {
+    const cut = await this.timeEntries.findOne({
+      where: {
+        organisationId,
+        membershipId,
+        deviceId: IsNull(),
+        closedAsAbandoned: true,
+      },
+      order: { endedAt: 'DESC' },
+    });
+    if (!cut?.endedAt) return null;
+
+    // Anything still running, or that ended after the cut, covers part of
+    // the time away: one that started after it, or one on another Device
+    // that started before it and carried on.
+    const overlapping = await this.timeEntries.findOne({
+      where: [
+        {
+          organisationId,
+          membershipId,
+          id: Not(cut.id),
+          endedAt: IsNull(),
+        },
+        {
+          organisationId,
+          membershipId,
+          id: Not(cut.id),
+          endedAt: MoreThan(cut.endedAt),
+        },
+      ],
+    });
+    if (overlapping) return null;
+
+    const now = new Date();
+    return {
+      entryId: cut.id,
+      startedAt: cut.startedAt,
+      endedAt: cut.endedAt,
+      projectId: cut.projectId,
+      taskId: cut.taskId,
+      returnedAt: now,
+      canKeep:
+        policy.handling === 'flag' &&
+        dateKeyInZone(cut.endedAt, policy.timezone) ===
+          dateKeyInZone(now, policy.timezone),
+    };
+  }
+
+  /**
+   * The person's answer to "your timer stopped while Hi Day wasn't open",
+   * by the desktop's idle-hold rules (ADR-0028). Keep reopens the cut entry
+   * so it carries on as if it never stopped, and tags the time away for an
+   * admin. Discard leaves the entry ended at the cut and starts a new one
+   * on the same Project and Task from now, so the time away is dropped. A
+   * refused answer writes nothing, so the question
+   * stays. Only the cut `/current` offers this person can be answered.
+   */
+  async answerCutWhileAway(
+    organisationId: string,
+    userId: string,
+    timeEntryId: string,
+    answer: CutWhileAwayAnswer,
+  ): Promise<TimeEntrySummary> {
+    const membership = await this.getActiveMembership(organisationId, userId);
+    const offered = await this.cutWhileAwayFor(
+      organisationId,
+      membership.id,
+      await this.idlePolicyFor(organisationId),
+    );
+    if (offered?.entryId !== timeEntryId) {
+      throw new NotFoundException('There is no stopped timer to answer for.');
+    }
+    if (!offered.canKeep) {
+      throw new BadRequestException(
+        "That time can't be kept from here. Add it from your timesheet instead.",
+      );
+    }
+
+    if (answer === 'keep') {
+      return await this.reopenCutEntry(organisationId, userId, offered);
+    }
+
+    return await this.start(
+      organisationId,
+      userId,
+      offered.projectId,
+      offered.taskId ?? undefined,
+      TimeEntrySource.WEB,
+      null,
+    );
   }
 
   /**
@@ -626,7 +1029,13 @@ export class TimeEntriesService {
      * is restarting after an idle prompt answered with Keep, and says how
      * much of this entry's opening the person was away for.
      */
-    options: { operationId?: string; idleSeconds?: number } = {},
+    options: {
+      operationId?: string;
+      idleSeconds?: number;
+      /** Where the phone was, already checked against the Organisation's
+       * setting (`JobSitesService.stampFor`). Device routes only. */
+      location?: LocationStamp | null;
+    } = {},
   ): Promise<TimeEntrySummary> {
     // Before anything else, including the one-timer-per-device conflict
     // below: a replay of a start the server already accepted would
@@ -690,6 +1099,15 @@ export class TimeEntriesService {
       requestedStartedAt,
       startedAt,
     );
+    // Kept idle time is already shown as such, so it isn't counted as late:
+    // the agent restarts from where input stopped once the person answers.
+    const reportedLateSeconds =
+      deviceId !== null && requestedStartedAt
+        ? await this.lateReportSeconds(
+            organisationId,
+            Date.now() - startedAt.getTime() - (idleSeconds ?? 0) * 1000,
+          )
+        : null;
     const entry = this.timeEntries.create({
       organisationId,
       membershipId: membership.id,
@@ -707,6 +1125,8 @@ export class TimeEntriesService {
       startOperationId: options.operationId ?? null,
       stopOperationId: null,
       lastSeenAt: deviceId === null ? new Date() : null,
+      reportedLateSeconds,
+      ...locationColumns('start', options.location ?? null),
     });
     const saved = await this.saveOrReturnReplay(
       entry,
@@ -756,6 +1176,10 @@ export class TimeEntriesService {
       operationId?: string;
       /** The entry the caller means — see `entryToCorrect`. */
       entryId?: string;
+      /** As for `start`; lands on the segment the stop ends. */
+      location?: LocationStamp | null;
+      /** Why the Device ended it — see `cleanStopReason`. */
+      stopReason?: unknown;
     } = {},
   ): Promise<TimeEntrySummary> {
     // Before the lookup below: a replay of a stop the server already
@@ -768,7 +1192,15 @@ export class TimeEntriesService {
     if (replayed) return await this.toSummary(replayed);
 
     const membership = await this.getActiveMembership(organisationId, userId);
-    const resolvedEndedAt = endedAt ?? new Date();
+    const now = new Date();
+    // A Device stamps a stop with its own clock, and one running ahead of
+    // ours dates it in the future. Refusing that left the entry open — the
+    // agent drops a refused stop, and capture carried on after the person
+    // had stopped — so it ends now instead, as a future start already
+    // starts now (`resolveStartedAt`). The web's clock is never consulted.
+    const aheadOfServerMs =
+      deviceId !== null && endedAt ? endedAt.getTime() - now.getTime() : 0;
+    let resolvedEndedAt = aheadOfServerMs > 0 ? now : (endedAt ?? now);
     // Survives the server having rewritten its own guess in the meantime;
     // "whatever is running now" does not.
     const named = options.entryId
@@ -803,12 +1235,56 @@ export class TimeEntriesService {
       running,
       resolvedEndedAt,
     );
-    this.assertValidRange(chain.target.startedAt, resolvedEndedAt);
+    // A Device's stop can also be dated at or before the entry's start: an
+    // idle stop is dated where input stopped, which for a timer the agent
+    // started by itself is before it began, and a start `resolveStartedAt`
+    // moved forward can pass a stop already queued. Refusing it reported
+    // the time as "could not be saved", so it ends where the entry began.
+    // Only for the entry the stop names: one that names none may be a stale
+    // stop from an agent that lost the start it belonged to, and would end
+    // whatever is running now — a timer that really is in use.
+    const beforeStartMs =
+      deviceId !== null && named && aheadOfServerMs <= 0
+        ? chain.target.startedAt.getTime() - resolvedEndedAt.getTime()
+        : -1;
+    if (aheadOfServerMs > 0 || beforeStartMs >= 0) {
+      // Never refused, for the reasons above. An entry whose start was
+      // itself pulled back to now can begin this very millisecond.
+      if (resolvedEndedAt.getTime() <= chain.target.startedAt.getTime()) {
+        resolvedEndedAt = new Date(chain.target.startedAt.getTime() + 1);
+      }
+    } else {
+      this.assertValidRange(chain.target.startedAt, resolvedEndedAt);
+    }
     await this.dropInvented(chain.invented, resolvedEndedAt);
     running = chain.target;
 
+    // The sweeper ended it at the last moment the server heard from the
+    // Device. Whatever this stop adds past that, the server is only now
+    // hearing about.
+    if (
+      running.closedAsAbandoned &&
+      running.endedAt &&
+      resolvedEndedAt.getTime() > running.endedAt.getTime()
+    ) {
+      const late = await this.lateReportSeconds(
+        organisationId,
+        now.getTime() - running.endedAt.getTime(),
+      );
+      if (late !== null) {
+        running.reportedLateSeconds = Math.max(
+          running.reportedLateSeconds ?? 0,
+          late,
+        );
+      }
+    }
+
     running.endedAt = resolvedEndedAt;
     running.stopOperationId = options.operationId ?? null;
+    running.stopReason = cleanStopReason(options.stopReason);
+    if (options.location) {
+      Object.assign(running, locationColumns('stop', options.location));
+    }
     // Whether or not it was: this is now a stop somebody made, so it must
     // never be extended a second time.
     running.closedAsAbandoned = false;
@@ -835,12 +1311,20 @@ export class TimeEntriesService {
           // time is kept, and replays stops it queued offline — neither
           // discards anything. Whether idle time was kept shows on the
           // next start's own `backdatedSeconds` (ADR-0028).
-          ...(endedAt
+          ...(endedAt && aheadOfServerMs <= 0
             ? {
                 backdatedSeconds: Math.round(
                   (Date.now() - resolvedEndedAt.getTime()) / 1000,
                 ),
               }
+            : {}),
+          // How far ahead the Device's clock dated the stop it sent.
+          ...(aheadOfServerMs > 0
+            ? { clockAheadSeconds: Math.round(aheadOfServerMs / 1000) }
+            : {}),
+          // How far before the entry's start the Device dated the stop.
+          ...(beforeStartMs >= 0
+            ? { beforeStartSeconds: Math.round(beforeStartMs / 1000) }
             : {}),
         },
       });
@@ -884,6 +1368,18 @@ export class TimeEntriesService {
    * It starts a timer either way, so it answers to Allowed apps just as
    * `start` does — a running timer the setting disallows was already ended
    * when the setting changed (`stopEntriesDisallowedByApps`).
+   *
+   * It answers to the work-time limits and tracking-disabled days as `start`
+   * does too, whenever it starts tracking that wasn't already happening: a
+   * different Project or Task, nothing running on this Device, or a paused
+   * entry (a switch on one resumes it). Without that, switching was a way
+   * round both — and a disabled day is only ever enforced at the start, so
+   * that bypass was permanent. The one switch left unchecked is a
+   * *continuation*: the same Project and Task this Device is already
+   * tracking, which is how the agent splits its running entry at midnight
+   * and when a capture setting changes. That adds no tracking, the polls
+   * still stop it at a limit, and refusing it would only leave the entry
+   * unsplit while the agent retried on every poll.
    */
   async switchTo(
     organisationId: string,
@@ -919,6 +1415,13 @@ export class TimeEntriesService {
       where: { membershipId: membership.id, endedAt: IsNull() },
     });
     await this.assertAppAllowed(membership, organisationId, source);
+    if (!(await this.continuesThisDevice(running, deviceId, projectId, task))) {
+      await this.assertWithinWorkTimeLimits(
+        membership,
+        organisationId,
+        new Date(),
+      );
+    }
     await this.assertWebMatchesDevices(running, deviceId, projectId);
 
     const saved = await this.dataSource.transaction(async (manager) => {
@@ -980,6 +1483,35 @@ export class TimeEntriesService {
     return await this.toSummary(saved);
   }
 
+  /**
+   * Whether a switch only continues what this Device is already tracking —
+   * same Project, same Task, not paused — so it splits the entry rather than
+   * starting any tracking. Matched exactly as `runningForDevice` matches it,
+   * the web counting as one Device: the same Project running somewhere else
+   * is new tracking here.
+   */
+  private async continuesThisDevice(
+    running: TimeEntry[],
+    deviceId: string | null,
+    projectId: string | null,
+    task: Task | null | undefined,
+  ): Promise<boolean> {
+    const onThisDevice = running.find((entry) =>
+      deviceId === null ? entry.deviceId === null : entry.deviceId === deviceId,
+    );
+    if (
+      !onThisDevice ||
+      onThisDevice.projectId !== projectId ||
+      onThisDevice.taskId !== (task?.id ?? null)
+    ) {
+      return false;
+    }
+    const openPause = await this.timeEntryPauses.findOne({
+      where: { timeEntryId: onThisDevice.id, resumedAt: IsNull() },
+    });
+    return openPause === null;
+  }
+
   async current(
     organisationId: string,
     userId: string,
@@ -996,14 +1528,14 @@ export class TimeEntriesService {
     ]);
 
     // The agent polls this as the web polls `currentForAccount`, so a
-    // limit has to bite here too. One zone lookup between the two, on an
-    // endpoint every Device hits every fifteen seconds.
-    const zones = new Map<string, string>();
+    // limit has to bite here too. One Organisation read between the two, on
+    // an endpoint every Device hits every fifteen seconds.
+    const organisations: OrganisationMemo = new Map();
     const limitReached = await this.stopIfOverWorkTimeLimit(
       membership,
       organisationId,
       allRunning,
-      zones,
+      organisations,
     );
     const live = limitReached
       ? await this.timeEntries.find({
@@ -1028,7 +1560,7 @@ export class TimeEntriesService {
         live,
         this.startOfDayInZone(
           new Date(),
-          await this.organisationTimezone(organisationId, zones),
+          await this.organisationTimezone(organisationId, organisations),
         ),
       ),
       ...(limitReached ? { limitReached } : {}),
@@ -1051,6 +1583,60 @@ export class TimeEntriesService {
     from?: Date,
     to?: Date,
   ): Promise<TimeEntryListItem[]> {
+    const page = await this.listPage(
+      organisationId,
+      userId,
+      targetMembershipId,
+      from,
+      to,
+    );
+    return page.entries;
+  }
+
+  /**
+   * Every entry whose `startedAt` falls in `[from, to]`, following
+   * `listPage` until the range is exhausted, for reports and anything else
+   * whose totals must be complete. A single `list()` call stops at
+   * LIST_LIMIT, and desktop users easily pass that in a month (pauses,
+   * idle holds and midnight splits each make a new entry), so a report
+   * built from one call silently loses its earliest days.
+   */
+  async listAllInRange(
+    organisationId: string,
+    userId: string,
+    targetMembershipId: string | undefined,
+    from: Date,
+    to: Date,
+  ): Promise<TimeEntryListItem[]> {
+    const entries: TimeEntryListItem[] = [];
+    let cursor: TimeEntryCursor | undefined;
+    do {
+      const page = await this.listPage(
+        organisationId,
+        userId,
+        targetMembershipId,
+        from,
+        to,
+        cursor,
+      );
+      entries.push(...page.entries);
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor);
+    return entries;
+  }
+
+  /**
+   * One page of `list()`, newest first, starting strictly after `cursor`
+   * when one is given. `nextCursor` is set only when older entries remain.
+   */
+  async listPage(
+    organisationId: string,
+    userId: string,
+    targetMembershipId?: string,
+    from?: Date,
+    to?: Date,
+    cursor?: TimeEntryCursor,
+  ): Promise<TimeEntryListPage> {
     const membership = await this.getActiveMembership(organisationId, userId);
 
     let subjectMembershipId = membership.id;
@@ -1079,23 +1665,47 @@ export class TimeEntriesService {
       subjectMembershipId = target.id;
     }
 
-    const entries = await this.timeEntries.find({
-      where: {
-        membershipId: subjectMembershipId,
-        ...(from && to
-          ? { startedAt: Between(from, to) }
-          : from
-            ? { startedAt: MoreThanOrEqual(from) }
-            : to
-              ? { startedAt: LessThanOrEqual(to) }
-              : {}),
-      },
+    const range =
+      from && to
+        ? Between(from, to)
+        : from
+          ? MoreThanOrEqual(from)
+          : to
+            ? LessThanOrEqual(to)
+            : undefined;
+    const base = { membershipId: subjectMembershipId };
+    // Keyset paging: strictly older than the cursor, or as old with a
+    // smaller id — matching the `startedAt DESC, id DESC` order below.
+    const where: FindOptionsWhere<TimeEntry> | FindOptionsWhere<TimeEntry>[] =
+      cursor
+        ? [
+            {
+              ...base,
+              startedAt: range
+                ? And(range, LessThan(cursor.startedAt))
+                : LessThan(cursor.startedAt),
+            },
+            {
+              ...base,
+              startedAt: Equal(cursor.startedAt),
+              id: LessThan(cursor.id),
+            },
+          ]
+        : { ...base, ...(range ? { startedAt: range } : {}) };
+
+    // One extra row tells us whether another page exists, without a
+    // trailing empty request.
+    const rows = await this.timeEntries.find({
+      where,
       // `membership.user` is loaded only for the member's display name, so
       // confirmations can say whose hours they are about to touch.
       relations: { project: true, task: true, membership: { user: true } },
-      order: { startedAt: 'DESC' },
-      take: LIST_LIMIT,
+      order: { startedAt: 'DESC', id: 'DESC' },
+      take: LIST_LIMIT + 1,
     });
+    const hasMore = rows.length > LIST_LIMIT;
+    const entries = hasMore ? rows.slice(0, LIST_LIMIT) : rows;
+    const oldest = entries[entries.length - 1];
 
     const pauseStates = await this.getPauseStatesFor(
       entries.map((entry) => entry.id),
@@ -1106,16 +1716,22 @@ export class TimeEntriesService {
       organisationId,
       subjectMembershipId,
     );
-    return entries.map((entry) =>
-      this.toListItem(
-        entry,
-        membership,
-        pauseStates.get(entry.id) ?? NO_PAUSE_STATE,
-        canModifyTime,
-        activity.get(entry.id),
-        activityRecorded,
+    return {
+      entries: entries.map((entry) =>
+        this.toListItem(
+          entry,
+          membership,
+          pauseStates.get(entry.id) ?? NO_PAUSE_STATE,
+          canModifyTime,
+          activity.get(entry.id),
+          activityRecorded,
+        ),
       ),
-    );
+      nextCursor:
+        hasMore && oldest
+          ? { startedAt: oldest.startedAt, id: oldest.id }
+          : null,
+    };
   }
 
   /**
@@ -1196,8 +1812,88 @@ export class TimeEntriesService {
         periodStart: sample.periodStart,
         periodEnd: sample.periodEnd,
         activePercentage: sample.activePercentage,
+        inputCounts: inputCountsOf(sample),
       })),
     };
+  }
+
+  /**
+   * What the Insights Timeline needs: every entry overlapping the window
+   * with its kind and pauses intact, plus the samples touching it. Unlike
+   * `trackedDay`, the entries keep their `type` and `idleSeconds`, because
+   * the Timeline colours tracked, manual and idle time apart. Here for the
+   * same reason as `trackedDay` — one place reads somebody's hours.
+   */
+  async timelineWindow(
+    organisationId: string,
+    membershipId: string,
+    from: Date,
+    to: Date,
+  ): Promise<TimelineWindow> {
+    const windows = await this.timelineWindows(
+      organisationId,
+      [membershipId],
+      from,
+      to,
+    );
+    return windows.get(membershipId)!;
+  }
+
+  /**
+   * `timelineWindow` for several members in two queries rather than two
+   * per member — what Insights Performance needs for its organisation and
+   * team averages. Every requested member gets an entry, empty or not.
+   */
+  async timelineWindows(
+    organisationId: string,
+    membershipIds: string[],
+    from: Date,
+    to: Date,
+  ): Promise<Map<string, TimelineWindow>> {
+    const windows = new Map<string, TimelineWindow>(
+      membershipIds.map((id) => [
+        id,
+        { entries: [], pausesByEntry: new Map(), samples: [] },
+      ]),
+    );
+    if (membershipIds.length === 0) return windows;
+
+    const [entries, samples] = await Promise.all([
+      this.timeEntries
+        .createQueryBuilder('entry')
+        .where('entry.organisationId = :organisationId', { organisationId })
+        .andWhere('entry.membershipId IN (:...membershipIds)', {
+          membershipIds,
+        })
+        .andWhere('entry.startedAt < :to', { to })
+        .andWhere('(entry.endedAt IS NULL OR entry.endedAt > :from)', { from })
+        .getMany(),
+      this.activitySamples.find({
+        where: {
+          organisationId,
+          membershipId: In(membershipIds),
+          periodStart: LessThan(to),
+          periodEnd: MoreThan(from),
+        },
+      }),
+    ]);
+
+    const pausesByEntry = await this.pausesByEntry(entries);
+    for (const entry of entries) {
+      const window = windows.get(entry.membershipId)!;
+      window.entries.push(entry);
+      const pauses = pausesByEntry.get(entry.id);
+      if (pauses) window.pausesByEntry.set(entry.id, pauses);
+    }
+    for (const sample of samples) {
+      windows.get(sample.membershipId)!.samples.push({
+        periodStart: sample.periodStart,
+        periodEnd: sample.periodEnd,
+        activePercentage: sample.activePercentage,
+        inputCounts: inputCountsOf(sample),
+      });
+    }
+    return windows;
   }
 
   /**
@@ -1212,7 +1908,12 @@ export class TimeEntriesService {
    * days cut at 3am — every overnight timer produced an entry starting
    * 3:00 AM that nobody worked.
    */
-  @Cron(CronExpression.EVERY_HOUR)
+  // waitForCompletion: never overlaps its last run, and lets a shutdown wait
+  // for it (see CronShutdownService).
+  @Cron(CronExpression.EVERY_HOUR, {
+    name: 'day-boundary-split',
+    waitForCompletion: true,
+  })
   async splitRunningEntriesAcrossDayBoundary(): Promise<void> {
     // Before the split, never after: an entry whose Device has gone should
     // be closed where the Device was last heard from, and splitting it
@@ -1222,28 +1923,49 @@ export class TimeEntriesService {
     await this.closeWebEntriesThatWentAway();
 
     const now = new Date();
-    // The widest possible boundary, so the query cannot miss an entry whose
-    // own Organisation sits in a later timezone; each is then split against
-    // its own.
-    const earliestTodayStart = this.startOfDayInZone(now, 'UTC');
+    // One pass per timezone, each against that zone's own midnight. A single
+    // cut-off for everyone can't work: UTC's midnight came 8 hours before
+    // Los Angeles's, so an entry started there at 21:00 wasn't picked up
+    // until the *next* UTC midnight — split 16 hours late, with the daily
+    // limit and every per-day total wrong until then. There are only ever a
+    // handful of zones, and each query selects only entries that really
+    // cross their organisation's midnight, oldest first, so a batch is never
+    // spent on entries that aren't due.
+    for (const configured of await this.timezonesInUse()) {
+      // A zone Intl can't read would throw and stop every other zone's
+      // split; UTC is what such an Organisation's days were cut at anyway.
+      const zone = isValidTimezone(configured) ? configured : 'UTC';
+      const todayStart = this.startOfDayInZone(now, zone);
+      const running = await this.timeEntries.find({
+        where: {
+          endedAt: IsNull(),
+          startedAt: LessThan(todayStart),
+          organisationId: Raw(
+            (column) =>
+              `${column} IN (SELECT "id" FROM "organisations" WHERE COALESCE("settings"->>'timezone', 'UTC') = :zone)`,
+            { zone: configured },
+          ),
+        },
+        order: { startedAt: 'ASC' },
+        take: DAY_BOUNDARY_SPLIT_BATCH_SIZE,
+      });
 
-    const running = await this.timeEntries.find({
-      where: { endedAt: IsNull(), startedAt: LessThan(earliestTodayStart) },
-      take: DAY_BOUNDARY_SPLIT_BATCH_SIZE,
-    });
-
-    const zonesThisBatch = new Map<string, string>();
-    for (const entry of running) {
-      const zone = await this.organisationTimezone(
-        entry.organisationId,
-        zonesThisBatch,
-      );
-      await this.splitAcrossDayBoundaries(
-        entry.id,
-        this.startOfDayInZone(now, zone),
-        zone,
-      );
+      for (const entry of running) {
+        await this.splitAcrossDayBoundaries(entry.id, todayStart, zone);
+      }
     }
+  }
+
+  /** Every timezone an Organisation is set to, as stored — UTC for none. */
+  private async timezonesInUse(): Promise<string[]> {
+    const rows = await this.organisations
+      .createQueryBuilder('organisation')
+      .select(
+        "DISTINCT COALESCE(organisation.settings->>'timezone', 'UTC')",
+        'zone',
+      )
+      .getRawMany<{ zone: string }>();
+    return rows.map((row) => row.zone);
   }
 
   /**
@@ -1256,7 +1978,11 @@ export class TimeEntriesService {
    * Since the agent heartbeats every 60 seconds, `lastSeenAt` marks
    * the last known active time.
    *
-   * Only applies to Devices; see `closeWebEntriesThatWentAway` for browsers.
+   * Only applies to desktop Devices; see `closeWebEntriesThatWentAway` for
+   * browsers. Phones are left out: iOS and Android suspend an app soon after
+   * it leaves the screen, so a phone goes quiet while its person is still
+   * working, and silence says nothing about whether they stopped. A phone's
+   * timer runs until it is stopped, and the app reminds them it is running.
    */
   async closeEntriesFromDevicesThatWentAway(now = new Date()): Promise<void> {
     const goneSince = new Date(now.getTime() - ABANDONED_TIMER_GRACE_MS);
@@ -1268,6 +1994,9 @@ export class TimeEntriesService {
       .andWhere('entry.deviceId IS NOT NULL')
       .andWhere('device.lastSeenAt IS NOT NULL')
       .andWhere('device.lastSeenAt < :goneSince', { goneSince })
+      .andWhere('device.platform NOT IN (:...mobilePlatforms)', {
+        mobilePlatforms: MOBILE_DEVICE_PLATFORMS,
+      })
       .select(['entry.id', 'entry.startedAt'])
       .addSelect('device.lastSeenAt', 'device_lastSeenAt')
       .take(ABANDONED_ENTRY_BATCH_SIZE)
@@ -1414,8 +2143,13 @@ export class TimeEntriesService {
     organisationId: string,
     now: Date,
   ): Promise<void> {
-    const limits = await this.workTimeLimitsFor(organisationId, membership);
-    const zone = await this.organisationTimezone(organisationId, new Map());
+    const organisations: OrganisationMemo = new Map();
+    const limits = await this.workTimeLimitsFor(
+      organisationId,
+      membership,
+      organisations,
+    );
+    const zone = await this.organisationTimezone(organisationId, organisations);
 
     // Read in the Organisation's zone, not the server's: near midnight the
     // two disagree, and a disabled day has to mean the member's day.
@@ -1448,7 +2182,7 @@ export class TimeEntriesService {
       const workedThisWeek = await this.workedSecondsSince(
         organisationId,
         membership.id,
-        await this.startOfWeekInZone(organisationId, now, zone),
+        await this.startOfWeekInZone(organisationId, now, zone, organisations),
       );
       if (workedThisWeek >= limits.weeklyLimitHours * 3600) {
         throw new ForbiddenException(
@@ -1468,16 +2202,20 @@ export class TimeEntriesService {
     membership: Membership,
     organisationId: string,
     running: TimeEntry[],
-    /** Shared with a caller that needs the zone too — see `organisationTimezone`. */
-    seen: Map<string, string> = new Map(),
+    /** Shared with a caller that reads the Organisation too — see `organisationRow`. */
+    organisations: OrganisationMemo = new Map(),
   ): Promise<WorkTimeLimitReached | undefined> {
-    const limits = await this.workTimeLimitsFor(organisationId, membership);
+    const limits = await this.workTimeLimitsFor(
+      organisationId,
+      membership,
+      organisations,
+    );
     if (limits.dailyLimitHours === null && limits.weeklyLimitHours === null) {
       return undefined;
     }
 
     const now = new Date();
-    const zone = await this.organisationTimezone(organisationId, seen);
+    const zone = await this.organisationTimezone(organisationId, organisations);
 
     const over = async (
       limitHours: number | null,
@@ -1493,7 +2231,7 @@ export class TimeEntriesService {
     } else if (
       await over(
         limits.weeklyLimitHours,
-        await this.startOfWeekInZone(organisationId, now, zone),
+        await this.startOfWeekInZone(organisationId, now, zone, organisations),
       )
     ) {
       reached = { kind: 'weekly', limitHours: limits.weeklyLimitHours! };
@@ -1523,7 +2261,14 @@ export class TimeEntriesService {
         { timeEntryId: In(ids), resumedAt: IsNull() },
         { resumedAt: now },
       );
-      await manager.update(TimeEntry, { id: In(ids) }, { endedAt: now });
+      await manager.update(
+        TimeEntry,
+        { id: In(ids) },
+        {
+          endedAt: now,
+          stopReason: reached.kind === 'daily' ? 'daily_limit' : 'weekly_limit',
+        },
+      );
       await this.auditLogService.record(manager, {
         action: 'time_entry.stopped_by_work_time_limit',
         organisationId,
@@ -1537,10 +2282,12 @@ export class TimeEntriesService {
   private async workTimeLimitsFor(
     organisationId: string,
     membership: Membership,
+    organisations: OrganisationMemo,
   ): Promise<WorkTimeLimits> {
-    const organisation = await this.organisations.findOne({
-      where: { id: organisationId },
-    });
+    const organisation = await this.organisationRow(
+      organisationId,
+      organisations,
+    );
     const settings = (organisation?.settings ?? {}) as Partial<WorkTimeLimits>;
     // pg hands `numeric` back as a string. `undefined` has to collapse to
     // null too: `Number(undefined)` is NaN, and a NaN limit compares false
@@ -1588,10 +2335,12 @@ export class TimeEntriesService {
     organisationId: string,
     now: Date,
     zone: string,
+    organisations: OrganisationMemo,
   ): Promise<Date> {
-    const organisation = await this.organisations.findOne({
-      where: { id: organisationId },
-    });
+    const organisation = await this.organisationRow(
+      organisationId,
+      organisations,
+    );
     const weekStartsOn: WeekStart =
       (organisation?.settings as { weekStartsOn?: string } | undefined)
         ?.weekStartsOn === 'sunday'
@@ -1607,27 +2356,40 @@ export class TimeEntriesService {
     return startOfDateKeyInZone(weekStartOfKey(today, weekStartsOn), zone);
   }
 
-  /**
-   * `seen` memoises within one batch. Passed in rather than held on the
-   * service, which is a singleton: a Map here would outlive every request
-   * and keep serving a zone an admin had already changed.
-   */
   private async organisationTimezone(
     organisationId: string,
-    seen: Map<string, string>,
+    organisations: OrganisationMemo,
   ): Promise<string> {
-    const cached = seen.get(organisationId);
-    if (cached) return cached;
-    const organisation = await this.organisations.findOne({
-      where: { id: organisationId },
-    });
+    const organisation = await this.organisationRow(
+      organisationId,
+      organisations,
+    );
     const settings = organisation?.settings as
       { timezone?: string } | undefined;
     // UTC is the value every Organisation was created with, and the right
     // answer when the row has gone.
-    const zone = settings?.timezone ?? 'UTC';
-    seen.set(organisationId, zone);
-    return zone;
+    return settings?.timezone ?? 'UTC';
+  }
+
+  /**
+   * The Organisation row, read once per memo: a poll needs its limits, zone
+   * and week start, and used to read the same row for each. The memo is
+   * passed in rather than held on the service, which is a singleton: a Map
+   * here would outlive every request and keep serving settings an admin had
+   * already changed.
+   */
+  private async organisationRow(
+    organisationId: string,
+    organisations: OrganisationMemo,
+  ): Promise<Organisation | null> {
+    if (organisations.has(organisationId)) {
+      return organisations.get(organisationId)!;
+    }
+    const organisation = await this.organisations.findOne({
+      where: { id: organisationId },
+    });
+    organisations.set(organisationId, organisation);
+    return organisation;
   }
 
   /**
@@ -1683,6 +2445,12 @@ export class TimeEntriesService {
             source: entry.source,
             deviceId: entry.deviceId,
             lastSeenAt: entry.lastSeenAt,
+            // Only for a day the server heard about late, not one it saw live.
+            reportedLateSeconds:
+              entry.reportedLateSeconds &&
+              boundary.getTime() < entry.createdAt.getTime()
+                ? entry.reportedLateSeconds
+                : null,
           }),
         );
 
@@ -1791,14 +2559,31 @@ export class TimeEntriesService {
     this.assertValidRange(startedAt, endedAt);
     // Editing has always refused an overlap; creating never did, so a span
     // could be typed that editing then would not let you keep.
-    await this.assertNoOverlap(
+    const clashes = await this.findOverlaps(
       membership.id,
       null,
-      null,
+      [],
       startedAt,
       endedAt,
       'manual',
     );
+    if (clashes.length > 0) {
+      if (!dto.merge) throw this.overlapConflict(clashes, 'manual');
+      return await this.merge({
+        organisationId,
+        userId,
+        membershipId: membership.id,
+        deviceId: null,
+        scope: 'manual',
+        startedAt,
+        endedAt,
+        projectId,
+        taskId: task?.id ?? null,
+        edited: null,
+        clashes,
+        reason: dto.reason,
+      });
+    }
 
     const entry = this.timeEntries.create({
       organisationId,
@@ -1840,9 +2625,12 @@ export class TimeEntriesService {
    * editor can see — see `canEditEntry`.
    *
    * An unstopped entry (`endedAt IS NULL`, which a *paused* one also is)
-   * can still have its Project, Task and start corrected. Only `endedAt` is
-   * refused: setting it here would end the timer without emitting
-   * `time_entry.stopped`, leaving no account of how it ended — use `stop`.
+   * can still have its Project, Task and start corrected, and the timer
+   * keeps running. Only `endedAt` is refused on a ticking one: setting it
+   * here would end the timer without emitting `time_entry.stopped`, leaving
+   * no account of how it ended — use `stop`. A new start for it can't be in
+   * the future, overlap another entry up to now, or pass its first pause
+   * (see `assertRunningStartFits`).
    *
    * Moving an unstopped entry to another Project takes the time already
    * accrued with it; nothing is split at the edit point (see `split`).
@@ -1940,21 +2728,45 @@ export class TimeEntriesService {
     const nextEndedAt = dto.endedAt ? new Date(dto.endedAt) : entry.endedAt;
     if (nextEndedAt) {
       this.assertValidRange(nextStartedAt, nextEndedAt);
-      await this.assertNoOverlap(
+      // A manual entry is held to the stricter rule however it is reached,
+      // so one cannot be edited into an overlap it could not be created
+      // with.
+      const scope: OverlapScope =
+        entry.source === TimeEntrySource.MANUAL ? 'manual' : 'tracked';
+      const clashes = await this.findOverlaps(
         entry.membershipId,
         entry.deviceId,
-        entry.id,
+        [entry.id],
         nextStartedAt,
         nextEndedAt,
-        // A manual entry is held to the stricter rule however it is reached,
-        // so one cannot be edited into an overlap it could not be created
-        // with.
-        entry.source === TimeEntrySource.MANUAL ? 'manual' : 'tracked',
+        scope,
       );
-    } else if (nextStartedAt.getTime() > Date.now()) {
-      // No end to bracket the start against — but a future start would still
-      // render as a negative elapsed time.
-      throw new ConflictException('Start time cannot be in the future.');
+      if (clashes.length > 0) {
+        if (!dto.merge) throw this.overlapConflict(clashes, scope);
+        return await this.merge({
+          organisationId,
+          userId,
+          membershipId: entry.membershipId,
+          deviceId: entry.deviceId,
+          scope,
+          startedAt: nextStartedAt,
+          endedAt: nextEndedAt,
+          projectId: nextProjectId,
+          taskId: nextTaskId,
+          edited: entry,
+          clashes,
+          reason: dto.reason,
+        });
+      }
+    } else {
+      if (nextStartedAt.getTime() > Date.now()) {
+        // No end to bracket the start against — but a future start would
+        // still render as a negative elapsed time.
+        throw new ConflictException('Start time cannot be in the future.');
+      }
+      if (nextStartedAt.getTime() !== entry.startedAt.getTime()) {
+        await this.assertRunningStartFits(entry, nextStartedAt);
+      }
     }
 
     const changed: Record<string, { from: unknown; to: unknown }> = {};
@@ -2086,10 +2898,17 @@ export class TimeEntriesService {
             endedAt: originalEndedAt,
             source: entry.source,
             deviceId: entry.deviceId,
+            reportedLateSeconds: entry.reportedLateSeconds,
+            // The tapped stop now ends this half (ADR-0042), and so does
+            // whatever ended it.
+            ...locationColumns('stop', readLocation(entry, 'stop')),
+            stopReason: entry.stopReason,
           }),
         );
 
         entry.endedAt = at;
+        entry.stopReason = null;
+        Object.assign(entry, locationColumns('stop', null));
         const firstHalf = await manager.save(entry);
 
         await this.movePausesAcrossSplit(
@@ -2119,6 +2938,197 @@ export class TimeEntriesService {
     return {
       first: await this.toSummary(first),
       second: await this.toSummary(second),
+    };
+  }
+
+  /**
+   * Cuts a typed range `[from, to)` out of one stopped entry. `remove` drops
+   * the range and keeps the time either side as separate entries; `split`
+   * keeps all three pieces (before, the range, after) so the middle one can
+   * be moved to another Project. A range touching either end of the entry
+   * leaves no piece on that side.
+   *
+   * Built from the same cut `split` makes, twice: first at `to`, then at
+   * `from`, each moving the pauses after it onto the new piece. The original
+   * row stays the earliest piece, keeping its id. Removing the range then
+   * deletes the middle piece and the captures nothing else covers, like
+   * `remove`, and needs a reason when the organisation requires one.
+   *
+   * Same permission as editing (`canEditEntry`).
+   */
+  async cutRange(
+    organisationId: string,
+    userId: string,
+    timeEntryId: string,
+    dto: CutTimeEntryRangeDto,
+  ): Promise<{ entries: TimeEntrySummary[] }> {
+    const membership = await this.getActiveMembership(organisationId, userId);
+    const entry = await this.timeEntries.findOne({
+      where: { id: timeEntryId, organisationId },
+    });
+    if (!entry) {
+      throw new NotFoundException('Time entry not found.');
+    }
+    if (
+      !(await this.canEditEntry(membership, organisationId, entry.membershipId))
+    ) {
+      throw new ForbiddenException(
+        'You do not have permission to change this time entry.',
+      );
+    }
+    if (entry.endedAt === null) {
+      throw new ConflictException(
+        'This timer has not stopped yet — stop it before cutting time out of it.',
+      );
+    }
+    if (dto.mode === 'remove') {
+      await this.assertReasonGiven(organisationId, dto.reason);
+    }
+
+    const from = new Date(dto.from);
+    const to = new Date(dto.to);
+    const originalStartedAt = entry.startedAt;
+    const originalEndedAt = entry.endedAt;
+    if (to.getTime() <= from.getTime()) {
+      throw new ConflictException('The range must end after it starts.');
+    }
+    if (
+      from.getTime() < originalStartedAt.getTime() ||
+      to.getTime() > originalEndedAt.getTime()
+    ) {
+      throw new ConflictException(
+        'The range must fall between the start and end of the entry.',
+      );
+    }
+    if (
+      from.getTime() === originalStartedAt.getTime() &&
+      to.getTime() === originalEndedAt.getTime()
+    ) {
+      throw new ConflictException(
+        dto.mode === 'remove'
+          ? 'The range covers the whole entry — delete the entry instead.'
+          : 'The range covers the whole entry, so there is nothing to split.',
+      );
+    }
+
+    // Whichever piece ends at the original end carries the tapped stop's
+    // location (ADR-0042); a removed piece takes its stamp with it.
+    const stopStamp = readLocation(entry, 'stop');
+    // Likewise why it ended, read before the entry itself is shortened.
+    const originalStopReason = entry.stopReason;
+    const piece = (
+      manager: EntityManager,
+      startedAt: Date,
+      endedAt: Date,
+      stop: LocationStamp | null = null,
+    ) =>
+      manager.save(
+        manager.create(TimeEntry, {
+          organisationId,
+          membershipId: entry.membershipId,
+          projectId: entry.projectId,
+          taskId: entry.taskId,
+          startedAt,
+          endedAt,
+          source: entry.source,
+          type: entry.type,
+          deviceId: entry.deviceId,
+          reportedLateSeconds: entry.reportedLateSeconds,
+          ...locationColumns('stop', stop),
+          stopReason:
+            endedAt.getTime() === originalEndedAt.getTime()
+              ? originalStopReason
+              : null,
+        }),
+      );
+
+    const { kept, pruned } = await this.dataSource.transaction(
+      async (manager) => {
+        let after: TimeEntry | null = null;
+        if (to.getTime() < originalEndedAt.getTime()) {
+          after = await piece(manager, to, originalEndedAt, stopStamp);
+          entry.endedAt = to;
+          entry.stopReason = null;
+          Object.assign(entry, locationColumns('stop', null));
+          await manager.save(entry);
+          await this.movePausesAcrossSplit(
+            manager,
+            organisationId,
+            entry.id,
+            after.id,
+            to,
+          );
+        }
+
+        let before: TimeEntry | null = null;
+        let middle: TimeEntry = entry;
+        if (from.getTime() > originalStartedAt.getTime()) {
+          middle = await piece(
+            manager,
+            from,
+            to,
+            after === null ? stopStamp : null,
+          );
+          entry.endedAt = from;
+          entry.stopReason = null;
+          Object.assign(entry, locationColumns('stop', null));
+          before = await manager.save(entry);
+          await this.movePausesAcrossSplit(
+            manager,
+            organisationId,
+            entry.id,
+            middle.id,
+            from,
+          );
+        }
+
+        let result: PrunedCaptures | null = null;
+        if (dto.mode === 'remove') {
+          await manager.delete(TimeEntry, { id: middle.id });
+          result = await this.captureCleanup.pruneUncovered(
+            manager,
+            entry.membershipId,
+            { from, to },
+          );
+        }
+
+        const keptPieces = [
+          before,
+          dto.mode === 'split' ? middle : null,
+          after,
+        ].filter((value): value is TimeEntry => value !== null);
+
+        await this.auditLogService.record(manager, {
+          action:
+            dto.mode === 'remove'
+              ? 'time_entry.range_removed'
+              : 'time_entry.split',
+          organisationId,
+          actorUserId: userId,
+          metadata: {
+            timeEntryId: entry.id,
+            // The removed span, shaped like a deletion's snapshot so the
+            // Manual time edits report can read it the same way.
+            membershipId: entry.membershipId,
+            projectId: entry.projectId,
+            taskId: entry.taskId,
+            startedAt: from,
+            endedAt: to,
+            originalStartedAt,
+            originalEndedAt,
+            resultingTimeEntryIds: keptPieces.map((kept) => kept.id),
+            ...(dto.reason ? { reason: dto.reason } : {}),
+            ...(result ? { prunedCaptures: this.capturesSummary(result) } : {}),
+          },
+        });
+
+        return { kept: keptPieces, pruned: result };
+      },
+    );
+
+    await this.captureCleanup.deleteStoredObjects(pruned?.storageKeys ?? []);
+    return {
+      entries: await Promise.all(kept.map((kept) => this.toSummary(kept))),
     };
   }
 
@@ -2244,6 +3254,46 @@ export class TimeEntriesService {
   }
 
   /**
+   * A new start for an entry that hasn't stopped (running or paused). It
+   * has no end yet, so the span it will claim runs to "now":
+   *
+   * - It must not overlap another entry. Moving a running timer's start
+   *   earlier over time already tracked would count that time twice.
+   * - It must not pass the timer's first pause. Pauses are subtracted from
+   *   the entry's duration, so one left before the start would take away
+   *   time the entry no longer covers.
+   */
+  private async assertRunningStartFits(
+    entry: TimeEntry,
+    nextStartedAt: Date,
+  ): Promise<void> {
+    const firstPause = await this.timeEntryPauses.findOne({
+      where: { timeEntryId: entry.id },
+      order: { pausedAt: 'ASC' },
+    });
+    if (firstPause && nextStartedAt.getTime() > firstPause.pausedAt.getTime()) {
+      throw new ConflictException(
+        'Start time must be before this timer was first paused.',
+      );
+    }
+    const scope: OverlapScope =
+      entry.source === TimeEntrySource.MANUAL ? 'manual' : 'tracked';
+    const clashes = await this.findOverlaps(
+      entry.membershipId,
+      entry.deviceId,
+      [entry.id],
+      nextStartedAt,
+      new Date(),
+      scope,
+    );
+    if (clashes.length > 0) {
+      // Never offered as a merge: this entry is the running one, with no end
+      // to merge up to, however finished the entries it ran into are.
+      throw this.overlapConflict(clashes, scope, { mergeable: false });
+    }
+  }
+
+  /**
    * Rejects a span that would sit on top of another of this person's
    * entries. Touching endpoints are fine — one entry ending exactly where
    * the next begins is adjacency, not overlap, and is what `switch`
@@ -2263,6 +3313,59 @@ export class TimeEntriesService {
     endedAt: Date,
     scope: OverlapScope,
   ): Promise<void> {
+    const clashes = await this.findOverlaps(
+      membershipId,
+      deviceId,
+      timeEntryId === null ? [] : [timeEntryId],
+      startedAt,
+      endedAt,
+      scope,
+    );
+    if (clashes.length > 0) {
+      throw this.overlapConflict(clashes, scope);
+    }
+  }
+
+  /**
+   * Every entry `[startedAt, endedAt)` overlaps on the same timeline, oldest
+   * first, with its Project loaded so the refusal can name it.
+   */
+  private async findOverlaps(
+    membershipId: string,
+    deviceId: string | null,
+    excludeIds: string[],
+    startedAt: Date,
+    endedAt: Date,
+    scope: OverlapScope,
+  ): Promise<TimeEntry[]> {
+    const where = this.overlapWhere(
+      membershipId,
+      deviceId,
+      excludeIds,
+      startedAt,
+      endedAt,
+      scope,
+    );
+    // One row answers the common case, no overlap at all; the full list is
+    // only fetched to name the clashes.
+    const first = await this.timeEntries.findOne({ where });
+    if (!first) return [];
+    const all = await this.timeEntries.find({
+      where,
+      relations: { project: true },
+      order: { startedAt: 'ASC' },
+    });
+    return all.length > 0 ? all : [first];
+  }
+
+  private overlapWhere(
+    membershipId: string,
+    deviceId: string | null,
+    excludeIds: string[],
+    startedAt: Date,
+    endedAt: Date,
+    scope: OverlapScope,
+  ): FindOptionsWhere<TimeEntry>[] {
     // Two scopes, because two different things are being prevented.
     //
     // A *tracked* entry is scoped to its Device, mirroring the running-timer
@@ -2283,29 +3386,271 @@ export class TimeEntriesService {
     const sameTimeline = {
       membershipId,
       ...deviceScope,
-      ...(timeEntryId === null ? {} : { id: Not(timeEntryId) }),
+      ...(excludeIds.length === 0
+        ? {}
+        : {
+            id:
+              excludeIds.length === 1
+                ? Not(excludeIds[0])
+                : Not(In(excludeIds)),
+          }),
     };
-    const clash = await this.timeEntries.findOne({
-      where: [
-        {
-          ...sameTimeline,
-          startedAt: LessThan(endedAt),
-          endedAt: MoreThan(startedAt),
-        },
-        {
-          ...sameTimeline,
-          startedAt: LessThan(endedAt),
-          endedAt: IsNull(),
-        },
-      ],
-    });
-    if (clash) {
-      throw new ConflictException(
+    return [
+      {
+        ...sameTimeline,
+        startedAt: LessThan(endedAt),
+        endedAt: MoreThan(startedAt),
+      },
+      {
+        ...sameTimeline,
+        startedAt: LessThan(endedAt),
+        endedAt: IsNull(),
+      },
+    ];
+  }
+
+  /**
+   * The refusal for an overlap, naming each entry in the way so the form can
+   * say which ones clash and offer to merge them (see `merge`). `canMerge`
+   * is false when one of them is still running, or when the entry being
+   * saved is (`mergeable: false`): a running entry has no end to merge up to.
+   */
+  private overlapConflict(
+    clashes: TimeEntry[],
+    scope: OverlapScope,
+    { mergeable = true }: { mergeable?: boolean } = {},
+  ): ConflictException {
+    return new ConflictException({
+      statusCode: 409,
+      error: 'Conflict',
+      message:
         scope === 'manual'
           ? 'These times overlap time already tracked for this person. Adjust the times so they do not cover the same period.'
           : 'These times overlap another time entry from the same device — one machine cannot track two entries at once. Adjust the times so they do not cover the same period.',
+      overlaps: clashes.map((clash) => ({
+        id: clash.id,
+        projectName: clash.project?.name ?? null,
+        startedAt: clash.startedAt,
+        endedAt: clash.endedAt,
+      })),
+      canMerge: mergeable && clashes.every((clash) => clash.endedAt !== null),
+    });
+  }
+
+  /**
+   * Saves a span (a new manual entry, or an edit) by merging it with every
+   * entry it overlaps into one entry, instead of refusing.
+   *
+   * - The merged entry runs from the earliest start to the latest end, and
+   *   takes the Project and Task chosen in the form.
+   * - It keeps a tracked entry's row (its id, Device and source) when any
+   *   piece was tracked, so its screenshots and activity stay attached; it is
+   *   manual only when every piece was. The span only grows, so no capture
+   *   falls outside it.
+   * - Its pauses become the gaps where *no* piece was working, so merging
+   *   never counts time twice and never turns a break into worked time.
+   * - Anything the grown span now reaches on the same timeline is merged
+   *   too, so the result never overlaps a neighbour it skipped.
+   * - A running entry can't be merged: it has no end yet. Edit its start
+   *   instead (ADR-0035).
+   */
+  private async merge(params: {
+    organisationId: string;
+    userId: string;
+    membershipId: string;
+    deviceId: string | null;
+    scope: OverlapScope;
+    startedAt: Date;
+    endedAt: Date;
+    projectId: string | null;
+    taskId: string | null;
+    /** The entry being edited, as it was before this edit; null when adding. */
+    edited: TimeEntry | null;
+    clashes: TimeEntry[];
+    reason?: string;
+  }): Promise<TimeEntrySummary> {
+    const { organisationId, userId, membershipId, edited } = params;
+    const now = new Date();
+
+    const pieces = new Map(params.clashes.map((clash) => [clash.id, clash]));
+    let start = params.startedAt.getTime();
+    let end = params.endedAt.getTime();
+    const widen = (entry: TimeEntry) => {
+      start = Math.min(start, entry.startedAt.getTime());
+      end = Math.max(end, (entry.endedAt ?? now).getTime());
+    };
+    params.clashes.forEach(widen);
+    for (let round = 0; round < MERGE_MAX_ROUNDS; round++) {
+      const reached = await this.timeEntries.find({
+        where: this.overlapWhere(
+          membershipId,
+          params.deviceId,
+          [...pieces.keys(), ...(edited ? [edited.id] : [])],
+          new Date(start),
+          new Date(end),
+          params.scope,
+        ),
+      });
+      if (reached.length === 0) break;
+      for (const entry of reached) {
+        pieces.set(entry.id, entry);
+        widen(entry);
+      }
+    }
+
+    const clashes = [...pieces.values()];
+    if (clashes.some((clash) => clash.endedAt === null)) {
+      throw new ConflictException(
+        "One of the overlapping entries is still running, so they can't be merged. Stop it first, or edit its start time instead.",
       );
     }
+
+    const ids = [...clashes.map((clash) => clash.id)];
+    if (edited) ids.push(edited.id);
+    const pausesByEntry = groupPausesByEntry(
+      await this.timeEntryPauses.find({ where: { timeEntryId: In(ids) } }),
+    );
+    const activeOf = (
+      entry: Pick<TimeEntry, 'startedAt' | 'endedAt'>,
+      id?: string,
+    ) => activeIntervals(entry, id ? (pausesByEntry.get(id) ?? []) : [], now);
+    const clashActive = clashes.flatMap((clash) => activeOf(clash, clash.id));
+    const savedActive = activeOf(
+      { startedAt: params.startedAt, endedAt: params.endedAt },
+      edited?.id,
+    );
+    const workedBefore = unionSeconds([
+      ...clashActive,
+      ...(edited ? activeOf(edited, edited.id) : []),
+    ]);
+    const workedAfter = [...clashActive, ...savedActive];
+    const gaps = gapsWithin({ start, end }, workedAfter);
+
+    const candidates = edited ? [edited, ...clashes] : clashes;
+    const byStart = (a: TimeEntry, b: TimeEntry) =>
+      a.startedAt.getTime() - b.startedAt.getTime();
+    const survivor =
+      candidates
+        .filter((entry) => entry.source !== TimeEntrySource.MANUAL)
+        .sort(byStart)[0] ??
+      edited ??
+      [...clashes].sort(byStart)[0];
+    const mergedIds = candidates
+      .filter((entry) => entry.id !== survivor.id)
+      .map((entry) => entry.id);
+    const editedSpan = edited
+      ? { from: edited.startedAt, to: edited.endedAt ?? now }
+      : null;
+    const startedAt = new Date(start);
+    const endedAt = new Date(end);
+    const reportedLate = candidates.flatMap((entry) =>
+      typeof entry.reportedLateSeconds === 'number'
+        ? [entry.reportedLateSeconds]
+        : [],
+    );
+    // The merged entry keeps a tap's location only where that tap still
+    // bounds it: the start of whichever piece began it, the stop of
+    // whichever ended it (ADR-0042). Never one picked from the middle.
+    const startStamp =
+      candidates
+        .filter((entry) => entry.startedAt.getTime() === start)
+        .map((entry) => readLocation(entry, 'start'))
+        .find((stamp) => stamp !== null) ?? null;
+    const stopStamp =
+      candidates
+        .filter((entry) => entry.endedAt?.getTime() === end)
+        .map((entry) => readLocation(entry, 'stop'))
+        .find((stamp) => stamp !== null) ?? null;
+    // Why it ended belongs to whichever piece ends the merged entry.
+    const endingStopReason =
+      candidates
+        .filter((entry) => entry.endedAt?.getTime() === end)
+        .map((entry) => entry.stopReason ?? null)
+        .find((reason) => reason !== null) ?? null;
+
+    const pruned = await this.dataSource.transaction(async (manager) => {
+      await manager.delete(TimeEntryPause, { timeEntryId: In(ids) });
+      if (mergedIds.length > 0) {
+        await manager.delete(TimeEntry, { id: In(mergedIds) });
+      }
+      // `update`, not `save`: a loaded `project` relation would otherwise
+      // win over the new `projectId`.
+      await manager.update(
+        TimeEntry,
+        { id: survivor.id },
+        {
+          startedAt,
+          endedAt,
+          projectId: params.projectId,
+          taskId: params.taskId,
+          // Untouched unless one of the pieces was ended by Hi Day.
+          ...(candidates.some((entry) => entry.stopReason)
+            ? { stopReason: endingStopReason }
+            : {}),
+          // A merge must not clear the tag any of its pieces carried.
+          ...(reportedLate.length
+            ? { reportedLateSeconds: Math.max(...reportedLate) }
+            : {}),
+          // Untouched unless one of the pieces came from a phone.
+          ...(candidates.some(
+            (entry) =>
+              readLocation(entry, 'start') || readLocation(entry, 'stop'),
+          )
+            ? {
+                ...locationColumns('start', startStamp),
+                ...locationColumns('stop', stopStamp),
+              }
+            : {}),
+        },
+      );
+      for (const gap of gaps) {
+        await manager.save(
+          manager.create(TimeEntryPause, {
+            organisationId,
+            timeEntryId: survivor.id,
+            pausedAt: new Date(gap.start),
+            resumedAt: new Date(gap.end),
+          }),
+        );
+      }
+      // Only the edited entry can have given up time outside the merged
+      // span; every other piece lies inside it.
+      const result = editedSpan
+        ? await this.captureCleanup.pruneUncovered(
+            manager,
+            membershipId,
+            editedSpan,
+          )
+        : null;
+
+      await this.auditLogService.record(manager, {
+        action: 'time_entry.merged',
+        organisationId,
+        actorUserId: userId,
+        metadata: {
+          timeEntryId: survivor.id,
+          mergedTimeEntryIds: mergedIds,
+          membershipId,
+          projectId: params.projectId,
+          taskId: params.taskId,
+          startedAt,
+          endedAt,
+          // What the merge added to the person's worked time, counted once:
+          // the Manual time edits report shows this as the change.
+          addedSeconds: unionSeconds(workedAfter) - workedBefore,
+          origin: edited ? 'edit' : 'add',
+          reason: params.reason ?? null,
+          ...(result ? { prunedCaptures: this.capturesSummary(result) } : {}),
+        },
+      });
+      return result;
+    });
+
+    await this.captureCleanup.deleteStoredObjects(pruned?.storageKeys ?? []);
+    const saved = await this.timeEntries.findOne({
+      where: { id: survivor.id, organisationId },
+    });
+    return await this.toSummary(saved!);
   }
 
   /** Through the shared resolver so this and the agent's settings poll
@@ -2346,7 +3691,7 @@ export class TimeEntriesService {
   private async getActivityFor(
     membershipId: string,
     entries: TimeEntry[],
-  ): Promise<Map<string, { percentage: number; coveredSeconds: number }>> {
+  ): Promise<Map<string, EntryActivity>> {
     if (entries.length === 0) return new Map();
 
     // No end to weight against, so now stands in — which also trims the
@@ -2369,10 +3714,12 @@ export class TimeEntriesService {
     });
     if (samples.length === 0) return new Map();
 
-    const byEntry = new Map<
-      string,
-      { percentage: number; coveredSeconds: number }
-    >();
+    const counted = samples.map((sample) => ({
+      periodStart: sample.periodStart,
+      periodEnd: sample.periodEnd,
+      inputCounts: inputCountsOf(sample),
+    }));
+    const byEntry = new Map<string, EntryActivity>();
     for (const entry of entries) {
       let weighted = 0;
       let coveredMs = 0;
@@ -2388,6 +3735,12 @@ export class TimeEntriesService {
         byEntry.set(entry.id, {
           percentage: Math.round(weighted / coveredMs),
           coveredSeconds: Math.round(coveredMs / 1000),
+          // Shared out the same way: a period half inside the entry gives
+          // it half its counts.
+          inputCounts: inputCountsIn(counted, {
+            start: entry.startedAt.getTime(),
+            end: endMsOf(entry),
+          }),
         });
       }
     }
@@ -2421,11 +3774,12 @@ export class TimeEntriesService {
     userId: string,
     deviceId: string | null,
     /** See `PauseTimeEntryDto.opId` — a pause is a stop, and replays alike. */
-    options: { operationId?: string } = {},
+    options: { operationId?: string; stopReason?: unknown } = {},
   ): Promise<TimeEntrySummary> {
     return await this.stop(organisationId, userId, deviceId, undefined, {
       action: 'time_entry.paused',
       operationId: options.operationId,
+      stopReason: options.stopReason,
     });
   }
 
@@ -2619,16 +3973,23 @@ export class TimeEntriesService {
       if (!target) {
         throw new NotFoundException('Membership not found.');
       }
-      // A project manager reaches everyone on their Project — the target's
-      // own access is checked just below. Otherwise it's the same bound as
-      // editing: writing to someone's timesheet is never wider than being
-      // able to read it.
-      if (
-        reach === 'team' &&
-        !(await this.canSeeMembership(caller, organisationId, target.id))
-      ) {
+      // Either reach will do. An org admin/manager writes to whoever they
+      // can see — the same bound as editing, so writing to someone's
+      // timesheet is never wider than reading it. A project manager writes
+      // to the people *on their Project* (`isOnProjectForItsManager`).
+      const seen =
+        reach.team &&
+        (await this.canSeeMembership(caller, organisationId, target.id));
+      const onProject =
+        !seen &&
+        reach.project &&
+        projectId !== null &&
+        (await this.isOnProjectForItsManager(target, projectId));
+      if (!seen && !onProject) {
         throw new ForbiddenException(
-          "You do not have access to this member's timesheet.",
+          reach.team
+            ? "You do not have access to this member's timesheet."
+            : 'A project manager can only add time for members of their project.',
         );
       }
       if (projectId !== null) await this.assertProjectAccess(target, projectId);
@@ -2667,33 +4028,62 @@ export class TimeEntriesService {
 
   /**
    * Whether `caller` may attribute a manual entry to someone else on this
-   * Project, and whom: a direct `manager`-tier ProjectMembership reaches
-   * everyone on the Project (`'project'`); otherwise an org admin/manager
-   * reaches whoever they can see (`'team'` — see `canSeeMembership`). A
-   * project role only ever *adds* access (see ProjectRoleGuard). Team-derived
-   * project access carries no role tier of its own, so it doesn't unlock
-   * this — only a direct ProjectMembership does.
+   * Project, and through which reach: a direct `manager`-tier
+   * ProjectMembership reaches the members of the Project (`project` — see
+   * `isOnProjectForItsManager`); an org admin/manager reaches whoever they
+   * can see (`team` — see `canSeeMembership`). Someone can hold both — an
+   * admin who also manages a Project — and keeps both: a project role only
+   * ever *adds* access (see ProjectRoleGuard). Team-derived project access
+   * carries no role tier of its own, so it doesn't unlock this — only a
+   * direct ProjectMembership does.
    */
   private async assertCanLogTimeForOthers(
     caller: Membership,
     projectId: string | null,
-  ): Promise<'project' | 'team'> {
+  ): Promise<{ project: boolean; team: boolean }> {
     const callerProjectMembership =
       projectId === null
         ? null
         : await this.projectMemberships.findOne({
             where: { projectId, membershipId: caller.id },
           });
-    if (callerProjectMembership?.role === ProjectMembershipRole.MANAGER) {
-      return 'project';
-    }
-    if (ORG_WIDE_ROLES.includes(caller.role)) {
-      return 'team';
-    }
+    const reach = {
+      project: callerProjectMembership?.role === ProjectMembershipRole.MANAGER,
+      team: ORG_WIDE_ROLES.includes(caller.role),
+    };
+    if (reach.project || reach.team) return reach;
 
     throw new ForbiddenException(
       'Only a project manager, or an org admin/manager, can log time for someone else.',
     );
+  }
+
+  /**
+   * Whether a project manager may put hours on `target`'s timesheet: they
+   * have to be *on* the Project, directly in a time-tracking role or through
+   * a Team, and not an org admin or manager.
+   *
+   * `assertProjectAccess` alone isn't enough here, because it lets any org
+   * admin/manager track on any Project. Through that, a plain member who
+   * manages one Project could add hours to an admin's timesheet, even an
+   * admin with no connection to the Project at all. Running a Project is
+   * authority over the people on it, never over the people who run the
+   * Organisation — the same rule that keeps them out of a manager's view.
+   */
+  private async isOnProjectForItsManager(
+    target: Membership,
+    projectId: string,
+  ): Promise<boolean> {
+    if (ORG_WIDE_ROLES.includes(target.role)) return false;
+    const projectMembership = await this.projectMemberships.findOne({
+      where: { projectId, membershipId: target.id },
+    });
+    // Same two routes as `assertProjectAccess`: a viewer row doesn't track,
+    // but a Team on the Project still can.
+    if (projectMembership && isTimeTrackingRole(projectMembership.role)) {
+      return true;
+    }
+    return hasTeamProjectAccess(this.projectTeams, projectId, target.id);
   }
 
   /**
@@ -2808,8 +4198,10 @@ export class TimeEntriesService {
     deviceId: string | null,
     endedAt: Date,
   ): Promise<TimeEntry | null> {
-    // The web has no offline mode to reconcile: a closed browser is gone,
-    // and its entry ending at the last poll is the whole truth.
+    // The web has no offline queue to reconcile, so a late stop never
+    // extends its cut. A tab that went quiet may still have been in use,
+    // though: the person is asked instead (`cutWhileAway`, ADR-0028's
+    // "The web").
     if (deviceId === null) return null;
 
     const abandoned = await this.timeEntries.findOne({
@@ -2992,6 +4384,30 @@ export class TimeEntriesService {
     }
   }
 
+  /**
+   * `lateMs` in whole seconds when it is past this organisation's
+   * threshold (see `LATE_REPORT_FLOOR_MS`), else null. The organisation is
+   * read only for lateness past the floor, so most calls skip the lookup.
+   */
+  private async lateReportSeconds(
+    organisationId: string,
+    lateMs: number,
+  ): Promise<number | null> {
+    if (lateMs <= LATE_REPORT_FLOOR_MS) return null;
+    const organisation = await this.organisations.findOne({
+      where: { id: organisationId },
+    });
+    const settings = (organisation?.settings ?? {}) as {
+      idleThresholdMinutes?: number;
+    };
+    const idleMs =
+      (settings.idleThresholdMinutes ?? DEFAULT_IDLE_POLICY.thresholdMinutes) *
+      60_000;
+    return lateMs > Math.max(LATE_REPORT_FLOOR_MS, idleMs)
+      ? Math.round(lateMs / 1000)
+      : null;
+  }
+
   private async resolveStartedAt(
     membershipId: string,
     deviceId: string | null,
@@ -3168,7 +4584,7 @@ export class TimeEntriesService {
     viewerMembership: Membership,
     pauseState: PauseState,
     canModifyTime: boolean,
-    activity: { percentage: number; coveredSeconds: number } | undefined,
+    activity: EntryActivity | undefined,
     activityRecorded: boolean,
   ): TimeEntryListItem {
     // To now while still running, less paused and kept-idle time: the
@@ -3200,8 +4616,11 @@ export class TimeEntriesService {
       activePercentage: activity?.percentage ?? null,
       activityCoveredSeconds: activity ? activity.coveredSeconds : null,
       activityMeasurableSeconds: activity ? measurableSeconds : null,
+      inputCounts: activity?.inputCounts ?? null,
       activityRecorded,
       idleSeconds: entry.idleSeconds ?? null,
+      reportedLateSeconds: entry.reportedLateSeconds ?? null,
+      stopReason: summaryStopReason(entry),
       durationSeconds: entry.endedAt
         ? Math.round(
             (entry.endedAt.getTime() - entry.startedAt.getTime()) / 1000,
@@ -3210,6 +4629,8 @@ export class TimeEntriesService {
       canEdit: canModifyTime,
       canDelete: this.canDeleteEntry(viewerMembership, entry.membershipId),
       pauses: pauseState.spans,
+      startLocation: readLocation(entry, 'start'),
+      stopLocation: readLocation(entry, 'stop'),
     };
   }
 
@@ -3307,7 +4728,11 @@ export class TimeEntriesService {
         { timeEntryId: In(ids), resumedAt: IsNull() },
         { resumedAt: now },
       );
-      await manager.update(TimeEntry, { id: In(ids) }, { endedAt: now });
+      await manager.update(
+        TimeEntry,
+        { id: In(ids) },
+        { endedAt: now, stopReason: 'app_not_allowed' },
+      );
       await this.auditLogService.record(manager, {
         action: 'time_entry.stopped_by_allowed_apps',
         organisationId,
@@ -3375,4 +4800,17 @@ export class TimeEntriesService {
       entryMembershipId === viewerMembership.id
     );
   }
+}
+
+/**
+ * Why an entry ended, as the timesheet shows it. The sweeper's close is
+ * derived rather than stored: `closedAsAbandoned` already records it, and
+ * a stop the Device sends later replaces both. A web timer has no Device:
+ * what went quiet was its page.
+ */
+function summaryStopReason(entry: TimeEntry): StopReason | null {
+  const stored = cleanStopReason(entry.stopReason);
+  if (stored) return stored;
+  if (!entry.closedAsAbandoned || !entry.endedAt) return null;
+  return entry.deviceId === null ? 'page_no_contact' : 'no_contact';
 }

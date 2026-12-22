@@ -27,14 +27,13 @@ A packaged build is meant to stay running with no babysitting: it starts
 itself at login on every platform (`src/main/auto-launch.ts` — native
 `app.setLoginItemSettings` on Windows/macOS, an XDG Autostart `.desktop`
 entry on Linux via `src/main/linux-autostart.ts`), updates itself silently
-on Windows/Linux-AppImage (`src/main/auto-updater.ts`, see the **Known
-limitations** note on why macOS can't yet), and relaunches on its own if
+on Windows, macOS and Linux-AppImage (`src/main/auto-updater.ts`), and relaunches on its own if
 the main process crashes, or just recreates its window if only the
 renderer does (`src/main/crash-recovery.ts`) — either way the running timer
 and any queued-but-unsent capture data survive, since neither ever lived
 only in memory. See **Known limitations** below for the real edges of the
-update/crash-recovery pieces (macOS auto-update, and native-segfault
-recovery).
+update/crash-recovery pieces (the first signed macOS release, and
+native-segfault recovery).
 
 Window tracking, screenshots, and activity sampling are never blocked on
 consent (see `docs/adr/0015-...`, which supersedes the earlier hard-gate
@@ -133,7 +132,10 @@ relaunch or an update restart is the same machine on the same day. Both
 matter: most people suspend rather than shut down, so the morning lid-open
 is a new day on yesterday's power-on, while a machine rebooted at lunchtime
 is a new power-on on the same day. The day is local midnight, the same
-boundary the timer display counts from.
+boundary the timer display counts from. A day a timer has already run on
+is not an occasion, whoever started it: a restart later that day is an
+interruption, not a morning. A boot id that cannot be read is not taken
+for a new power-on either.
 
 Because a suspended machine never relaunches anything, the renderer asks
 again **on wake** as well as at setup — that is the only moment a new day
@@ -341,7 +343,19 @@ dev` — since that's older than the latest `desktop-v*` release on
     the OS's own "share your screen" picker on every call and has been
     observed to crash the app if that picker is canceled). Approve that
     one dialog once and every later tick captures silently — verified live
-    against a real GNOME/Wayland session — with no repeat prompt.
+    against a real GNOME/Wayland session — with no repeat prompt. The
+    choice survives closing the lid and locking: no screenshot is taken
+    while the screen is locked (`screen-lock.ts`; GNOME answers a
+    remembered choice with the picker then), and a remembered choice is
+    only given up after three rejected ticks in a row. GNOME remembers a
+    choice as one particular screen, so one is kept per screen setup
+    (`screen-setup.ts`: the laptop alone, with a monitor, the lid closed on
+    a monitor). On GNOME a setup is its physical monitors by maker, model
+    and serial (`org.gnome.Mutter.DisplayConfig`), so hot desks with
+    identical monitors each get their own; elsewhere Electron's screen
+    names and sizes stand in. A setup never granted shows the banner once and is never
+    tried silently, since GNOME forgets a choice tried while its screen is
+    missing.
 
 13. **Test the passive disclosure notice** (see `docs/adr/0015-...`): in
     the web console's **Settings → Consent & disclosure** page, write some
@@ -384,7 +398,10 @@ gone: crashed` log line. A running timer should still show as running
 16. **Test working offline** (see `docs/adr/0025-...`). Unplugging at the
     right moment is impractical, so set `WM_SIMULATE_OFFLINE=1` — `ApiClient`
     then behaves as though nothing can be reached, in front of every
-    request, which is what being offline actually looks like.
+    request, which is what being offline actually looks like. Dev builds
+    only: an installed app ignores it and every other `WM_*` override, so
+    nobody can switch off their own uploads (`isPackagedBuild`,
+    `src/main/tuning.ts`).
 
     First, while **online**, log in and let the app settle: that is what
     fills `offline-cache.json` in the `userData` directory. Quit, then:
@@ -400,8 +417,11 @@ gone: crashed` log line. A running timer should still show as running
     - **Today's total should be the figure you left**, not `0:00` — unless
       it is now a different calendar day, in which case it correctly
       starts clean.
-    - **Press play.** The clock should start. Check `pending-timer-ops.json`
-      in `userData`: it should hold a queued `start` with an `opId`.
+    - **Press play.** The clock should start. `userData` should now hold
+      `pending-timer-ops.dat`, the queue encrypted with the OS keychain
+      (`queue-sealer.ts`), so it can't be read or edited by hand. On a
+      Linux machine with no keyring it is plain `pending-timer-ops.json`
+      instead, holding a queued `start` with an `opId`.
     - **Force-kill and relaunch, still offline** (quitting normally stops
       the timer, so there would be nothing to recover). Under two minutes
       the timer simply carries on — there is nothing in doubt. Past that
@@ -463,9 +483,12 @@ Cloud.
 `resolveApiBaseUrl` (`desktop/src/main/api-base-url.ts`) picks the API base
 URL in this order:
 
-1. `DESKTOP_API_URL`, if set — always wins. Point a local build or a
-   one-off CI build at staging with this. The Server field goes read-only
-   and says why, rather than disappearing.
+1. `DESKTOP_API_URL`, if set, in a dev build (`pnpm dev`). It wins there.
+   The Server field goes read-only and says why, rather than
+   disappearing. An installed app ignores it, and `DESKTOP_WEB_URL` too:
+   set before launch, it would send the device's token and hours to
+   another server without a sign-in. Point an installed build at staging
+   with the Server field instead.
 2. The server typed on the login screen, remembered on this machine.
 3. Otherwise, [`app.isPackaged`](https://www.electronjs.org/docs/latest/api/app#appispackaged):
    an installed `.exe`/`.dmg`/`.AppImage` defaults to the production API
@@ -550,6 +573,8 @@ next restart.
 
 **Signing is yours.** Unsigned builds trip Gatekeeper on macOS and
 SmartScreen on Windows. The certificates and their cost are your problem.
+On macOS, `pnpm dist:mac:adhoc` builds without a certificate (see **Opening
+a test build on macOS**), but such a build can't update itself.
 
 **Two native sidecars need their own toolchains**: the .NET resolver on
 Windows and the Swift Firefox helper on macOS. See **Building
@@ -566,14 +591,21 @@ commands below only build installers locally.
 ```bash
 pnpm --filter desktop dist:linux   # AppImage + .deb — works on Ubuntu, Pop!_OS, and most Debian-based distros
 pnpm --filter desktop dist:win     # NSIS installer — build on Windows (or CI); needs the .NET 8 SDK on PATH
-pnpm --filter desktop dist:mac     # dmg + zip — must build on macOS (or CI); needs Xcode command line tools
+pnpm --filter desktop dist:mac     # dmg + zip, signed + notarized — on macOS; needs Xcode command line tools, the Developer ID certificate and notary credentials (RELEASING.md)
+pnpm --filter desktop dist:mac:adhoc  # same, ad-hoc signed: for a Mac without the certificate
 ```
+
+`dist:mac` signs with the **Developer ID Application** certificate in your
+keychain and notarizes with the credentials in your environment (see
+RELEASING.md's one-time setup). Without either, electron-builder only warns
+and builds something Gatekeeper blocks, which is why `release.sh` checks
+for both first and verifies the result before uploading.
 
 ### Opening a test build on macOS
 
-Mac builds are ad-hoc signed — signed, but with no Apple-verified publisher
-(see **Unsigned** under **Known limitations**). macOS opens them once you
-let it:
+Release builds open like any other Mac app. A `dist:mac:adhoc` build is
+ad-hoc signed — signed, but with no Apple-verified publisher — and macOS
+opens it once you let it:
 
 1. Open the `.dmg` and drag **Hi Day** into **Applications**. Use the
    `arm64` build on Apple Silicon and `x64` on Intel.
@@ -593,6 +625,10 @@ xattr -cr "/Applications/Hi Day.app"
 
 An ad-hoc signature changes on every build, so after installing a new test
 build macOS asks for Screen Recording, Accessibility and Automation again.
+Switching between an ad-hoc build and a signed one does the same, and the
+first launch of the other kind asks for your password to use the "Hi Day
+Safe Storage" keychain item: choose **Always Allow**, or Hi Day signs you
+out.
 
 `electron-builder` can only reliably produce a Windows or macOS installer
 on that OS (or in CI using the matching runner) — it isn't practical to
@@ -671,7 +707,9 @@ output — not just assumed from source-mode success):
 
 **Idle handling** (`docs/adr/0028-...`): nothing happens before the
 organisation's idle timeout. Coming back inside it carries on as if nobody
-had left, and that includes the laptop having slept meanwhile. At the
+had left, and that includes the laptop having slept meanwhile: sleep leaves
+the timer running, and waking past the timeout ends the entry where input
+stopped and asks (`src/main/sleep-hold.ts`). At the
 timeout, tracking stops where input stopped, and the Keep/Discard prompt
 waits for an answer: Keep counts the idle stretch, and Discard drops only
 it, restarting from when the person came back. The waiting prompt is kept on
@@ -684,19 +722,43 @@ web, another device — the question is settled by that start, and the notice
 line says how many idle minutes went uncounted rather than letting them
 disappear quietly.
 
+With idle handling **off** there is no timeout, so the crash-recovery
+floor stands in for it: a sleep under two minutes carries on as one entry,
+and a longer one ends the entry at the sleep itself and says so on waking
+("Your timer stopped at 10:05 when the computer went to sleep.").
+
+**A stop Hi Day makes itself always says why** (`src/renderer/app-stop.ts`).
+An update restart leaves the entry open, the way a crash does, and crash
+recovery decides at relaunch: back within two minutes it carries on, up
+to an hour it asks in the update's words, and past that it ends the entry
+where Hi Day was last seen and says so. A shutdown or restart of the
+computer still stops the timer, and the next launch says why. So does a
+crash relaunched more than an hour later, which ends the entry where Hi Day
+was last seen ("…when Hi Day closed unexpectedly"), and a sleep before any
+idle policy has been loaded, which stops the timer at the sleep.
+`logs/timer.log` records launches, quits with their reason, and each
+auto-start decision, so a report of a timer that stopped and started by
+itself can be traced.
+
 If Keep or Discard is refused, the reason is shown inside the question
 itself — a dialog over it would bury it, and the red line above the timer
 sits behind it. Offline neither is refused: both are queued and replayed
 with their original times.
 
-**The not-tracking reminder** only ever nudges about a timer *the person*
-stopped, or one they never started. A timer the agent stopped itself — an
-idle timeout, an auto-subtract, a sleep, a day boundary, a work time limit —
-is never nudged about: each of those says so where it happens, and the nudge
-landing on top of the idle question is what let its "Start timer" button
-throw the held idle time away. It comes down as soon as a timer is running,
-whoever started it — the tray menu included — rather than only for its own
-two buttons. See `docs/adr/0028-...`.
+**The not-tracking reminder** comes after any stop, and when Hi Day made
+the stop itself — an idle timeout, an auto-subtract, a sleep, a work time
+limit, the allowed-apps setting, a quit, a shutdown or a crash — it leads
+with why ("Your timer stopped at 10:05 after 20 minutes with no mouse or
+keyboard activity."). The last such stop is kept on disk
+(`src/main/last-stop.ts`), so a relaunch in between does not lose it, and
+is cleared when the person starts or stops the timer themselves. After an
+idle stop the reminder also offers **I was working, keep that time**,
+which starts again from where the entry ended with the gap flagged as idle
+time kept, as an idle Keep does. It stays quiet while an idle question is
+waiting, since that question is the explanation, and comes down as soon as
+a timer is running, whoever started it — the tray menu included. Each stop
+also sends its reason to the server, which shows admins **Stopped by Hi
+Day** with the reason on the timesheet. See `docs/adr/0028-...`.
 
 ## Known limitations (this pass)
 
@@ -710,20 +772,31 @@ two buttons. See `docs/adr/0028-...`.
   reader, or this app's own URL-tracking resolver) may depend on it staying
   on, and there's no reliable way to tell whether this app was the one that
   turned it on.
-- **Unsigned.** No Apple notarization or Windows Authenticode certificate
-  yet, so macOS Gatekeeper and Windows SmartScreen will both warn on
-  install. Mac builds are ad-hoc signed so they can open at all — see
-  **Opening a test build on macOS**. Signing is deferred, matching the earlier device-management
-  ticket's scope-down — see `docs/TECH_DESIGN.md` §5 for the eventual plan.
-- **Silent auto-update on Windows and Linux only.** `src/main/auto-updater.ts`
+- **Windows is unsigned.** No Authenticode certificate yet, so Windows
+  SmartScreen warns on install — see `docs/TECH_DESIGN.md` §5. macOS
+  release builds are Developer ID signed and notarized.
+- **The first signed macOS release is a manual install.** Builds from
+  before signing were ad-hoc signed, so they never try to update
+  themselves: they show the "View update" banner, which opens the releases
+  page. After installing the signed build over the old one, macOS asks
+  again for Screen Recording, Accessibility and Automation (the app's code
+  identity changed) and once for the keychain (choose **Always Allow**).
+  Stop the timer and let it sync first: if the keychain prompt is refused,
+  Hi Day signs out and sets aside anything still queued offline. Every
+  release after that updates itself and keeps the grants.
+- **Silent auto-update.** `src/main/auto-updater.ts`
   wraps `electron-updater`, checking the same public releases repo every 4h
   (and once at launch) and silently downloading a newer release when found;
   the banner switches to "Restart now" once it's ready, or installs on the
-  next normal quit either way (`autoInstallOnAppQuit`). **macOS still can't
-  self-update** — Squirrel.Mac refuses to apply an update to an unsigned
-  app, so mac keeps the older manual flow (`src/main/update-checker.ts`,
-  checks GitHub and links to the releases page) until code signing lands —
-  see the **Unsigned** note above. On Linux this also only works when
+  next normal quit either way (`autoInstallOnAppQuit`). On macOS it only
+  works for Developer ID signed builds: Squirrel.Mac refuses an update
+  whose signature doesn't match the running app's, so an ad-hoc build
+  falls back to the manual flow (`src/main/update-checker.ts`, checks
+  GitHub and links to the releases page). macOS updates can't be held
+  back by OS version (electron-updater compares against the Darwin kernel
+  version), so an Electron upgrade that raises the macOS floor above 12
+  would be pushed to Macs it can't run on. Treat that as a release
+  decision. On Linux this also only works when
   actually running the **AppImage** build; a `.deb` install has no
   self-update path and falls back to the same manual banner. Safety is
   electron-updater's own: a downloaded update is verified against the
@@ -770,16 +843,6 @@ two buttons. See `docs/adr/0028-...`.
   keyring (e.g. a Linux box with no `gnome-keyring`/`kwallet` running) —
   `safeStorage.isEncryptionAvailable()` covers the common case but isn't
   guaranteed everywhere.
-- **`better-sqlite3` (used by url-capture's local store) is a native addon,
-  and `pnpm test` and `pnpm dev`/packaging need it built for two _different_
-  Node ABIs** — plain Node for vitest, Electron's own bundled Node for the
-  app. `pnpm install` leaves it built for plain Node (so `pnpm test` works
-  out of the box); `pnpm dev` rebuilds it for Electron automatically as
-  part of the script (`rebuild:electron`) before launching. If you run
-  `pnpm test` again right after `pnpm dev` and it fails with a
-  `NODE_MODULE_VERSION` mismatch, run `pnpm --filter desktop rebuild:node`
-  to flip it back. `dist:*` isn't affected — electron-builder rebuilds
-  native deps for Electron itself as part of packaging.
 - **The offline queue's delivery is at-least-once, not exactly-once** — see
   the "offline queue" paragraph above and the doc comment atop
   `offline-queue.ts` for the narrow crash window this leaves open, and why

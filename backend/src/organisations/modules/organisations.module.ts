@@ -9,6 +9,7 @@ import { RoleGuard } from '../../common/guards/role.guard';
 import { Membership } from '../../database/entities/membership.entity';
 import { Organisation } from '../../database/entities/organisation.entity';
 import { OrganisationDeletionRequest } from '../../database/entities/organisation-deletion-request.entity';
+import { JobSite } from '../../database/entities/job-site.entity';
 import { Team } from '../../database/entities/team.entity';
 import { TimesheetReason } from '../../database/entities/timesheet-reason.entity';
 import { User } from '../../database/entities/user.entity';
@@ -16,10 +17,12 @@ import { EmailModule } from '../../email/modules/email.module';
 import { ScreenshotStorageModule } from '../../screenshots/modules/screenshot-storage.module';
 import { TimeEntriesModule } from '../../time-entries/modules/time-entries.module';
 import { OrganisationDeletionController } from '../controllers/organisation-deletion.controller';
+import { JobSitesController } from '../controllers/job-sites.controller';
 import { OrganisationsController } from '../controllers/organisations.controller';
 import { TimesheetReasonsController } from '../controllers/timesheet-reasons.controller';
 import { OrganisationDeletionService } from '../services/organisation-deletion.service';
 import { OrganisationPurgeService } from '../services/organisation-purge.service';
+import { JobSitesService } from '../services/job-sites.service';
 import { OrganisationsService } from '../services/organisations.service';
 import { TimesheetReasonsService } from '../services/timesheet-reasons.service';
 
@@ -31,6 +34,7 @@ import { TimesheetReasonsService } from '../services/timesheet-reasons.service';
       Team,
       OrganisationDeletionRequest,
       TimesheetReason,
+      JobSite,
       User,
     ]),
     AuditLogModule,
@@ -49,14 +53,16 @@ import { TimesheetReasonsService } from '../services/timesheet-reasons.service';
     OrganisationsController,
     OrganisationDeletionController,
     TimesheetReasonsController,
+    JobSitesController,
   ],
   providers: [
     OrganisationsService,
     OrganisationDeletionService,
     OrganisationPurgeService,
     TimesheetReasonsService,
+    JobSitesService,
     RoleGuard,
   ],
-  exports: [OrganisationsService],
+  exports: [OrganisationsService, JobSitesService],
 })
 export class OrganisationsModule {}

@@ -1,6 +1,7 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { inputCountsOf } from '../../common/input-counts.util';
 import { ActivitySample } from '../../database/entities/activity-sample.entity';
 import { Membership } from '../../database/entities/membership.entity';
 import { MembershipStatus } from '../../database/entities/membership-status.enum';
@@ -47,27 +48,46 @@ export class ActivitySamplesService {
     }
 
     // Silently, same as app events: an agent told "off" has nothing to fix
-    // by retrying, and this also discards an offline queue's backlog.
+    // by retrying. What it measured while recording was still on is kept
+    // though — the part-period it sends at the switch, an offline queue —
+    // and only what began after the switch is dropped, which is all a
+    // stale agent can add.
     const { activityTrackingEnabled } =
       await this.organisationsService.getCaptureSettings(
         organisationId,
         userId,
       );
-    if (!activityTrackingEnabled) {
+    const offSince = membership.activityTrackingOffSince;
+    const accepted = activityTrackingEnabled
+      ? samples
+      : offSince
+        ? samples.filter((sample) => new Date(sample.periodStart) < offSince)
+        : [];
+    if (accepted.length === 0) {
       return;
     }
 
     await this.activitySamples.save(
-      samples.map((sample) =>
-        this.activitySamples.create({
+      accepted.map((sample) => {
+        // All three or none: a half-counted period would read as a real
+        // zero for whichever count is missing.
+        const counts = inputCountsOf({
+          keystrokes: sample.keystrokes ?? null,
+          mouseClicks: sample.mouseClicks ?? null,
+          mouseMovement: sample.mouseMovement ?? null,
+        });
+        return this.activitySamples.create({
           organisationId,
           membershipId: membership.id,
           deviceId,
           activePercentage: sample.activePercentage,
           periodStart: new Date(sample.periodStart),
           periodEnd: new Date(sample.periodEnd),
-        }),
-      ),
+          keystrokes: counts?.keystrokes ?? null,
+          mouseClicks: counts?.mouseClicks ?? null,
+          mouseMovement: counts?.mouseMovement ?? null,
+        });
+      }),
     );
   }
 }

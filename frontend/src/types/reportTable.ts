@@ -5,6 +5,8 @@ export type ReportTableColumn = {
   header: string;
   /** Heading this column sits under in the column chooser, e.g. "Time". */
   group?: string;
+  /** A fixed width in mm for this column in a PDF export, instead of sizing it to its text. */
+  pdfWidth?: number;
   /** Draws this column's cell from the whole row instead of its `cells` entry. */
   renderCell?: (row: ReportTableRow) => ReactNode;
 };

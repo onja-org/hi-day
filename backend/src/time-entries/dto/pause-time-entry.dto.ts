@@ -1,4 +1,4 @@
-import { IsOptional, IsUUID } from 'class-validator';
+import { Allow, IsOptional, IsUUID } from 'class-validator';
 
 export class PauseTimeEntryDto {
   /**
@@ -13,4 +13,8 @@ export class PauseTimeEntryDto {
   @IsOptional()
   @IsUUID()
   opId?: string;
+
+  /** Why the Device paused it — see `StopTimeEntryDto.reason`. */
+  @Allow()
+  reason?: unknown;
 }

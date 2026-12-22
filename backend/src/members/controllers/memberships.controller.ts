@@ -2,7 +2,9 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
   Param,
+  ParseEnumPipe,
   ParseUUIDPipe,
   Patch,
   Post,
@@ -21,6 +23,7 @@ import { AllowTeamManagers } from '../../common/decorators/allow-team-managers.d
 import { RequireRole } from '../../common/decorators/require-role.decorator';
 import { RoleGuard } from '../../common/guards/role.guard';
 import { MembershipRole } from '../../database/entities/membership-role.enum';
+import type { SummaryAudience } from '../../organisations/summary-emails';
 import type { NoteEntry } from '../../notes/services/notes.service';
 import { NotesService } from '../../notes/services/notes.service';
 import { ListScreenshotSlotsDto } from '../../screenshots/dto/list-screenshot-slots.dto';
@@ -33,11 +36,13 @@ import { ScreenshotsService } from '../../screenshots/services/screenshots.servi
 import { TimeEntriesService } from '../../time-entries/services/time-entries.service';
 import type { TimeEntryListItem } from '../../time-entries/services/time-entries.service';
 import { UpdateMembershipDto } from '../dto/update-membership.dto';
+import { ResetTwoFactorsDto } from '../dto/reset-two-factors.dto';
 import { SendPasswordResetsDto } from '../dto/send-password-resets.dto';
 import type {
   ActiveMemberListItem,
   ActiveMemberSummary,
   PasswordResetResult,
+  TwoFactorResetResult,
 } from '../services/memberships.service';
 import { MembershipsService } from '../services/memberships.service';
 
@@ -112,6 +117,54 @@ export class MembershipsController {
       `Password reset email sent to ${sent} ${sent === 1 ? 'member' : 'members'}` +
       (skipped > 0 ? `; ${skipped} skipped` : '');
     return { results, message };
+  }
+
+  /**
+   * Resets two-step login for every listed member at once (e.g. "everyone").
+   * Admins only, like the single reset below. Ineligible members come back
+   * "skipped" rather than failing the batch.
+   */
+  @Post('two-factor-resets')
+  @RequireRole(MembershipRole.ADMIN)
+  @HttpCode(200)
+  async resetTwoFactorMany(
+    @Body() dto: ResetTwoFactorsDto,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<{ results: TwoFactorResetResult[]; message: string }> {
+    const results = await this.membershipsService.resetTwoFactorMany(
+      request.organisationId!,
+      request.userId,
+      dto.membershipIds,
+    );
+    const reset = results.filter((result) => result.outcome === 'reset').length;
+    const skipped = results.length - reset;
+    const message =
+      `Two-step login reset for ${reset} ${reset === 1 ? 'member' : 'members'}` +
+      (skipped > 0 ? `; ${skipped} skipped` : '');
+    return { results, message };
+  }
+
+  /**
+   * For a member who lost both their phone and their recovery codes.
+   * Admins only: it takes a protection off someone else's account.
+   */
+  @Post(':membershipId/two-factor-reset')
+  @RequireRole(MembershipRole.ADMIN)
+  @HttpCode(200)
+  async resetTwoFactor(
+    @Param('membershipId', ParseUUIDPipe) membershipId: string,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<{ member: ActiveMemberSummary; message: string }> {
+    const member = await this.membershipsService.resetTwoFactor(
+      request.organisationId!,
+      request.userId,
+      membershipId,
+    );
+    return {
+      member,
+      message:
+        'Two-step login reset. They can log in with just their password.',
+    };
   }
 
   @Patch(':membershipId')
@@ -268,6 +321,32 @@ export class MembershipsController {
     };
   }
 
+  /**
+   * Clears every Membership's override of one summary email setting
+   * (`personal` or `team`). Backs that setting's "Apply to all" button.
+   */
+  @Post('summary-emails/:audience/reset-overrides')
+  @RequireRole(MembershipRole.ADMIN)
+  async resetSummaryEmailOverrides(
+    @Param(
+      'audience',
+      new ParseEnumPipe({ personal: 'personal', team: 'team' }),
+    )
+    audience: SummaryAudience,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<{ cleared: number; message: string }> {
+    const { cleared } =
+      await this.membershipsService.resetAllSummaryEmailOverrides(
+        request.organisationId!,
+        request.userId,
+        audience,
+      );
+    return {
+      cleared,
+      message: `Cleared ${cleared} per-member override${cleared === 1 ? '' : 's'}`,
+    };
+  }
+
   @Get(':membershipId/activities')
   @RequireRole(
     MembershipRole.ADMIN,
@@ -342,7 +421,11 @@ export class MembershipsController {
       membershipId,
       query.date,
       { projectId: query.projectId },
-      { page: query.page, pageSize: query.pageSize },
+      {
+        page: query.page,
+        pageSize: query.pageSize,
+        focusAt: query.at ? new Date(query.at) : undefined,
+      },
     );
   }
 

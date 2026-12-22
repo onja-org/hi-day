@@ -5,8 +5,12 @@ import { formatTimeInZone } from "@/lib/timezone";
 import { formatElapsed } from "@/lib/formatElapsed";
 import { activityCoverageLabel } from "@/lib/activityCoverageLabel";
 import { idleShareLabel } from "@/lib/idleShareLabel";
+import { recordedOffline } from "@/lib/recordedOffline";
+import { StoppedByHiDayTag } from "./StoppedByHiDayTag";
 import type { TimeEntryListItem } from "@/types/timeEntry";
 import { entryProjectColour, entryTitle } from "@/lib/entryProjectDisplay";
+import { EntryLocationLine } from "./EntryLocationLine";
+import { InputCountsLine } from "./InputCountsLine";
 import { ProjectAvatar } from "./ProjectAvatar";
 import { RunningEntryDuration } from "./RunningEntryDuration";
 import { RunningEntryTimeRange } from "./RunningEntryTimeRange";
@@ -34,6 +38,7 @@ export function TimesheetEntryRow({
   const title = entryTitle(entry);
   const coverageLabel = activityCoverageLabel(entry);
   const idleLabel = idleShareLabel(entry);
+  const offline = recordedOffline(entry);
 
   return (
     <tr className="border-b border-input-border last:border-b-0">
@@ -86,6 +91,7 @@ export function TimesheetEntryRow({
                 {coverageLabel}
               </span>
             )}
+            <InputCountsLine counts={entry.inputCounts} />
           </span>
         )}
       </td>
@@ -117,15 +123,35 @@ export function TimesheetEntryRow({
           formatElapsed(entry.durationSeconds * 1000)
         )}
       </td>
-      <td className="px-3 py-3 whitespace-nowrap text-slate-900">
-        {entry.endedAt
-          ? `${formatTimeInZone(entry.startedAt, zone)} – ${formatTimeInZone(entry.endedAt, zone)}`
-          : <RunningEntryTimeRange startedAt={entry.startedAt} zone={zone} />}
+      {/* The late tag sits with the times because it is about them: when
+          they reached the server, against when they say they happened. */}
+      <td className="px-3 py-3 text-slate-900">
+        <span className="flex flex-col items-start gap-0.5">
+          <span className="whitespace-nowrap">
+            {entry.endedAt
+              ? `${formatTimeInZone(entry.startedAt, zone)} – ${formatTimeInZone(entry.endedAt, zone)}`
+              : <RunningEntryTimeRange startedAt={entry.startedAt} zone={zone} />}
+          </span>
+          <EntryLocationLine
+            start={entry.startLocation}
+            stop={entry.stopLocation}
+          />
+          {offline && (
+            <span
+              title={offline.explanation}
+              className="rounded-full bg-cream px-2 py-0.5 text-xs text-primary-dark"
+            >
+              {offline.label}
+            </span>
+          )}
+          <StoppedByHiDayTag entry={entry} />
+        </span>
       </td>
       <td className="px-3 py-3 text-right">
         <TimeEntryActionsMenu
           organisationId={organisationId}
           entry={entry}
+          zone={zone}
           onEdit={onEdit}
         />
       </td>

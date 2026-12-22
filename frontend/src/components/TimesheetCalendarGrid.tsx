@@ -119,6 +119,7 @@ export function TimesheetCalendarGrid({
       {selectedEntry && (
         <TimeEntryDetailModal
           organisationId={organisationId}
+          zone={zone}
           entry={selectedEntry}
           onClose={() => setSelectedEntryId(null)}
         />

@@ -4,6 +4,7 @@ import type {
   AppUrlTracking,
   TimesheetModifyTime,
 } from "./organisation";
+import type { SummaryFrequency } from "./summaryEmails";
 
 export type MembershipRole = "admin" | "manager" | "member" | "finance";
 
@@ -18,6 +19,8 @@ export type ActiveMember = {
   teamIds: string[];
   status: MembershipStatus;
   joinedAt: string;
+  /** Whether they log in with a code from an authenticator app too. */
+  twoFactorEnabled: boolean;
   /** Which disclosure/consent text this person sees — see CONTEXT.md's Disclosure region entry. `null` means the org's region-less default. */
   disclosureRegion: string | null;
   /** Their own IANA zone; null until a client has reported one. */
@@ -47,6 +50,12 @@ export type ActiveMember = {
   timesheetModifyTime: TimesheetModifyTime | null;
   /** Per-member override of the org's Timesheets "Require approval" default; `null` inherits. */
   timesheetRequireApproval: boolean | null;
+  /** Whether they manage at least one team — who team summary emails can
+   * go to, besides admins. */
+  managesTeam: boolean;
+  /** Per-member overrides of the summary email defaults; `null` inherits. */
+  personalSummaryEmails: SummaryFrequency | null;
+  teamSummaryEmails: SummaryFrequency | null;
 };
 
 /** A Members-page row — see the backend's ActiveMemberListItem. */
@@ -63,6 +72,15 @@ export type PasswordResetResult = {
 };
 
 export type SendPasswordResetsResult = ApiResult<{ results: PasswordResetResult[] }>;
+
+export type TwoFactorResetResult = {
+  membershipId: string;
+  email: string | null;
+  outcome: "reset" | "skipped";
+  message?: string;
+};
+
+export type ResetMembersTwoFactorResult = ApiResult<{ results: TwoFactorResetResult[] }>;
 
 export type GetActiveMembersResult =
   | { ok: true; members: ActiveMemberListItem[] }
@@ -93,6 +111,8 @@ export type UpdateMembershipInput = {
   timesheetModifyTime?: TimesheetModifyTime | null;
   /** `null` clears the override; omit to leave the override as-is. */
   timesheetRequireApproval?: boolean | null;
+  personalSummaryEmails?: SummaryFrequency | null;
+  teamSummaryEmails?: SummaryFrequency | null;
 };
 
 export type UpdateMembershipResult = ApiResult<{ member: ActiveMember }>;

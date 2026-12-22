@@ -20,6 +20,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
     sections: [
       { key: "company-information", label: "Company information" },
       { key: "security", label: "Security & log in" },
+      { key: "notifications", label: "Notifications" },
     ],
   },
   {
@@ -48,6 +49,8 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
       { key: "timesheets", label: "Timesheets" },
       { key: "time", label: "Time & tracking" },
       { key: "screenshots", label: "Screenshots" },
+      { key: "location", label: "Location" },
+      { key: "work-time-classification", label: "Work time classification" },
     ],
   },
 ];

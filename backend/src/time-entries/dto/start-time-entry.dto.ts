@@ -1,4 +1,11 @@
-import { IsDateString, IsInt, IsOptional, IsUUID, Min } from 'class-validator';
+import {
+  Allow,
+  IsDateString,
+  IsInt,
+  IsOptional,
+  IsUUID,
+  Min,
+} from 'class-validator';
 
 export class StartTimeEntryDto {
   @IsOptional()
@@ -38,4 +45,16 @@ export class StartTimeEntryDto {
   @IsOptional()
   @IsUUID()
   opId?: string;
+
+  /**
+   * Where the phone was when this was tapped, as
+   * `{ latitude, longitude, accuracyMeters }` (ADR-0042). Device endpoints
+   * only, and kept only while the Organisation has location tracking on.
+   *
+   * Deliberately not validated: a phone drops a tap the server refuses with
+   * a 400, and somebody's hours must never be lost over a bad GPS fix. The
+   * server reads it with `cleanLocation` and ignores anything unusable.
+   */
+  @Allow()
+  location?: unknown;
 }

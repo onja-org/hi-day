@@ -21,14 +21,21 @@ describe('where the tray sends you for the dashboard', () => {
     expect(resolveWebAppUrl(true, null)).toBeNull();
   });
 
-  it('lets the environment override either', () => {
+  it('lets the environment override a dev build', () => {
     const env = { DESKTOP_WEB_URL: 'https://staging.example.com' };
 
-    expect(resolveWebAppUrl(true, PAIRED, env)).toBe(
+    expect(resolveWebAppUrl(false, PAIRED, env)).toBe(
       'https://staging.example.com',
     );
     expect(resolveWebAppUrl(false, null, env)).toBe(
       'https://staging.example.com',
     );
+  });
+
+  it('ignores the environment in an installed build', () => {
+    const env = { DESKTOP_WEB_URL: 'https://elsewhere.example.com' };
+
+    expect(resolveWebAppUrl(true, PAIRED, env)).toBe(PAIRED);
+    expect(resolveWebAppUrl(true, null, env)).toBeNull();
   });
 });

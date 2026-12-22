@@ -1,8 +1,4 @@
-/**
- * Which timer clients a member may track time from. `mobile_only` matches
- * the three-way control the spec asks for, but there is no mobile app yet:
- * it leaves a member with no usable timer at all.
- */
+/** Which timer clients a member may track time from. */
 export type AllowedApps = 'all' | 'desktop_only' | 'mobile_only';
 
 export const ALLOWED_APPS_VALUES: readonly AllowedApps[] = [
@@ -24,6 +20,5 @@ export function isTimerSourceAllowed(
 ): boolean {
   if (allowed === 'all') return true;
   if (allowed === 'desktop_only') return source === 'agent';
-  // mobile_only: nothing to allow until a mobile client exists.
-  return false;
+  return source === 'mobile';
 }

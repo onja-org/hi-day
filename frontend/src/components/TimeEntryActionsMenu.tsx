@@ -16,6 +16,8 @@ import { TimeEntrySplitModal } from "./TimeEntrySplitModal";
 type TimeEntryActionsMenuProps = {
   organisationId: string;
   entry: TimeEntryListItem;
+  /** The timesheet's zone, for the Split and Delete dialogs. */
+  zone: string;
   onEdit: (entry: TimeEntryListItem) => void;
 };
 
@@ -46,6 +48,7 @@ type MenuPosition = { top: number; left: number };
 export function TimeEntryActionsMenu({
   organisationId,
   entry,
+  zone,
   onEdit,
 }: TimeEntryActionsMenuProps) {
   const [isConfirming, setIsConfirming] = useState(false);
@@ -119,7 +122,7 @@ export function TimeEntryActionsMenu({
               }}
             />
             <ActionsMenuItem
-              label="Split"
+              label="Split or remove time"
               disabled={splitBlocked !== undefined}
               title={splitBlocked}
               onSelect={() => {
@@ -147,6 +150,7 @@ export function TimeEntryActionsMenu({
         <TimeEntrySplitModal
           organisationId={organisationId}
           entry={entry}
+          zone={zone}
           onClose={() => setIsSplitting(false)}
         />
       )}
@@ -155,6 +159,7 @@ export function TimeEntryActionsMenu({
         <TimeEntryDeleteModal
           organisationId={organisationId}
           entry={entry}
+          zone={zone}
           onClose={() => setIsConfirming(false)}
         />
       )}

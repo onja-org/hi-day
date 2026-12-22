@@ -1,8 +1,8 @@
-import type Database from 'better-sqlite3';
+import type { DatabaseSync } from 'node:sqlite';
 
 export interface Migration {
   id: string;
-  up: (db: Database.Database) => void;
+  up: (db: DatabaseSync) => void;
 }
 
 /**
@@ -51,7 +51,7 @@ export const MIGRATIONS: Migration[] = [
  * Bootstraps the migrations ledger if needed, then applies whatever isn't
  * recorded there yet, in order, each inside its own transaction.
  */
-export function runMigrations(db: Database.Database): void {
+export function runMigrations(db: DatabaseSync): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
       id TEXT PRIMARY KEY,
@@ -65,13 +65,18 @@ export function runMigrations(db: Database.Database): void {
 
   for (const migration of MIGRATIONS) {
     if (applied.has(migration.id)) continue;
-    const runInTransaction = db.transaction(() => {
+    // node:sqlite has no transaction() helper, so BEGIN/COMMIT by hand.
+    db.exec('BEGIN');
+    try {
       migration.up(db);
       db.prepare('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)').run(
         migration.id,
         Date.now(),
       );
-    });
-    runInTransaction();
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
   }
 }

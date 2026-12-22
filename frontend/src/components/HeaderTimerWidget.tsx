@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { CaretDownIcon, PlayIcon } from "@phosphor-icons/react";
+import { CaretDownIcon, PlayIcon, WifiSlashIcon } from "@phosphor-icons/react";
 import clsx from "clsx";
 import { useRunningTimer } from "@/hooks/useRunningTimer";
 import { formatElapsed } from "@/lib/formatElapsed";
+import { CutWhileAwayDialog } from "./CutWhileAwayDialog";
 import { HeaderTimerStoppedSummary } from "./HeaderTimerStoppedSummary";
 import { HeaderTimerRunningPanel } from "./HeaderTimerRunningPanel";
 import { Spinner } from "./Spinner";
@@ -54,18 +55,34 @@ export function HeaderTimerWidget({ organisationId }: HeaderTimerWidgetProps) {
 
   return (
     <div ref={containerRef} className="relative">
+      {/* Here because the header is on every logged-in page. */}
+      <CutWhileAwayDialog away={timer.away} />
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
-        aria-label={timer.entry ? "Open running timer" : "Open timer"}
+        aria-label={
+          timer.disconnected
+            ? "Open timer. Not connected, time isn't being recorded"
+            : timer.entry
+              ? "Open running timer"
+              : "Open timer"
+        }
         className={clsx(
           "flex cursor-pointer items-center gap-2 rounded-brand-sm border-2 border-ink px-3 py-1.5 text-sm font-semibold transition-colors duration-150",
-          timer.entry && "bg-primary text-white hover:bg-primary/90",
-          !timer.entry && "text-slate-900 hover:bg-cream",
+          timer.entry &&
+            !timer.disconnected &&
+            "bg-primary text-white hover:bg-primary/90",
+          (!timer.entry || timer.disconnected) &&
+            "text-slate-900 hover:bg-cream",
         )}
       >
-        {timer.entry ? (
+        {timer.disconnected ? (
+          <>
+            <WifiSlashIcon size={14} aria-hidden="true" />
+            <span>Not connected</span>
+          </>
+        ) : timer.entry ? (
           <>
             <span className="h-2 w-2 animate-pulse rounded-full bg-white" />
             <span className="font-data tabular-nums">{formatElapsed(timer.elapsedMs)}</span>

@@ -1,4 +1,5 @@
 import {
+  apiUrlOverride,
   defaultApiBaseUrl,
   normaliseServerUrl,
   resolveApiBaseUrl,
@@ -9,7 +10,7 @@ import { rememberedServerUrl, rememberServerUrl } from './setup-state';
 export interface ServerUrlState {
   url: string;
   isDefault: boolean;
-  /** False where `DESKTOP_API_URL` is set, which wins over anything typed. */
+  /** False where `DESKTOP_API_URL` is set (dev builds only), which wins over anything typed. */
   canEdit: boolean;
 }
 
@@ -46,14 +47,14 @@ export class ServerUrlSetting {
     return {
       url,
       isDefault: url === defaultApiBaseUrl(this.isPackaged),
-      canEdit: !this.env.DESKTOP_API_URL,
+      canEdit: !apiUrlOverride(this.isPackaged, this.env),
     };
   }
 
   /** Nothing is written on a failure, so a typo leaves the working address
    * in place. */
   async save(value: string): Promise<SaveServerUrlResult> {
-    if (this.env.DESKTOP_API_URL) {
+    if (apiUrlOverride(this.isPackaged, this.env)) {
       return {
         ok: false,
         message:

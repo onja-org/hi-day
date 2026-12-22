@@ -51,6 +51,8 @@ import {
   TimesheetModifyTime,
 } from '../timesheet-settings';
 import { generateSlug } from '../slug.util';
+import { resolveSummaryFrequency } from '../summary-emails';
+import type { SummaryFrequency } from '../summary-emails';
 import {
   DEFAULT_WORKING_HOURS_POLICY,
   WorkingHoursPolicy,
@@ -122,6 +124,8 @@ export interface OrganisationProfile {
   timesheetRequireApproval: boolean;
   timesheetManagersApproveOwn: boolean;
   timesheetRequireReason: boolean;
+  /** Phone location stamps at start and stop (ADR-0042). */
+  locationTracking: boolean;
   screenshotsEnabled: boolean;
   screenshotFrequencySeconds: number;
   screenshotRetentionDays: number;
@@ -129,6 +133,10 @@ export interface OrganisationProfile {
   /** Falls back to UTC, the value every Organisation was created with. */
   timezone: string;
   weekStartsOn: WeekStart;
+  /** The Organisation's summary email defaults — what Settings ›
+   * Notifications shows, not anyone's own override. */
+  personalSummaryEmails: SummaryFrequency;
+  teamSummaryEmails: SummaryFrequency;
   /** Whether *this person* tracks time against Projects: their own override,
    * else the organisation default. Off unless an admin enabled it. */
   projectsEnabled: boolean;
@@ -174,11 +182,14 @@ interface OrganisationSettings {
   timesheetRequireApproval?: boolean;
   timesheetManagersApproveOwn?: boolean;
   timesheetRequireReason?: boolean;
+  locationTracking?: boolean;
   screenshotsEnabled?: boolean;
   screenshotFrequencySeconds?: number;
   screenshotRetentionDays?: number;
   workingHoursPerDay?: number;
   timezone?: string;
+  personalSummaryEmails?: SummaryFrequency;
+  teamSummaryEmails?: SummaryFrequency;
 }
 
 export interface TeamOverviewMember {
@@ -423,6 +434,14 @@ export class OrganisationsService {
       organisation.billingEmail =
         (dto.billingEmail ?? '').trim().toLowerCase() || null;
     }
+    const wasTrackingLocation =
+      (organisation.settings as OrganisationSettings | null)
+        ?.locationTracking ?? DEFAULT_CAPTURE_SETTINGS.locationTracking;
+    const wasRecordingActivity = resolveActivityTrackingEnabled(
+      (organisation.settings as OrganisationSettings | null)
+        ?.activityTrackingEnabled,
+      null,
+    );
     organisation.settings = {
       ...organisation.settings,
       // `||`, not `??`: '' means cleared, and storing it would read back
@@ -503,6 +522,9 @@ export class OrganisationsService {
       ...(dto.timesheetRequireReason !== undefined
         ? { timesheetRequireReason: dto.timesheetRequireReason }
         : {}),
+      ...(dto.locationTracking !== undefined
+        ? { locationTracking: dto.locationTracking }
+        : {}),
       ...(dto.screenshotsEnabled !== undefined
         ? { screenshotsEnabled: dto.screenshotsEnabled }
         : {}),
@@ -512,6 +534,12 @@ export class OrganisationsService {
       ...(dto.screenshotRetentionDays !== undefined
         ? { screenshotRetentionDays: dto.screenshotRetentionDays }
         : {}),
+      ...(dto.personalSummaryEmails !== undefined
+        ? { personalSummaryEmails: dto.personalSummaryEmails }
+        : {}),
+      ...(dto.teamSummaryEmails !== undefined
+        ? { teamSummaryEmails: dto.teamSummaryEmails }
+        : {}),
       ...(dto.workingHoursPerDay !== undefined
         ? { workingHoursPerDay: dto.workingHoursPerDay }
         : {}),
@@ -520,8 +548,35 @@ export class OrganisationsService {
 
     await this.organisations.save(organisation);
 
+    // Switched off for everybody who inherits it: activity their agents
+    // measured until now still counts when it arrives late.
+    if (wasRecordingActivity && dto.activityTrackingEnabled === false) {
+      await this.memberships
+        .createQueryBuilder()
+        .update(Membership)
+        .set({ activityTrackingOffSince: () => 'now()' })
+        .where('organisationId = :organisationId', { organisationId })
+        .andWhere('"activityTrackingEnabled" IS NULL')
+        .execute();
+    }
+
     if (dto.allowedApps !== undefined) {
       await this.timeEntriesService.stopEntriesDisallowedByApps(organisationId);
+    }
+
+    // It changes what is collected about everybody in the Organisation, so
+    // who turned it on or off, and when, is kept.
+    if (
+      dto.locationTracking !== undefined &&
+      dto.locationTracking !== wasTrackingLocation
+    ) {
+      await this.auditLogService.record(this.organisations.manager, {
+        action: dto.locationTracking
+          ? 'organisation.location_tracking_enabled'
+          : 'organisation.location_tracking_disabled',
+        organisationId,
+        actorUserId: userId,
+      });
     }
 
     const adminMembership = await this.memberships.findOne({
@@ -719,6 +774,51 @@ export class OrganisationsService {
   }
 
   /**
+   * Whether this person is an admin of the organisation right now — read
+   * from their active Membership, never from a token (ADR-0005). Devices
+   * use it to offer admin-only links, such as deleting the account.
+   */
+  async isAdmin(organisationId: string, userId: string): Promise<boolean> {
+    return this.memberships.exists({
+      where: {
+        userId,
+        organisationId,
+        status: MembershipStatus.ACTIVE,
+        role: MembershipRole.ADMIN,
+      },
+    });
+  }
+
+  /**
+   * The organisation-wide defaults Insights Performance reads once and then
+   * resolves per member against each Membership's own overrides — so
+   * averaging over a whole organisation costs one settings read, not one
+   * per member. Narrow for the same reason as `getWorkingHoursPolicy`.
+   */
+  async getInsightsDefaults(organisationId: string): Promise<{
+    timezone: string;
+    hoursPerDay: number;
+    expectedWorkDays: number[];
+    activityTrackingEnabled: boolean | undefined;
+    appUrlTracking: AppUrlTracking;
+  }> {
+    const organisation = await this.organisations.findOneOrFail({
+      where: { id: organisationId },
+    });
+    const settings = organisation.settings as OrganisationSettings;
+
+    return {
+      timezone: settings.timezone ?? DEFAULT_TIMEZONE,
+      hoursPerDay:
+        settings.workingHoursPerDay ?? DEFAULT_WORKING_HOURS_POLICY.hoursPerDay,
+      expectedWorkDays:
+        settings.expectedWorkDays ?? DEFAULT_WORK_TIME_LIMITS.expectedWorkDays,
+      activityTrackingEnabled: settings.activityTrackingEnabled,
+      appUrlTracking: settings.appUrlTracking ?? DEFAULT_APP_URL_TRACKING,
+    };
+  }
+
+  /**
    * Read by other services (e.g. the dashboard summary) that need the
    * daily-hours target without depending on the full `OrganisationProfile`
    * shape — same rationale as `getIdlePolicy`. Informational only: nothing
@@ -802,6 +902,8 @@ export class OrganisationsService {
       screenshotRetentionDays:
         settings.screenshotRetentionDays ??
         DEFAULT_CAPTURE_SETTINGS.screenshotRetentionDays,
+      locationTracking:
+        settings.locationTracking ?? DEFAULT_CAPTURE_SETTINGS.locationTracking,
     };
   }
 
@@ -898,6 +1000,8 @@ export class OrganisationsService {
         DEFAULT_TIMESHEET_MANAGERS_APPROVE_OWN,
       timesheetRequireReason:
         settings.timesheetRequireReason ?? DEFAULT_TIMESHEET_REQUIRE_REASON,
+      locationTracking:
+        settings.locationTracking ?? DEFAULT_CAPTURE_SETTINGS.locationTracking,
       screenshotsEnabled:
         settings.screenshotsEnabled ??
         DEFAULT_CAPTURE_SETTINGS.screenshotsEnabled,
@@ -911,6 +1015,14 @@ export class OrganisationsService {
         settings.workingHoursPerDay ?? DEFAULT_WORKING_HOURS_POLICY.hoursPerDay,
       timezone: settings.timezone ?? DEFAULT_TIMEZONE,
       weekStartsOn: settings.weekStartsOn ?? DEFAULT_WEEK_START,
+      personalSummaryEmails: resolveSummaryFrequency(
+        settings.personalSummaryEmails,
+        null,
+      ),
+      teamSummaryEmails: resolveSummaryFrequency(
+        settings.teamSummaryEmails,
+        null,
+      ),
       projectsEnabled: resolveProjectsEnabled(
         settings.projectsEnabled,
         projects.override,

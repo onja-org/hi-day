@@ -6,6 +6,7 @@ import { entryProjectName } from "@/lib/entryProjectDisplay";
  * "Time zone" column; the PDF names the zone once in its title instead. */
 export const TIMESHEET_EXPORT_HEADER = [
   "Date",
+  "Member",
   "Project",
   "Task",
   "Start",
@@ -25,6 +26,13 @@ export function timesheetExportHeader(projectsEnabled = true): string[] {
   return projectsEnabled ? TIMESHEET_EXPORT_HEADER : TIMESHEET_EXPORT_HEADER.filter((name) => name !== "Project");
 }
 
+/** Whose time a row is: read from the entry itself, never from the viewer,
+ * so a team export names each row's own member. Falls back to the email
+ * when the member has no name, as the report's screen does. */
+function memberLabel(entry: TimeEntryListItem): string {
+  return entry.memberName ?? entry.memberEmail ?? "";
+}
+
 /** One row per entry, every time read in `zone` so an export matches the
  * screen it came from. */
 export function timesheetExportRows(
@@ -34,6 +42,7 @@ export function timesheetExportRows(
 ): string[][] {
   return entries.map((entry) => [
     new Date(entry.startedAt).toLocaleDateString([], { timeZone: zone }),
+    memberLabel(entry),
     ...(projectsEnabled ? [entryProjectName(entry)] : []),
     entry.taskName ?? "",
     formatDateTime(entry.startedAt, zone),

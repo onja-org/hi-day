@@ -9,6 +9,7 @@ import { MembershipRole } from '../../../database/entities/membership-role.enum'
 import { Screenshot } from '../../../database/entities/screenshot.entity';
 import type { OrganisationsService } from '../../../organisations/services/organisations.service';
 import type { TimeEntriesService } from '../../../time-entries/services/time-entries.service';
+import type { SamplePeriod } from '../../screenshot-slots.util';
 import type { ScreenshotStorageService } from '../screenshot-storage.service';
 import { ScreenshotsService } from '../screenshots.service';
 
@@ -57,7 +58,7 @@ describe('ScreenshotsService', () => {
       }),
       // UTC, so these tests' fixed timestamps still describe the day they
       // always did — the day bounds are the organisation's now, not the
-      // server's (see `dayBounds`).
+      // server's (see `resolveDay`).
       getWeekCalendar: jest
         .fn()
         .mockResolvedValue({ weekStartsOn: 'monday', timezone: 'UTC' }),
@@ -119,12 +120,15 @@ describe('ScreenshotsService', () => {
       projectId: 'project-1',
     };
 
-    function makeSlotsService(find = jest.fn().mockResolvedValue([])) {
+    function makeSlotsService(
+      find = jest.fn().mockResolvedValue([]),
+      samples: SamplePeriod[] = [],
+    ) {
       const timeEntriesService = {
         listCoveringWindow: jest.fn().mockResolvedValue([]),
         trackedDay: jest
           .fn()
-          .mockResolvedValue({ intervals: [SIX_HOURS], samples: [] }),
+          .mockResolvedValue({ intervals: [SIX_HOURS], samples }),
       } as unknown as TimeEntriesService;
 
       const service = new ScreenshotsService(
@@ -143,6 +147,54 @@ describe('ScreenshotsService', () => {
       );
       return { service, find };
     }
+
+    it('shows each slot its share of the counts, and the day their total', async () => {
+      const { service } = makeSlotsService(jest.fn().mockResolvedValue([]), [
+        // 11:03-11:13: seven tenths falls in the 11:00 slot, three in 11:10.
+        {
+          periodStart: new Date('2026-03-10T11:03:00.000Z'),
+          periodEnd: new Date('2026-03-10T11:13:00.000Z'),
+          activePercentage: 60,
+          inputCounts: {
+            keystrokes: 100,
+            mouseClicks: 10,
+            mouseMovement: 1000,
+          },
+        },
+        // Counted on a machine that couldn't: not available, not zero.
+        {
+          periodStart: new Date('2026-03-10T11:30:00.000Z'),
+          periodEnd: new Date('2026-03-10T11:40:00.000Z'),
+          activePercentage: 40,
+          inputCounts: null,
+        },
+      ]);
+
+      const day = await service.getSlotsForMembership(
+        'org-1',
+        'user-1',
+        'membership-1',
+        DAY,
+        {},
+        { page: 1, pageSize: 1 },
+      );
+
+      const slots = day.hours[0].slots;
+      expect(slots.map((slot) => slot.inputCounts)).toEqual([
+        { keystrokes: 70, mouseClicks: 7, mouseMovement: 700 },
+        { keystrokes: 30, mouseClicks: 3, mouseMovement: 300 },
+        null,
+        null,
+        null,
+        null,
+      ]);
+      expect(slots[3].activePercentage).toBe(40);
+      expect(day.inputCounts).toEqual({
+        keystrokes: 100,
+        mouseClicks: 10,
+        mouseMovement: 1000,
+      });
+    });
 
     // Page one should be the work somebody just did, not their breakfast.
     it('serves the newest hours first', async () => {
@@ -180,6 +232,60 @@ describe('ScreenshotsService', () => {
         '2026-03-10T07:00:00.000Z',
         '2026-03-10T06:00:00.000Z',
       ]);
+    });
+
+    // A link to a moment (an Unusual activity instance) opens on it, not on
+    // whatever the day's newest hours happen to be.
+    it('serves the page holding a focused instant', async () => {
+      const { service } = makeSlotsService();
+
+      const day = await service.getSlotsForMembership(
+        'org-1',
+        'user-1',
+        'membership-1',
+        DAY,
+        {},
+        { pageSize: 2, focusAt: new Date('2026-03-10T07:20:00.000Z') },
+      );
+
+      expect(day.page).toBe(3);
+      expect(day.hours.map((hour) => hour.start)).toContain(
+        '2026-03-10T07:00:00.000Z',
+      );
+    });
+
+    it('lets an explicit page win over a focused instant', async () => {
+      const { service } = makeSlotsService();
+
+      const day = await service.getSlotsForMembership(
+        'org-1',
+        'user-1',
+        'membership-1',
+        DAY,
+        {},
+        {
+          page: 1,
+          pageSize: 2,
+          focusAt: new Date('2026-03-10T07:20:00.000Z'),
+        },
+      );
+
+      expect(day.page).toBe(1);
+    });
+
+    it('serves page 1 when the focused instant has no tracked time', async () => {
+      const { service } = makeSlotsService();
+
+      const day = await service.getSlotsForMembership(
+        'org-1',
+        'user-1',
+        'membership-1',
+        DAY,
+        {},
+        { pageSize: 2, focusAt: new Date('2026-03-10T20:00:00.000Z') },
+      );
+
+      expect(day.page).toBe(1);
     });
 
     // Slots stay chronological inside an hour — six cells reading right to
@@ -407,6 +513,33 @@ describe('ScreenshotsService', () => {
       });
       expect(createViewUrl).toHaveBeenCalledWith(
         'screenshots/org-1/device-1/123-uuid.jpg',
+      );
+    });
+
+    it("reads the day from the organisation's midnight, not UTC's", async () => {
+      const listCoveringWindow = jest.fn().mockResolvedValue([]);
+      const service = new ScreenshotsService(
+        makeScreenshotsRepo().repo,
+        makeMembershipsRepo({
+          findOne: jest.fn().mockResolvedValue({ id: 'membership-1' }),
+        }),
+        makeOrganisationsService({
+          getWeekCalendar: jest.fn().mockResolvedValue({
+            weekStartsOn: 'monday',
+            timezone: 'Africa/Nairobi',
+          }),
+        }),
+        makeStorage().storage,
+        { listCoveringWindow } as unknown as TimeEntriesService,
+      );
+
+      await service.getMyScreenshots('org-1', 'user-1', '2026-11-02');
+
+      expect(listCoveringWindow).toHaveBeenCalledWith(
+        'org-1',
+        'membership-1',
+        new Date('2026-11-01T21:00:00.000Z'),
+        new Date('2026-11-02T21:00:00.000Z'),
       );
     });
 
@@ -1136,44 +1269,142 @@ describe('ScreenshotsService', () => {
   });
 
   describe('deleteExpired', () => {
-    it('does nothing when there are no expired screenshots', async () => {
-      const { repo } = makeScreenshotsRepo([]);
-      const { storage, deleteObjects } = makeStorage();
-      const service = new ScreenshotsService(
+    function expiredRow(n: number): Screenshot {
+      return {
+        id: `screenshot-${n}`,
+        storageKey: `screenshots/org-1/device-1/${n}.jpg`,
+        keptUntil: new Date(Date.UTC(2026, 0, 1, 0, 0, n)),
+      } as Screenshot;
+    }
+
+    /** Hands out `batches` one `getMany` at a time, then nothing. */
+    function makeExpiredRepo(batches: Screenshot[][]) {
+      const queries: { andWhere: jest.Mock }[] = [];
+      const deleteFn = jest.fn().mockResolvedValue(undefined);
+      let next = 0;
+      const repo = {
+        createQueryBuilder: jest.fn(() => {
+          const query = {
+            select: jest.fn().mockReturnThis(),
+            where: jest.fn().mockReturnThis(),
+            andWhere: jest.fn().mockReturnThis(),
+            orderBy: jest.fn().mockReturnThis(),
+            addOrderBy: jest.fn().mockReturnThis(),
+            limit: jest.fn().mockReturnThis(),
+            getMany: jest.fn(() => Promise.resolve(batches[next++] ?? [])),
+          };
+          queries.push(query);
+          return query;
+        }),
+        delete: deleteFn,
+      } as unknown as Repository<Screenshot>;
+      return { repo, delete: deleteFn, queries };
+    }
+
+    function serviceWith(
+      repo: Repository<Screenshot>,
+      deleteObjects: jest.Mock,
+    ) {
+      return new ScreenshotsService(
         repo,
         makeMembershipsRepo(),
         makeOrganisationsService(),
-        storage,
+        makeStorage({
+          deleteObjects,
+        }).storage,
         makeTimeEntriesService(),
       );
+    }
 
-      await service.deleteExpired();
+    it('does nothing when there are no expired screenshots', async () => {
+      const { repo } = makeExpiredRepo([]);
+      const deleteObjects = jest.fn().mockResolvedValue([]);
+
+      await serviceWith(repo, deleteObjects).deleteExpired();
 
       expect(deleteObjects).not.toHaveBeenCalled();
     });
 
-    it('deletes the storage objects and the DB rows for expired screenshots', async () => {
-      const expired = [
-        { id: 'screenshot-1', storageKey: 'screenshots/org-1/device-1/a.jpg' },
-        { id: 'screenshot-2', storageKey: 'screenshots/org-1/device-1/b.jpg' },
-      ] as Screenshot[];
-      const { repo, delete: deleteFn } = makeScreenshotsRepo(expired);
-      const { storage, deleteObjects } = makeStorage();
-      const service = new ScreenshotsService(
-        repo,
-        makeMembershipsRepo(),
-        makeOrganisationsService(),
-        storage,
-        makeTimeEntriesService(),
-      );
-
-      await service.deleteExpired();
-
-      expect(deleteObjects).toHaveBeenCalledWith([
-        'screenshots/org-1/device-1/a.jpg',
-        'screenshots/org-1/device-1/b.jpg',
+    it('keeps going batch after batch until the backlog is cleared', async () => {
+      const { repo, delete: deleteFn } = makeExpiredRepo([
+        [expiredRow(1), expiredRow(2)],
+        [expiredRow(3)],
       ]);
-      expect(deleteFn).toHaveBeenCalled();
+      const deleteObjects = jest.fn().mockResolvedValue([]);
+
+      const result = await serviceWith(repo, deleteObjects).deleteExpired();
+
+      expect(result).toEqual({ deleted: 3, failed: 0 });
+      expect(deleteObjects).toHaveBeenCalledTimes(2);
+      expect(deleteFn).toHaveBeenCalledTimes(2);
+    });
+
+    it('reads each batch after the last one, never from the top again', async () => {
+      const { repo, queries } = makeExpiredRepo([
+        [expiredRow(1), expiredRow(2)],
+        [],
+      ]);
+
+      await serviceWith(repo, jest.fn().mockResolvedValue([])).deleteExpired();
+
+      expect(queries[0].andWhere).not.toHaveBeenCalled();
+      expect(queries[1].andWhere).toHaveBeenCalledWith(
+        '(screenshot.keptUntil, screenshot.id) > (:cursorKeptUntil, :cursorId)',
+        {
+          cursorKeptUntil: expiredRow(2).keptUntil,
+          cursorId: 'screenshot-2',
+        },
+      );
+    });
+
+    it('keeps the row of a screenshot whose stored object could not be deleted', async () => {
+      const { repo, delete: deleteFn } = makeExpiredRepo([
+        [expiredRow(1), expiredRow(2), expiredRow(3)],
+      ]);
+      const deleteObjects = jest
+        .fn()
+        .mockResolvedValue([expiredRow(2).storageKey]);
+
+      const result = await serviceWith(repo, deleteObjects).deleteExpired();
+
+      expect(result).toEqual({ deleted: 2, failed: 1 });
+      const [{ id }] = deleteFn.mock.calls[0] as [{ id: { value: string[] } }];
+      expect(id.value).toEqual(['screenshot-1', 'screenshot-3']);
+    });
+
+    it('stops when the store refuses a whole batch', async () => {
+      const { repo, delete: deleteFn } = makeExpiredRepo([
+        [expiredRow(1)],
+        [expiredRow(2)],
+      ]);
+      const deleteObjects = jest
+        .fn()
+        .mockImplementation((keys: string[]) => Promise.resolve(keys));
+
+      const result = await serviceWith(repo, deleteObjects).deleteExpired();
+
+      expect(result).toEqual({ deleted: 0, failed: 1 });
+      expect(deleteObjects).toHaveBeenCalledTimes(1);
+      expect(deleteFn).not.toHaveBeenCalled();
+    });
+
+    it('stops once its time budget is spent, leaving the rest for the next run', async () => {
+      const { repo } = makeExpiredRepo([
+        [expiredRow(1)],
+        [expiredRow(2)],
+        [expiredRow(3)],
+      ]);
+      let clock = 0;
+      jest.spyOn(Date, 'now').mockImplementation(() => clock);
+      const deleteObjects = jest.fn(() => {
+        clock += 600;
+        return Promise.resolve([]);
+      });
+
+      const result = await serviceWith(repo, deleteObjects).deleteExpired(1000);
+
+      expect(result).toEqual({ deleted: 2, failed: 0 });
+      jest.restoreAllMocks();
     });
   });
 });

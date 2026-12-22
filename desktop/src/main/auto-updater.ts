@@ -46,20 +46,52 @@ export function withoutStaleUpdate(
   return current;
 }
 
+/** What `autoUpdater.checkForUpdates()` resolves with, as far as it matters here. */
+interface UpdateCheck {
+  downloadPromise?: Promise<unknown> | null;
+}
+
 /**
- * electron-updater's silent download-and-install flow needs a validly
- * signed app to apply the update at all on macOS (Squirrel.Mac refuses to
- * replace an unsigned bundle) — this app isn't code-signed yet (see
- * README's Known limitations), so macOS never even attempts it and keeps
- * using the existing manual "View update" banner (update-checker.ts)
- * instead. Linux only supports this while actually running from the
- * AppImage build (electron-updater has no self-update path for a `.deb`
- * install) — that distinction isn't knowable ahead of the first real
- * `checkForUpdates()` call, so it surfaces as an ordinary error there,
- * handled the same as any other "can't self-update here" case.
+ * Runs one update check and reports any failure, including the download's.
+ *
+ * With `autoDownload` on, `checkForUpdates()` resolves as soon as the check
+ * is done and hands back the download as a separate `downloadPromise`. A
+ * failed download rejects that promise as well as firing the `error` event,
+ * so leaving it alone made the rejection unhandled, and main treats an
+ * unhandled rejection as a crash and relaunches. A Mac copy that Squirrel
+ * can't update in place (run from a dmg, or translocated out of Downloads:
+ * "Cannot update while running on a read-only volume") then failed the same
+ * way on every launch until the crash-loop guard gave up.
+ */
+export async function runUpdateCheck(
+  check: () => Promise<UpdateCheck | null>,
+  onFailure: (error: unknown) => void,
+): Promise<void> {
+  let result: UpdateCheck | null;
+  try {
+    result = await check();
+  } catch (error) {
+    onFailure(error);
+    return;
+  }
+  result?.downloadPromise?.catch(onFailure);
+}
+
+/**
+ * electron-updater's silent download-and-install flow runs on all three
+ * desktop platforms. On macOS it only *applies* the update because release
+ * builds are Developer ID signed and notarized: Squirrel.Mac refuses an
+ * update whose signature doesn't match the running app's. An ad-hoc test
+ * build (`dist:mac:adhoc`) therefore fails at that step, which lands in the
+ * `error` handler below and falls back to the manual "View update" banner
+ * (update-checker.ts), the same as any other "can't self-update here" case.
+ * Linux only supports this while actually running from the AppImage build
+ * (electron-updater has no self-update path for a `.deb` install) — that
+ * distinction isn't knowable ahead of the first real `checkForUpdates()`
+ * call, so it surfaces as an ordinary error there too.
  */
 export function supportsSilentAutoUpdate(platform: NodeJS.Platform): boolean {
-  return platform === 'win32' || platform === 'linux';
+  return platform === 'win32' || platform === 'linux' || platform === 'darwin';
 }
 
 /**
@@ -122,8 +154,8 @@ export function startAutoUpdater(logger: (line: string) => void): void {
   });
 
   autoUpdater.on('error', (error) => {
-    // Covers both a genuinely unsupported install (unsigned macOS slipping
-    // through, a non-AppImage Linux install) and an ordinary transient
+    // Covers both a genuinely unsupported install (an ad-hoc signed macOS
+    // test build, a non-AppImage Linux install) and an ordinary transient
     // failure (offline, GitHub unreachable) — either way there is nothing
     // actionable to show the person here; the renderer's existing manual
     // banner (checkForUpdate) is the fallback for both.
@@ -132,10 +164,13 @@ export function startAutoUpdater(logger: (line: string) => void): void {
   });
 
   const check = (): void => {
-    void autoUpdater.checkForUpdates().catch((error: unknown) => {
-      state = { phase: 'unsupported' };
-      logger(`[auto-update] check failed: ${String(error)}`);
-    });
+    void runUpdateCheck(
+      () => autoUpdater.checkForUpdates(),
+      (error) => {
+        state = { phase: 'unsupported' };
+        logger(`[auto-update] check failed: ${String(error)}`);
+      },
+    );
   };
   check();
   setInterval(check, CHECK_INTERVAL_MS);
@@ -148,11 +183,12 @@ export function startAutoUpdater(logger: (line: string) => void): void {
  */
 export async function checkForUpdatesNow(): Promise<AutoUpdateState> {
   if (!app.isPackaged || state.phase === 'unsupported') return getAutoUpdateState();
-  try {
-    await autoUpdater.checkForUpdates();
-  } catch {
-    state = { phase: 'unsupported' };
-  }
+  await runUpdateCheck(
+    () => autoUpdater.checkForUpdates(),
+    () => {
+      state = { phase: 'unsupported' };
+    },
+  );
   return getAutoUpdateState();
 }
 

@@ -5,7 +5,7 @@ import { isAuthenticated } from "@/lib/isAuthenticated";
 import { AuthLogo } from "@/components/AuthLogo";
 
 export const metadata: Metadata = {
-  title: "Link the desktop app",
+  title: "Link a device",
 };
 
 type LinkDevicePageProps = {
@@ -25,14 +25,14 @@ export default async function LinkDevicePage({
           Missing link
         </h1>
         <p className="text-slate-900">
-          This page needs the code from the desktop app — open it from
+          This page needs the code from the hiday app — open it from
           there rather than typing the URL directly.
         </p>
       </main>
     );
   }
 
-  // The desktop app only ever gets here by opening this exact URL in the
+  // The desktop and phone apps only ever get here by opening this exact URL in the
   // system browser — a next-param round trip through /login preserves the
   // code across that login step, rather than losing it to the generic
   // (protected) layout's redirect to "/".
@@ -44,7 +44,7 @@ export default async function LinkDevicePage({
     <main className="container flex flex-col gap-8 py-8">
       <AuthLogo />
       <h1 className="text-2xl font-semibold text-primary-dark">
-        Log in to the desktop app
+        Log in to the hiday app
       </h1>
       <DevicePairingApproval code={code} />
     </main>

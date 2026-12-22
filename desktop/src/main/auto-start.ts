@@ -34,6 +34,12 @@ export interface AutoStartInput {
   awaitingIdleAnswer: boolean;
   /** A timer left running by a crash, waiting to be kept or ended: likewise. */
   awaitingRecoveredAnswer: boolean;
+  /**
+   * A timer has already run on this machine today. The working day has
+   * begun, so a restart or relaunch later on is an interruption, not a
+   * morning to start the timer for.
+   */
+  timerRanToday: boolean;
 }
 
 /**
@@ -57,13 +63,18 @@ export function decideAutoStart(input: AutoStartInput): AutoStartDecision {
   const newDay = input.today !== input.lastAutoStartedDay;
   // A boot that cannot be told apart is no evidence either way, so the day
   // alone decides — at most one start, which is the outcome to protect.
+  // Likewise two readings of different kinds: one failed read of the
+  // exact id falls back to the clock, and must not pass for a power-on.
   const newBoot =
-    input.boot !== null && !isSameBoot(input.boot, input.lastAutoStartedBoot);
+    input.boot !== null &&
+    sameBootForm(input.boot, input.lastAutoStartedBoot) &&
+    !isSameBoot(input.boot, input.lastAutoStartedBoot);
   if (!newDay && !newBoot) return 'wait';
 
   // Spent from here down: a timer announcing that the machine has just
   // come on would be lying by the time any of these clears.
   if (input.timerRunning) return 'spend';
+  if (input.timerRanToday) return 'spend';
   if (input.awaitingIdleAnswer) return 'spend';
   if (input.awaitingRecoveredAnswer) return 'spend';
   return 'start';
@@ -184,6 +195,16 @@ export function bootIdentity(sources: BootIdentitySources = {}): string | null {
   if (!Number.isFinite(seconds) || seconds < 0) return null;
   const bootedAtMs = (sources.nowMs ?? Date.now)() - seconds * 1000;
   return `at:${Math.round(bootedAtMs)}`;
+}
+
+/**
+ * Whether two readings can be compared at all. An exact id and a computed
+ * boot time never match, so comparing them would call every failed read a
+ * new power-on. Nothing remembered yet is comparable: that is the first.
+ */
+function sameBootForm(boot: string, remembered: string | null): boolean {
+  if (remembered === null) return true;
+  return boot.startsWith('id:') === remembered.startsWith('id:');
 }
 
 /** Whether two readings describe the same power-on. */

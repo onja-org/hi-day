@@ -10,6 +10,10 @@ import {
 } from 'typeorm';
 import type { AllowedApps } from '../../organisations/allowed-apps';
 import type { AppUrlTracking } from '../../organisations/app-url-tracking';
+import type {
+  SummaryEmailKind,
+  SummaryFrequency,
+} from '../../organisations/summary-emails';
 import type { TimesheetModifyTime } from '../../organisations/timesheet-settings';
 import { MembershipRole } from './membership-role.enum';
 import { MembershipStatus } from './membership-status.enum';
@@ -77,6 +81,14 @@ export class Membership {
   canViewOwnActivity: boolean | null;
 
   /**
+   * When "Record activity" last went from on to off for this member, by
+   * either switch. Activity measured before then is still accepted when it
+   * arrives late; `null` means no such moment is known.
+   */
+  @Column({ type: 'timestamptz', precision: 3, nullable: true })
+  activityTrackingOffSince: Date | null;
+
+  /**
    * Per-member override of the Organisation's "Track time against Projects"
    * default, in either direction. `null` inherits (see
    * `Organisation.settings.projectsEnabled`).
@@ -127,6 +139,21 @@ export class Membership {
    */
   @Column({ type: 'boolean', nullable: true })
   timesheetRequireApproval: boolean | null;
+
+  /** Per-member override of the personal summary email frequency. `null`
+   * inherits (see `Organisation.settings.personalSummaryEmails`). */
+  @Column({ type: 'character varying', nullable: true })
+  personalSummaryEmails: SummaryFrequency | null;
+
+  /** Per-member override of the team summary email frequency. `null`
+   * inherits (see `Organisation.settings.teamSummaryEmails`). */
+  @Column({ type: 'character varying', nullable: true })
+  teamSummaryEmails: SummaryFrequency | null;
+
+  /** Summary emails this person switched off for themselves — set by the
+   * member, never by an admin, and it only ever removes emails. */
+  @Column({ type: 'jsonb', default: () => "'[]'" })
+  summaryEmailOptOuts: SummaryEmailKind[];
 
   @CreateDateColumn({ precision: 3 })
   createdAt: Date;

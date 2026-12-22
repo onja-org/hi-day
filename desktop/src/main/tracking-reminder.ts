@@ -31,7 +31,9 @@ export interface ReminderInput {
   /**
    * Whether the agent ended this timer itself — an idle timeout, a sleep,
    * a day boundary, a limit the organisation set — rather than the person
-   * pressing stop. Cleared as soon as a timer runs again.
+   * pressing stop. Cleared as soon as a timer runs again. No longer
+   * silences the reminder, which now says why instead (see
+   * `shouldRemind`); kept so a caller still states it.
    */
   stoppedByAgent: boolean;
   /**
@@ -79,18 +81,17 @@ export function shouldRemind(input: ReminderInput): boolean {
     isTracking,
     idleSeconds,
     since,
-    stoppedByAgent,
     awaitingIdleAnswer,
   } = input;
 
   if (!settings) return false;
   if (settings.intervalMinutes <= 0) return false;
   if (isTracking) return false;
-  // Only ever about a stop the person chose. A timer the agent stopped has
-  // already explained itself where it happened — the idle question, the
-  // limit dialog, the idle notice — and saying "you are not tracking"
-  // because of something the app did reads as an accusation.
-  if (stoppedByAgent) return false;
+  // After a stop Hi Day made itself the reminder comes all the same, and
+  // leads with why (`LastStopStore`): the message at the stop is easy to
+  // miss behind other windows, and "you are not tracking" with no reason
+  // is what left people sure the app "stops instantly". Not while an idle
+  // question waits, though — that question is the explanation.
   if (awaitingIdleAnswer) return false;
   if (idleSeconds > PRESENCE_IDLE_LIMIT_SECONDS) return false;
 

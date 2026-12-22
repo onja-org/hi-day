@@ -13,14 +13,21 @@ import {
 } from '../../entitlements/entitlements';
 import { AuditLogService } from '../../audit-log/services/audit-log.service';
 import { AuthService } from '../../auth/services/auth.service';
+import { TwoFactorService } from '../../auth/services/two-factor.service';
 import { DevicesService } from '../../devices/services/devices.service';
 import { getManagerScopeTeamIds } from '../../common/manager-scope.util';
 import { Membership } from '../../database/entities/membership.entity';
+import { Organisation } from '../../database/entities/organisation.entity';
 import { MembershipRole } from '../../database/entities/membership-role.enum';
 import { MembershipStatus } from '../../database/entities/membership-status.enum';
 import { User } from '../../database/entities/user.entity';
 import type { AllowedApps } from '../../organisations/allowed-apps';
 import type { AppUrlTracking } from '../../organisations/app-url-tracking';
+import { resolveActivityTrackingEnabled } from '../../organisations/capture-settings';
+import type {
+  SummaryAudience,
+  SummaryFrequency,
+} from '../../organisations/summary-emails';
 import type { TimesheetModifyTime } from '../../organisations/timesheet-settings';
 import { TimeEntriesService } from '../../time-entries/services/time-entries.service';
 import { UpdateMembershipDto } from '../dto/update-membership.dto';
@@ -67,6 +74,8 @@ export interface ActiveMemberSummary {
   teamIds: string[];
   status: MembershipStatus;
   joinedAt: Date;
+  /** Whether they log in with a code as well as their password. */
+  twoFactorEnabled: boolean;
   disclosureRegion: string | null;
   /** Their own IANA zone; null until a client has reported one. */
   timezone: string | null;
@@ -96,6 +105,12 @@ export interface ActiveMemberSummary {
   timesheetModifyTime: TimesheetModifyTime | null;
   /** `null` means inherit the Organisation's Timesheets "Require approval" default. */
   timesheetRequireApproval: boolean | null;
+  /** Whether they manage at least one team — who team summary emails
+   * can go to, besides admins. */
+  managesTeam: boolean;
+  /** `null` inherits the Organisation's summary email defaults. */
+  personalSummaryEmails: SummaryFrequency | null;
+  teamSummaryEmails: SummaryFrequency | null;
 }
 
 /** A Members-page row — list-only, since `update()` doesn't load the
@@ -104,6 +119,13 @@ export interface ActiveMemberListItem extends ActiveMemberSummary {
   /** Direct ProjectMemberships only (not access via a Team), matching the
    * Projects page's Members column. */
   projectIds: string[];
+}
+
+export interface TwoFactorResetResult {
+  membershipId: string;
+  email: string | null;
+  outcome: 'reset' | 'skipped';
+  message?: string;
 }
 
 export interface PasswordResetResult {
@@ -133,6 +155,7 @@ export class MembershipsService {
     private readonly devicesService: DevicesService,
     private readonly authService: AuthService,
     private readonly timeEntriesService: TimeEntriesService,
+    private readonly twoFactorService: TwoFactorService,
     @Inject(ENTITLEMENTS)
     private readonly entitlements: Entitlements,
   ) {}
@@ -187,15 +210,19 @@ export class MembershipsService {
         .andWhere('membership.status = :status', {
           status: MembershipStatus.ACTIVE,
         })
-        // canViewMembership in SQL: no admin, nobody who manages a team of
-        // their own, themselves excepted — this list is also how a manager
-        // reaches their own row.
+        // canViewMembership in SQL, themselves excepted: this list is also
+        // how a manager reaches their own row.
         .andWhere(
-          `(membership.id = :callerId OR (membership.role = :memberRole AND NOT EXISTS (
-             SELECT 1 FROM team_memberships mgr
-             WHERE mgr."membershipId" = membership.id AND mgr."isManager"
+          `(membership.id = :callerId OR (membership.role != :adminRole AND EXISTS (
+             SELECT 1 FROM team_memberships plain
+             WHERE plain."membershipId" = membership.id AND NOT plain."isManager"
+               AND plain."teamId" IN (:...scopeTeamIds)
            )))`,
-          { memberRole: MembershipRole.MEMBER, callerId: caller.id },
+          {
+            adminRole: MembershipRole.ADMIN,
+            callerId: caller.id,
+            scopeTeamIds,
+          },
         )
         .orderBy('membership.createdAt', 'ASC')
         .getMany();
@@ -303,7 +330,22 @@ export class MembershipsService {
       membership.appUrlTracking = dto.appUrlTracking;
     }
     if (dto.activityTrackingEnabled !== undefined) {
+      const organisationDefault =
+        await this.organisationRecordsActivity(organisationId);
+      const wasRecording = resolveActivityTrackingEnabled(
+        organisationDefault,
+        membership.activityTrackingEnabled,
+      );
       membership.activityTrackingEnabled = dto.activityTrackingEnabled;
+      if (
+        wasRecording &&
+        !resolveActivityTrackingEnabled(
+          organisationDefault,
+          membership.activityTrackingEnabled,
+        )
+      ) {
+        membership.activityTrackingOffSince = new Date();
+      }
     }
     if (dto.canViewOwnActivity !== undefined) {
       membership.canViewOwnActivity = dto.canViewOwnActivity;
@@ -342,6 +384,13 @@ export class MembershipsService {
 
     if (dto.timesheetRequireApproval !== undefined) {
       membership.timesheetRequireApproval = dto.timesheetRequireApproval;
+    }
+
+    if (dto.personalSummaryEmails !== undefined) {
+      membership.personalSummaryEmails = dto.personalSummaryEmails;
+    }
+    if (dto.teamSummaryEmails !== undefined) {
+      membership.teamSummaryEmails = dto.teamSummaryEmails;
     }
 
     const overrides = overridesIn(dto);
@@ -498,7 +547,119 @@ export class MembershipsService {
     return results;
   }
 
+  /**
+   * Turns two-step login off for a member who has lost both their phone
+   * and their recovery codes, so they can log in with their password and
+   * set it up again. Admin-only (the route says so), never for yourself —
+   * you'd use a recovery code — and recorded in the audit log, since it
+   * takes a protection off someone else's account.
+   */
+  async resetTwoFactor(
+    organisationId: string,
+    actorUserId: string,
+    membershipId: string,
+  ): Promise<ActiveMemberSummary> {
+    const target = await this.memberships.findOne({
+      where: {
+        id: membershipId,
+        organisationId,
+        status: MembershipStatus.ACTIVE,
+      },
+      relations: { user: true, teamMemberships: true },
+    });
+
+    if (!target) {
+      throw new NotFoundException('Member not found.');
+    }
+    if (target.userId === actorUserId) {
+      throw new ForbiddenException(
+        "You can't reset your own two-step login. Use a recovery code to log in, then turn it off from your account.",
+      );
+    }
+    if (!this.twoFactorService.isEnabled(target.user)) {
+      throw new ConflictException('Two-step login is already off for them.');
+    }
+
+    await this.clearTwoFactor(organisationId, actorUserId, target);
+
+    target.user.twoFactorEnabledAt = null;
+    return this.toSummary(target);
+  }
+
+  /**
+   * `resetTwoFactor` for many members at once, e.g. everyone, after the
+   * organisation's authenticator setup went wrong for all of them. The same
+   * rules hold per member, but someone they don't apply to is skipped
+   * rather than failing the batch: yourself, a member with it already off,
+   * and anyone not in this organisation. Each reset is its own audit row.
+   */
+  async resetTwoFactorMany(
+    organisationId: string,
+    actorUserId: string,
+    membershipIds: string[],
+  ): Promise<TwoFactorResetResult[]> {
+    const ids = [...new Set(membershipIds)];
+    const targets = await this.memberships.find({
+      where: {
+        id: In(ids),
+        organisationId,
+        status: MembershipStatus.ACTIVE,
+      },
+      relations: { user: true },
+    });
+    const targetsById = new Map(targets.map((target) => [target.id, target]));
+
+    const results: TwoFactorResetResult[] = [];
+    for (const membershipId of ids) {
+      const target = targetsById.get(membershipId);
+      if (!target) {
+        results.push({
+          membershipId,
+          email: null,
+          outcome: 'skipped',
+          message: 'Member not found.',
+        });
+        continue;
+      }
+
+      const email = target.user.email;
+      const skip = (message: string) =>
+        results.push({ membershipId, email, outcome: 'skipped', message });
+
+      if (target.userId === actorUserId) {
+        skip('Use a recovery code to log in, then turn it off yourself.');
+        continue;
+      }
+      if (!this.twoFactorService.isEnabled(target.user)) {
+        skip('Two-step login is already off for them.');
+        continue;
+      }
+
+      await this.clearTwoFactor(organisationId, actorUserId, target);
+      results.push({ membershipId, email, outcome: 'reset' });
+    }
+
+    return results;
+  }
+
+  private async clearTwoFactor(
+    organisationId: string,
+    actorUserId: string,
+    target: Membership,
+  ): Promise<void> {
+    await this.dataSource.transaction(async (manager) => {
+      await this.twoFactorService.clear(manager, target.userId);
+      await this.auditLogService.record(manager, {
+        action: 'membership.two_factor_reset',
+        organisationId,
+        actorUserId,
+        metadata: { membershipId: target.id, userId: target.userId },
+      });
+    });
+  }
+
   /** The non-throwing form of `assertManagerCanModify`. */
+
   private managerCanModify(
     caller: Membership,
     target: Membership,
@@ -587,6 +748,8 @@ export class MembershipsService {
       ),
       status: membership.status,
       joinedAt: membership.createdAt,
+      // `!= null`: a partially-selected row leaves this undefined.
+      twoFactorEnabled: membership.user.twoFactorEnabledAt != null,
       disclosureRegion: membership.disclosureRegion,
       appUrlTracking: membership.appUrlTracking,
       // `?? null`: a partially-selected row leaves this undefined.
@@ -605,6 +768,11 @@ export class MembershipsService {
       canDeleteScreenshots: membership.canDeleteScreenshots ?? null,
       timesheetModifyTime: membership.timesheetModifyTime,
       timesheetRequireApproval: membership.timesheetRequireApproval,
+      managesTeam: (membership.teamMemberships ?? []).some(
+        (teamMembership) => teamMembership.isManager,
+      ),
+      personalSummaryEmails: membership.personalSummaryEmails ?? null,
+      teamSummaryEmails: membership.teamSummaryEmails ?? null,
     };
   }
 
@@ -719,6 +887,19 @@ export class MembershipsService {
     return { cleared };
   }
 
+  /** The organisation's own "Record activity" default, before overrides. */
+  private async organisationRecordsActivity(
+    organisationId: string,
+  ): Promise<boolean> {
+    const organisation = await this.dataSource
+      .getRepository(Organisation)
+      .findOne({ where: { id: organisationId } });
+    return resolveActivityTrackingEnabled(
+      organisation?.settings?.activityTrackingEnabled as boolean | undefined,
+      null,
+    );
+  }
+
   /**
    * Admin-only bulk-reset of every Membership's `activityTrackingEnabled`
    * override. Backs "Apply to all" on the Record activity setting — see
@@ -728,6 +909,17 @@ export class MembershipsService {
     organisationId: string,
     actorUserId: string,
   ): Promise<{ cleared: number }> {
+    // Those kept on by their own override go off with it when the
+    // organisation's default is off.
+    if (!(await this.organisationRecordsActivity(organisationId))) {
+      await this.memberships
+        .createQueryBuilder()
+        .update(Membership)
+        .set({ activityTrackingOffSince: () => 'now()' })
+        .where('organisationId = :organisationId', { organisationId })
+        .andWhere('"activityTrackingEnabled" = true')
+        .execute();
+    }
     const result = await this.memberships
       .createQueryBuilder()
       .update(Membership)
@@ -835,6 +1027,37 @@ export class MembershipsService {
           organisationId,
           actorUserId,
           metadata: { cleared },
+        }),
+      );
+    }
+
+    return { cleared };
+  }
+
+  /** "Apply to all" for one of the summary email settings. */
+  async resetAllSummaryEmailOverrides(
+    organisationId: string,
+    actorUserId: string,
+    audience: SummaryAudience,
+  ): Promise<{ cleared: number }> {
+    const column =
+      audience === 'personal' ? 'personalSummaryEmails' : 'teamSummaryEmails';
+    const result = await this.memberships
+      .createQueryBuilder()
+      .update(Membership)
+      .set({ [column]: null })
+      .where('organisationId = :organisationId', { organisationId })
+      .andWhere(`"${column}" IS NOT NULL`)
+      .execute();
+
+    const cleared = result.affected ?? 0;
+    if (cleared > 0) {
+      await this.dataSource.transaction((manager) =>
+        this.auditLogService.record(manager, {
+          action: 'membership.summary_email_overrides_reset',
+          organisationId,
+          actorUserId,
+          metadata: { audience, cleared },
         }),
       );
     }

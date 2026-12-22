@@ -33,9 +33,9 @@ export type InviteEntryResult = {
   message?: string;
   /**
    * The join link, where the backend could not email it — a self-hosted
-   * install with no `RESEND_API_KEY`. Email is optional there, so the
-   * invitation has to reach its recipient some other way and the admin who
-   * created it is the one who can pass it on.
+   * install with no email provider configured. Email is optional there, so
+   * the invitation has to reach its recipient some other way and the admin
+   * who created it is the one who can pass it on.
    *
    * Absent on any installation that sends mail, Hi Day Cloud included.
    */
@@ -61,6 +61,8 @@ export type GetInvitationPreviewResult =
 
 export type AcceptInvitationInput = {
   password?: string;
+  /** An existing account's password, for someone who can't log in first. */
+  currentPassword?: string;
   firstName?: string;
   lastName?: string;
 };

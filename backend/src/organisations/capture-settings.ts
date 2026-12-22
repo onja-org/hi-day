@@ -1,5 +1,6 @@
 import { AllowedApps, DEFAULT_ALLOWED_APPS } from './allowed-apps';
 import { AppUrlTracking, DEFAULT_APP_URL_TRACKING } from './app-url-tracking';
+import { DEFAULT_LOCATION_TRACKING } from './location-tracking';
 
 export interface CaptureSettings {
   windowTrackingEnabled: boolean;
@@ -18,6 +19,13 @@ export interface CaptureSettings {
   screenshotFrequencySeconds: number;
   /** How long a screenshot is kept before the retention cleanup job deletes it, in days. */
   screenshotRetentionDays: number;
+  /**
+   * Whether phones stamp where they were when a timer starts and stops
+   * (ADR-0042). Organisation-wide, no per-member override. A phone sends a
+   * location only when this is explicitly true, so a server that predates
+   * it never receives one.
+   */
+  locationTracking: boolean;
 }
 
 /** Applied when an org hasn't customised the frequency yet — 10 minutes. */
@@ -42,6 +50,7 @@ export const DEFAULT_CAPTURE_SETTINGS: CaptureSettings = {
   screenshotsEnabled: false,
   screenshotFrequencySeconds: DEFAULT_SCREENSHOT_FREQUENCY_SECONDS,
   screenshotRetentionDays: DEFAULT_SCREENSHOT_RETENTION_DAYS,
+  locationTracking: DEFAULT_LOCATION_TRACKING,
 };
 
 /** The one place this is decided, so the agent's settings poll and the

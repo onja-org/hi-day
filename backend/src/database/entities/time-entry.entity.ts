@@ -166,6 +166,70 @@ export class TimeEntry {
   @Column({ type: 'timestamptz', precision: 3, nullable: true })
   lastSeenAt: Date | null;
 
+  /**
+   * How long after the time it claims the server first heard of this
+   * entry's time: a Device start dated well in the past, or a stop that
+   * extended an entry the sweeper had closed. `null` when the server heard
+   * in good time. See `TimeEntriesService.lateReportSeconds`.
+   *
+   * Offline tracking is supported (ADR-0025), so a late report is usually
+   * an honest laptop on a train. But a Device's times are client-chosen,
+   * and anyone holding its token can send any start up to 30 days back.
+   * That can't be refused without refusing real offline hours, so it is
+   * shown instead: the timesheet tags these entries for an admin to look
+   * at. Carried onto the pieces of a split, cut or merge so editing an
+   * entry never clears it.
+   */
+  @Column({ type: 'integer', nullable: true })
+  reportedLateSeconds: number | null;
+
+  /**
+   * Why Hi Day ended this entry, when the person did not: idle, sleep, a
+   * work-time limit… (see `STOP_REASONS`). Null when the person stopped
+   * it. Follows the entry's end through a split, cut or merge, so only the
+   * piece that really ended that way carries it.
+   */
+  @Column({ type: 'varchar', length: 40, nullable: true })
+  stopReason: string | null;
+
+  /**
+   * Where the phone was when this entry's timer was started (ADR-0042):
+   * only for a Device's start, only while the Organisation has location
+   * tracking on, and only when the phone could get a fix. `startJobSiteName`
+   * is the Job site it fell in, copied at the time. All null otherwise.
+   *
+   * Belongs to the piece of the entry that begins at the tapped start:
+   * a split or a cut never copies it onto a new piece.
+   */
+  @Column({ type: 'double precision', nullable: true })
+  startLatitude: number | null;
+
+  @Column({ type: 'double precision', nullable: true })
+  startLongitude: number | null;
+
+  @Column({ type: 'integer', nullable: true })
+  startAccuracyMeters: number | null;
+
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  startJobSiteName: string | null;
+
+  /**
+   * Where the phone was when the timer was stopped — the same rules as the
+   * start's. Moves with the tapped stop: onto the last day of an entry
+   * that ran past midnight, and onto the later piece of a split or a cut.
+   */
+  @Column({ type: 'double precision', nullable: true })
+  stopLatitude: number | null;
+
+  @Column({ type: 'double precision', nullable: true })
+  stopLongitude: number | null;
+
+  @Column({ type: 'integer', nullable: true })
+  stopAccuracyMeters: number | null;
+
+  @Column({ type: 'varchar', length: 100, nullable: true })
+  stopJobSiteName: string | null;
+
   @CreateDateColumn({ precision: 3 })
   createdAt: Date;
 

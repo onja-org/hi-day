@@ -3,6 +3,8 @@
 // definition rather than a partial one per file. `export {}` makes this a
 // module, which is why everything sits inside `declare global`.
 
+import type { StopReason } from "./stop-reason";
+
 export {};
 
 declare global {
@@ -126,6 +128,8 @@ declare global {
     waylandCaptureIsNoisy: boolean;
     /** macOS + Firefox only — the AX helper that reads Firefox's address bar. */
     accessibilityGranted: boolean;
+    /** macOS only: keystroke/click counts need Accessibility. */
+    inputCountsNeedAccess: boolean;
     /** Sent from main so permission-copy.ts stays the single source of wording. */
     accessibilityGuidance: string;
     waylandUnsupported: boolean;
@@ -207,7 +211,7 @@ declare global {
           idleSeconds?: number,
         ) => Promise<TrackingResult<TimeEntry>>;
         switchTo: (projectId: string | null, taskId: string | null) => Promise<TrackingResult<TimeEntry>>;
-        stop: (endedAt?: string) => Promise<TrackingResult<TimeEntry>>;
+        stop: (endedAt?: string, reason?: "idle") => Promise<TrackingResult<TimeEntry>>;
         status: () => Promise<TrackingResult<CurrentTimer>>;
         pause: () => Promise<TrackingResult<TimeEntry>>;
         resume: () => Promise<TrackingResult<TimeEntry>>;
@@ -217,7 +221,15 @@ declare global {
           startedAt: string;
           lastSeenAt: string;
           silentForMs: number;
+          reason: "update" | null;
         } | null>;
+        appStopNotice: () => Promise<{
+          reason: "update" | "shutdown" | "crash";
+          at: string;
+        } | null>;
+        onAppStopped: (
+          listener: (notice: { reason: "sleep"; at: string }) => void,
+        ) => void;
         answerRecoveredTimer: (keep: boolean) => Promise<void>;
         lastProject: () => Promise<LastProject | null>;
         entriesBetween: (from: string, to: string) => Promise<TrackingResult<TrackedEntry[]>>;
@@ -241,10 +253,11 @@ declare global {
       urlCapture: {
         timerStateChanged: (running: boolean) => void;
       };
-      trackingAlert: (body: string) => Promise<void>;
+      trackingAlert: (body: string, reason?: string) => Promise<void>;
     windowControls: {
         minimise: () => Promise<void>;
         show: () => Promise<void>;
+        surface: (copy: { title: string; body: string }) => Promise<void>;
         timerNotice: (body: string) => Promise<void>;
         close: () => Promise<void>;
         setMode: (
@@ -262,12 +275,13 @@ declare global {
         ) => void;
         onSyncDraining: (
           listener: (
-            progress: { remaining: number; secondsLeft: number } | null,
+            progress: { remaining: number; secondsLeft: number; leftForNextLaunch?: boolean } | null,
           ) => void,
         ) => void;
         closeSyncDraining: () => void;
         onSyncBacklog: (listener: (message: string | null) => void) => void;
         onCapturePaused: (listener: (paused: boolean) => void) => void;
+        onScreensChanged: (listener: () => void) => void;
         onTrayToggleTimer: (listener: () => void) => void;
         onTrayTrackProject: (listener: (projectId: string) => void) => void;
         onTraySignOut: (listener: () => void) => void;
@@ -277,6 +291,13 @@ declare global {
             untrackedMinutes: number;
             signedOut: boolean;
             workingHoursPerDay: number;
+            lastStop?: {
+              reason: StopReason;
+              at: string;
+              idleMinutes?: number;
+              projectId: string | null;
+              taskId: string | null;
+            } | null;
           }) => void,
         ) => void;
         onReopened: (listener: () => void) => void;

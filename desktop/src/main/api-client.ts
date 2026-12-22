@@ -5,6 +5,7 @@ import type { ActivitySample } from './activity-sampler';
 import type { UrlSession } from './url-capture/session-types';
 import type { SyncResponseBody } from './url-capture/sync-contract';
 import type { TitleUnavailableReason } from './window-sample';
+import type { StopReason } from './last-stop';
 
 export interface HeartbeatCaptureReport {
   appCapture: CaptureHealth | null;
@@ -304,6 +305,21 @@ export class ApiClient {
     return this.resolveBaseUrl();
   }
 
+  private serverTimeListener:
+    | ((serverNow: string, sentAtMs: number, receivedAtMs: number) => void)
+    | null = null;
+
+  /**
+   * Told the server's `now` from every status answer, with when the request
+   * left and when the answer came back — what `ServerClock` learns the
+   * machine's clock offset from. One listener, set once by main.
+   */
+  onServerTime(
+    listener: (serverNow: string, sentAtMs: number, receivedAtMs: number) => void,
+  ): void {
+    this.serverTimeListener = listener;
+  }
+
   /** The shape a request that never reached the server resolves to. */
   private unreachable<T>(): TrackingResult<T> {
     return { ok: false, message: `Could not reach the server at ${this.baseUrl}.` };
@@ -544,25 +560,42 @@ export class ApiClient {
     opId?: string,
     /** The entry this stop is about — see `StopTimeEntryDto.entryId`. */
     entryId?: string,
+    /** Why Hi Day ended it, for the timesheet — see `StopReason`. */
+    reason?: StopReason,
   ): Promise<TrackingResult<TimeEntry>> {
     return this.deviceRequest('POST', '/device/time-entries/stop', deviceToken, {
       ...(endedAt ? { endedAt } : {}),
       ...(opId ? { opId } : {}),
       ...(entryId ? { entryId } : {}),
+      ...(reason ? { reason } : {}),
     });
   }
 
-  getCurrentTimer(deviceToken: string): Promise<TrackingResult<CurrentTimer>> {
-    return this.deviceRequest('GET', '/device/time-entries/current', deviceToken);
+  async getCurrentTimer(deviceToken: string): Promise<TrackingResult<CurrentTimer>> {
+    const sentAtMs = Date.now();
+    const result = await this.deviceRequest<CurrentTimer>(
+      'GET',
+      '/device/time-entries/current',
+      deviceToken,
+    );
+    if (result.ok && typeof result.data.now === 'string') {
+      this.serverTimeListener?.(result.data.now, sentAtMs, Date.now());
+    }
+    return result;
   }
 
-  pauseTimer(deviceToken: string, opId?: string): Promise<TrackingResult<TimeEntry>> {
+  pauseTimer(
+    deviceToken: string,
+    opId?: string,
+    reason?: StopReason,
+  ): Promise<TrackingResult<TimeEntry>> {
     // A pause ends the entry, so it carries an operation id exactly as a
     // stop does. Without one, a pause that landed with its response lost
     // replayed into a 404 and was reported as hours that could not be
     // saved — the one path that writes its record *before* asking.
     return this.deviceRequest('POST', '/device/time-entries/pause', deviceToken, {
       ...(opId ? { opId } : {}),
+      ...(reason ? { reason } : {}),
     });
   }
 

@@ -20,6 +20,14 @@ export interface RetryEntry {
 
 const IN_MEMORY = ':memory:';
 
+type Log = (line: string) => void;
+
+function errorText(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  const message = error instanceof Error ? error.message : String(error);
+  return code ? `${code}: ${message}` : message;
+}
+
 function hasColumn(db: SqlJsDatabase, table: string, column: string): boolean {
   const result = db.exec(`PRAGMA table_info(${table})`);
   const rows = result[0]?.values ?? [];
@@ -62,20 +70,54 @@ export class OfflineQueueStore {
   private readonly blobsDir: string;
   /** Backs blob storage for an in-memory store (tests) — there's no `blobsDir` on disk to use. */
   private readonly memoryBlobs = new Map<number, Buffer>();
+  /** The last write failure reported, so a full disk is logged once rather than per capture. */
+  private persistFailure: string | null = null;
 
   private constructor(
     private readonly db: SqlJsDatabase,
     private readonly dbPath: string,
+    private readonly log: Log,
   ) {
     this.persistent = dbPath !== IN_MEMORY;
     this.blobsDir = `${dbPath}.blobs`;
   }
 
-  static async create(dbPath: string): Promise<OfflineQueueStore> {
+  /**
+   * Never throws over the file on disk. This is awaited before the window
+   * opens, so an unreadable or corrupt queue crashed the app on every
+   * launch until the crash-loop guard closed it for good — over captures,
+   * which matter far less than the app running. Hours are not kept here
+   * (see `pending-timer-ops.ts`).
+   *
+   * - Unreadable (permissions, a lock): this run keeps its queue in
+   *   memory, and the file is left alone for a later launch.
+   * - Not a database: it can never be uploaded, so it is deleted with its
+   *   images and the queue starts empty. Deleted rather than moved aside:
+   *   it may hold another person's screenshots, and a copy nothing ever
+   *   cleans up would outlive every sign-out.
+   */
+  static async create(dbPath: string, log: Log = console.warn): Promise<OfflineQueueStore> {
     const SQL = await initSqlJs();
-    const existing =
-      dbPath !== IN_MEMORY && existsSync(dbPath) ? readFileSync(dbPath) : undefined;
-    const db = new SQL.Database(existing);
+    let existing: Buffer | undefined;
+    try {
+      existing =
+        dbPath !== IN_MEMORY && existsSync(dbPath) ? readFileSync(dbPath) : undefined;
+    } catch (error) {
+      log(`[offline-queue] could not read ${dbPath} (${errorText(error)}); queueing in memory for this run`);
+      return OfflineQueueStore.open(new SQL.Database(), IN_MEMORY, log);
+    }
+    try {
+      return OfflineQueueStore.open(new SQL.Database(existing), dbPath, log);
+    } catch (error) {
+      if (existing === undefined) throw error;
+      log(`[offline-queue] ${dbPath} is not a usable database (${errorText(error)}); deleting it and its images, starting empty`);
+      rmSync(dbPath, { force: true });
+      rmSync(`${dbPath}.blobs`, { recursive: true, force: true });
+      return OfflineQueueStore.open(new SQL.Database(), dbPath, log);
+    }
+  }
+
+  private static open(db: SqlJsDatabase, dbPath: string, log: Log): OfflineQueueStore {
     db.run(`
       CREATE TABLE IF NOT EXISTS queued_items (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -96,7 +138,7 @@ export class OfflineQueueStore {
       db.run('ALTER TABLE queued_items ADD COLUMN owner TEXT');
     }
 
-    const store = new OfflineQueueStore(db, dbPath);
+    const store = new OfflineQueueStore(db, dbPath, log);
     if (store.persistent) {
       mkdirSync(store.blobsDir, { recursive: true });
       store.persist();
@@ -124,7 +166,18 @@ export class OfflineQueueStore {
        VALUES (?, ?, ?, 0, ?, ?, ?)`,
       [kind, payload, blob ? 1 : 0, nowIso, nowIso, owner],
     );
-    if (blob) this.writeBlob(this.lastInsertRowId(), blob);
+    if (blob) {
+      const id = this.lastInsertRowId();
+      try {
+        this.writeBlob(id, blob);
+      } catch (error) {
+        // A full disk, or antivirus holding the folder: this one capture
+        // is lost rather than the app. Its row goes too — a row promising
+        // an image that is not there would upload as a broken screenshot.
+        this.db.run('DELETE FROM queued_items WHERE id = ?', [id]);
+        this.log(`[offline-queue] could not store a ${kind} image (${errorText(error)}); dropped it`);
+      }
+    }
 
     const overflowIds = this.selectOverflowIds(kind, maxQueuedItems);
     if (overflowIds.length > 0) this.deleteRows(overflowIds);
@@ -292,15 +345,50 @@ export class OfflineQueueStore {
       return;
     }
     const path = this.blobPath(id);
-    if (existsSync(path)) rmSync(path);
+    try {
+      rmSync(path, { force: true });
+    } catch (error) {
+      // Windows antivirus briefly locking a file it is scanning. The row
+      // still goes; ids are never reused, so the file cannot be mistaken
+      // for a later capture's.
+      this.log(`[offline-queue] could not delete ${path} (${errorText(error)})`);
+    }
   }
 
-  /** Re-exports and rewrites the whole database file — see the class doc's trade-off note. Writes to a temp file and renames over the real path, so a crash mid-write never leaves a torn file behind. */
+  /**
+   * Re-exports and rewrites the whole database file — see the class doc's
+   * trade-off note. Writes to a temp file and renames over the real path,
+   * so a crash mid-write never leaves a torn file behind.
+   *
+   * A failed write is logged, not thrown. It used to propagate out of
+   * whichever capture triggered it and crash the app — antivirus holding
+   * the file on Windows (EPERM/EBUSY) or a full disk (ENOSPC). The
+   * in-memory database is still whole, and every write is the entire
+   * database, so the next one that succeeds catches up with nothing lost
+   * but what a crash in between would lose.
+   */
   private persist(): void {
     if (!this.persistent) return;
-    const data = this.db.export();
     const tmpPath = `${this.dbPath}.tmp`;
-    writeFileSync(tmpPath, Buffer.from(data));
-    renameSync(tmpPath, this.dbPath);
+    try {
+      writeFileSync(tmpPath, Buffer.from(this.db.export()));
+      renameSync(tmpPath, this.dbPath);
+    } catch (error) {
+      try {
+        rmSync(tmpPath, { force: true });
+      } catch {
+        // Whatever stopped the write may stop this too; the next write replaces it.
+      }
+      const failure = errorText(error);
+      if (failure !== this.persistFailure) {
+        this.log(`[offline-queue] could not save the queue (${failure}); keeping it in memory and retrying on the next change`);
+        this.persistFailure = failure;
+      }
+      return;
+    }
+    if (this.persistFailure) {
+      this.log('[offline-queue] saved the queue again');
+      this.persistFailure = null;
+    }
   }
 }

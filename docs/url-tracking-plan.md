@@ -285,9 +285,10 @@ linux resolvers are part of the compiled app. `pnpm dist:mac` builds the Swift h
 
 ### Step 27: Sign and notarize everything
 
-macOS: Developer ID, hardened runtime, notarization, and the Swift helper signed too.
-Windows: an OV or EV certificate on the installer and `win-resolver.exe`. Open: there is no
-Developer ID certificate yet, so macOS builds are ad-hoc signed (`identity: "-"`).
+macOS: Developer ID, hardened runtime, notarization, and the Swift helper signed too. Done:
+release builds are signed and notarized, and `desktop/scripts/release.sh` checks every binary in
+the app before uploading (see `desktop/RELEASING.md`). Windows: an OV or EV certificate on the
+installer and `win-resolver.exe`. Open: Windows is still unsigned.
 
 ### Step 28: Pre-empt antivirus and EDR
 

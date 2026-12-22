@@ -7,9 +7,8 @@ export type TimeEntryChange = {
 };
 
 /** The comparable shape of a time entry, before and after an edit.
- * `startedAt`/`endedAt` are anything `Date` can parse — the entry's ISO
- * instants on one side, the form's `datetime-local` values on the other —
- * so they're compared as instants rather than as strings. */
+ * `startedAt`/`endedAt` are anything `Date` can parse, compared as
+ * instants rather than as strings, so two spellings of one moment match. */
 export type TimeEntrySnapshot = {
   projectName: string;
   taskName: string | null;
@@ -22,7 +21,9 @@ const NO_TASK = "No task";
  * change would otherwise render as an empty gap. */
 const NOT_SET = "not set";
 
-function formatInstant(value: string): string {
+/** Shown on `zone`'s clock — the timesheet's — so the summary matches the
+ * rows and the form it confirms. */
+function formatInstant(value: string, zone: string): string {
   if (value === "") {
     return NOT_SET;
   }
@@ -33,6 +34,7 @@ function formatInstant(value: string): string {
   return date.toLocaleString(undefined, {
     dateStyle: "medium",
     timeStyle: "short",
+    timeZone: zone,
   });
 }
 
@@ -57,6 +59,7 @@ function sameInstant(before: string, after: string): boolean {
 export function describeTimeEntryChanges(
   before: TimeEntrySnapshot,
   after: TimeEntrySnapshot,
+  zone: string,
 ): TimeEntryChange[] {
   const changes: TimeEntryChange[] = [];
 
@@ -79,16 +82,16 @@ export function describeTimeEntryChanges(
   if (!sameInstant(before.startedAt, after.startedAt)) {
     changes.push({
       label: "Start",
-      from: formatInstant(before.startedAt),
-      to: formatInstant(after.startedAt),
+      from: formatInstant(before.startedAt, zone),
+      to: formatInstant(after.startedAt, zone),
     });
   }
 
   if (!sameInstant(before.endedAt, after.endedAt)) {
     changes.push({
       label: "End",
-      from: formatInstant(before.endedAt),
-      to: formatInstant(after.endedAt),
+      from: formatInstant(before.endedAt, zone),
+      to: formatInstant(after.endedAt, zone),
     });
   }
 

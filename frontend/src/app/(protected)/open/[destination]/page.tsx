@@ -6,7 +6,7 @@ type OpenDestinationPageProps = {
   params: Promise<{ destination: string }>;
 };
 
-/** `/open/timesheet`, `/open/notes`: see `organisationPathFor`. */
+/** `/open/timesheet`, `/open/notes`, `/open/delete-account`: see `organisationPathFor`. */
 export default async function OpenDestinationPage({ params }: OpenDestinationPageProps) {
   const { destination } = await params;
   const organisationId = await getCurrentOrganisationId();

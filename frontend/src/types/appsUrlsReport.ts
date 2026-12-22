@@ -1,3 +1,5 @@
+import type { ReportScope } from "./reportScope";
+
 /** One app or website's time in one project on one day — what the Apps & URLs report is built from. */
 export type AppsUrlsItem = {
   /** The day, "2026-10-05". */
@@ -8,21 +10,35 @@ export type AppsUrlsItem = {
   label: string;
   kind: "app" | "site";
   seconds: number;
-  /** Whose activity it is: "me" for the viewer's own, else the membership id. */
+  /** Whose activity it is: their membership id. */
   memberId: string;
   memberName: string;
 };
 
-/** Whose activity to fetch. `membershipId` is undefined for the viewer's own. */
-export type AppsUrlsMember = {
-  /** "me" for the viewer's own, else the membership id. */
-  key: string;
-  membershipId: string | undefined;
-  name: string;
+/** One row of the backend's Apps & URLs report: an app's or site's time for one member, project and day. */
+export type AppsUrlsReportItem = {
+  dateKey: string;
+  membershipId: string;
+  memberName: string;
+  projectId: string | null;
+  kind: "app" | "site";
+  /** App name, the site's host, or "Unknown website (…)". */
+  label: string;
+  seconds: number;
 };
 
-/** One member's activity summary for one day. */
-export type AppsUrlsMemberDay<T> = { member: AppsUrlsMember; day: T };
+/** What the report loads in one request: a range of days and, on "all", which members or teams. */
+export type AppsUrlsReportQuery = {
+  /** First day, "2026-12-01". */
+  from: string;
+  /** Last day, inclusive. */
+  to: string;
+  scope: ReportScope;
+  memberIds: string[];
+  teamIds: string[];
+};
+
+export type GetAppsUrlsReportResult = { ok: true; items: AppsUrlsReportItem[] } | { ok: false; message: string };
 
 export type AppsUrlsGrouping = "date" | "project" | "member";
 

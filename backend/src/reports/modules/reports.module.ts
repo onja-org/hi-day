@@ -12,7 +12,10 @@ import { Project } from '../../database/entities/project.entity';
 import { Task } from '../../database/entities/task.entity';
 import { TimeEntry } from '../../database/entities/time-entry.entity';
 import { EmailModule } from '../../email/modules/email.module';
+import { MembersModule } from '../../members/modules/members.module';
+import { OrganisationsModule } from '../../organisations/modules/organisations.module';
 import { ReportsController } from '../controllers/reports.controller';
+import { AppsUrlsReportService } from '../services/apps-urls-report.service';
 import { ManualTimeEditsService } from '../services/manual-time-edits.service';
 import { ReportsService } from '../services/reports.service';
 
@@ -37,6 +40,8 @@ function sendReportTracker(req: Request): string {
     AuditLogModule,
     EmailModule,
     JwtAuthModule,
+    MembersModule,
+    OrganisationsModule,
     ThrottlerModule.forRoot([
       {
         name: 'send',
@@ -47,7 +52,12 @@ function sendReportTracker(req: Request): string {
     ]),
   ],
   controllers: [ReportsController],
-  providers: [ReportsService, ManualTimeEditsService, RoleGuard],
-  exports: [ManualTimeEditsService],
+  providers: [
+    ReportsService,
+    ManualTimeEditsService,
+    AppsUrlsReportService,
+    RoleGuard,
+  ],
+  exports: [ManualTimeEditsService, AppsUrlsReportService],
 })
 export class ReportsModule {}

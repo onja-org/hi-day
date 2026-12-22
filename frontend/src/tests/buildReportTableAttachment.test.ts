@@ -25,7 +25,7 @@ describe("buildReportTableAttachment", () => {
   it("base64-encodes the table as a PDF titled and filled from the flattened rows", async () => {
     const encoded = await buildReportTableAttachment("pdf", columns, rows, "Title");
     expect(atob(encoded)).toBe("pdf-bytes");
-    expect(toPdfBlob).toHaveBeenCalledWith("Title", ["Name", "Hours"], [["Ada", "01:00"]]);
+    expect(toPdfBlob).toHaveBeenCalledWith("Title", ["Name", "Hours"], [["Ada", "01:00"]], {});
   });
 
   it("base64-encodes given CSV text as is", () => {
