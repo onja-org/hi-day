@@ -16,7 +16,6 @@ use serde::{Deserialize, Serialize};
 use crate::api::StopReason;
 use crate::recovery::{Action, Recovered};
 
-const SETUP_STATE_FILE: &str = "setup-state.json";
 const KEY: &str = "pendingAppStop";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,31 +34,13 @@ pub struct PendingAppStop {
     pub at: String,
 }
 
-fn read_state(data_dir: &Path) -> serde_json::Value {
-    std::fs::read(data_dir.join(SETUP_STATE_FILE))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .filter(serde_json::Value::is_object)
-        .unwrap_or_else(|| serde_json::json!({}))
-}
-
-fn write_state(data_dir: &Path, state: &serde_json::Value) {
-    if let Err(e) = crate::write_atomic(&data_dir.join(SETUP_STATE_FILE), state.to_string().as_bytes()) {
-        eprintln!("app stop: could not save: {e}");
-    }
-}
-
 pub fn remember(data_dir: &Path, stop: &PendingAppStop) {
-    let mut state = read_state(data_dir);
-    state[KEY] = serde_json::to_value(stop).unwrap_or_default();
-    write_state(data_dir, &state);
+    crate::setup_state::update(data_dir, |state| state[KEY] = serde_json::to_value(stop).unwrap_or_default());
 }
 
 /// Read and forgotten in one go: the reason is said once.
 pub fn take(data_dir: &Path) -> Option<PendingAppStop> {
-    let mut state = read_state(data_dir);
-    let stop = state.as_object_mut()?.remove(KEY)?;
-    write_state(data_dir, &state);
+    let stop = crate::setup_state::update(data_dir, |state| crate::setup_state::remove(state, KEY))?;
     serde_json::from_value(stop).ok()
 }
 
@@ -193,14 +174,14 @@ mod tests {
     #[test]
     fn is_said_once_and_leaves_the_rest_of_the_file() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(SETUP_STATE_FILE), r#"{"autoStartTimer":false}"#).unwrap();
+        std::fs::write(dir.path().join(crate::setup_state::FILE), r#"{"autoStartTimer":false}"#).unwrap();
         remember(dir.path(), &went(WentAway::Update));
         // Electron's shape, so either agent reads the other's.
-        let state: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.path().join(SETUP_STATE_FILE)).unwrap()).unwrap();
+        let state: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.path().join(crate::setup_state::FILE)).unwrap()).unwrap();
         assert_eq!(state["pendingAppStop"]["reason"], "update");
         assert_eq!(take(dir.path()), Some(went(WentAway::Update)));
         assert_eq!(take(dir.path()), None);
-        let state: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.path().join(SETUP_STATE_FILE)).unwrap()).unwrap();
+        let state: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.path().join(crate::setup_state::FILE)).unwrap()).unwrap();
         assert_eq!(state, serde_json::json!({"autoStartTimer": false}));
     }
 }

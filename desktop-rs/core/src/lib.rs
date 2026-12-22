@@ -28,6 +28,7 @@ pub mod recovery;
 pub mod reminder;
 #[cfg(target_os = "linux")]
 pub mod screen;
+pub mod setup_state;
 pub mod screencast;
 pub mod screenshot;
 pub mod server;
@@ -104,7 +105,10 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("tmp");
+    // Unique, so two writers of one file never share a half-written one.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("{}.{n}.tmp", std::process::id()));
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, path)
 }

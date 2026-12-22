@@ -457,6 +457,26 @@ done"#,
         capture.stop();
     }
 
+    /// The Linux side-car keeps retrying the accessibility bus: a later
+    /// ready with the url capability turns website tracking on, and the
+    /// Devices page no longer shows why it was off.
+    #[cfg(unix)]
+    #[test]
+    fn a_later_ready_with_urls_clears_the_reason_tracking_was_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"echo '{"ev":"ready","platform":"linux","caps":["focus"]}'
+echo '{"ev":"error","code":"a11y-bus-unavailable","detail":"Website tracking is off: at-spi2-core is not installed."}'
+sleep 1
+echo '{"ev":"ready","platform":"linux","caps":["focus","url"]}'
+while read -r line; do :; done"#;
+        let config = SpawnConfig { command: "sh".into(), args: vec!["-c".into(), script.into()] };
+        let capture = UrlCapture::start(dir.path(), "dev", "me@example.com", config, false).unwrap();
+        let off = CaptureHealth { status: "unavailable", detail: Some("Website tracking is off: at-spi2-core is not installed.".into()) };
+        assert!(wait_for(|| capture.health(&[]) == Some(off.clone())), "the reason is shown: {:?}", capture.health(&[]));
+        assert!(wait_for(|| capture.health(&[]) == Some(CaptureHealth { status: "ok", detail: None })), "{:?}", capture.health(&[]));
+        capture.stop();
+    }
+
     #[test]
     fn identifies_browsers_from_the_shared_registry() {
         if cfg!(target_os = "linux") {

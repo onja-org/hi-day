@@ -205,22 +205,11 @@ pub fn enable(config_home: &Path, executable: &Path) -> std::io::Result<()> {
 /// app at every login and track the same person twice. At cutover this
 /// follows Electron again: always on.
 pub fn wanted(data_dir: &Path) -> bool {
-    std::fs::read(data_dir.join("setup-state.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .and_then(|v| v.get("launchAtLogin")?.as_bool())
-        == Some(true)
+    crate::setup_state::read(data_dir).get("launchAtLogin").and_then(serde_json::Value::as_bool) == Some(true)
 }
 
 pub fn set_wanted(data_dir: &Path, on: bool) {
-    let path = data_dir.join("setup-state.json");
-    let mut state: serde_json::Value = std::fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .filter(serde_json::Value::is_object)
-        .unwrap_or_else(|| serde_json::json!({}));
-    state["launchAtLogin"] = on.into();
-    let _ = crate::write_atomic(&path, state.to_string().as_bytes());
+    crate::setup_state::update(data_dir, |state| state["launchAtLogin"] = on.into());
 }
 
 #[cfg(target_os = "linux")]

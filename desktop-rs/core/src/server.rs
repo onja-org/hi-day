@@ -6,7 +6,6 @@
 use std::path::Path;
 use std::time::Duration;
 
-const SETUP_STATE_FILE: &str = "setup-state.json";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// This spike's default is a local backend, release build or not: see
@@ -20,28 +19,17 @@ fn env_override() -> Option<String> {
 }
 
 pub fn remembered(data_dir: &Path) -> Option<String> {
-    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(data_dir.join(SETUP_STATE_FILE)).ok()?).ok()?;
+    let state = crate::setup_state::read(data_dir);
     state.get("serverUrl")?.as_str().map(str::to_owned).filter(|s| !s.is_empty())
 }
 
 fn remember(data_dir: &Path, url: Option<&str>) {
-    let path = data_dir.join(SETUP_STATE_FILE);
-    let mut state: serde_json::Value = std::fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .filter(serde_json::Value::is_object)
-        .unwrap_or_else(|| serde_json::json!({}));
-    match url {
+    crate::setup_state::update(data_dir, |state| match url {
         Some(url) => state["serverUrl"] = url.into(),
         None => {
-            if let Some(fields) = state.as_object_mut() {
-                fields.remove("serverUrl");
-            }
+            crate::setup_state::remove(state, "serverUrl");
         }
-    }
-    if let Err(e) = crate::write_atomic(&path, state.to_string().as_bytes()) {
-        eprintln!("could not save the server address: {e}");
-    }
+    });
 }
 
 /// The server to use now.
@@ -109,7 +97,7 @@ pub fn normalise(value: &str) -> String {
 /// The web app's origin, as the server last said (the tray's links); kept
 /// so they work signed out too.
 pub fn web_app_url(data_dir: &Path) -> Option<String> {
-    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(data_dir.join(SETUP_STATE_FILE)).ok()?).ok()?;
+    let state = crate::setup_state::read(data_dir);
     state.get("webAppUrl")?.as_str().map(str::to_owned)
 }
 
@@ -118,14 +106,7 @@ pub fn remember_web_app_url(data_dir: &Path, url: &str) {
     if web_app_url(data_dir).as_deref() == Some(origin.as_str()) {
         return;
     }
-    let path = data_dir.join(SETUP_STATE_FILE);
-    let mut state: serde_json::Value = std::fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .filter(serde_json::Value::is_object)
-        .unwrap_or_else(|| serde_json::json!({}));
-    state["webAppUrl"] = origin.into();
-    let _ = crate::write_atomic(&path, state.to_string().as_bytes());
+    crate::setup_state::update(data_dir, |state| state["webAppUrl"] = origin.into());
 }
 
 /// Just the host (and port), for the collapsed summary; the whole address
@@ -200,7 +181,7 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(SETUP_STATE_FILE), r#"{"autoStartTimer":false}"#).unwrap();
+        std::fs::write(dir.path().join(crate::setup_state::FILE), r#"{"autoStartTimer":false}"#).unwrap();
         let refused = save_with(dir.path(), "https://nowhere.example", |_| false).unwrap_err();
         assert!(refused.starts_with("Could not reach a Hi Day server at https://nowhere.example."));
         assert_eq!(current(dir.path()), default_url());

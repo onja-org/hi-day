@@ -51,6 +51,11 @@ pub fn current_setup_key() -> String {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+pub fn current_setup_key() -> String {
+    UNKNOWN_SETUP.to_owned()
+}
+
 #[cfg(target_os = "linux")]
 const ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 

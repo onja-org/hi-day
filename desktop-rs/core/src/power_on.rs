@@ -6,7 +6,6 @@
 
 use std::path::Path;
 
-const SETUP_STATE_FILE: &str = "setup-state.json";
 /// Without an exact boot id, two readings of "booted at" taken a while
 /// apart drift by rounding and clock adjustments; within this, same boot.
 const SAME_BOOT_TOLERANCE_MS: i64 = 2 * 60 * 1000;
@@ -115,21 +114,7 @@ pub fn local_day() -> String {
     crate::localtime::now().format("%Y-%m-%d").to_string()
 }
 
-fn read_state(data_dir: &Path) -> serde_json::Value {
-    std::fs::read(data_dir.join(SETUP_STATE_FILE))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .filter(serde_json::Value::is_object)
-        .unwrap_or_else(|| serde_json::json!({}))
-}
-
-fn update_state(data_dir: &Path, change: impl FnOnce(&mut serde_json::Value)) {
-    let mut state = read_state(data_dir);
-    change(&mut state);
-    if let Err(e) = crate::write_atomic(&data_dir.join(SETUP_STATE_FILE), state.to_string().as_bytes()) {
-        eprintln!("could not save the setup state: {e}");
-    }
-}
+use crate::setup_state::{read as read_state, update as update_state};
 
 /// Off unless switched on, for the preview: on by default (as Electron is)
 /// it would start a timer beside the Electron app's and track the person
@@ -255,7 +240,7 @@ mod tests {
     #[test]
     fn due_spends_the_occasion_once_and_keeps_other_setup_state() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(SETUP_STATE_FILE), r#"{"waylandScreenshotGranted":true}"#).unwrap();
+        std::fs::write(dir.path().join(crate::setup_state::FILE), r#"{"waylandScreenshotGranted":true}"#).unwrap();
         let none = Blockers::default();
         assert!(!due(dir.path(), true, none), "off by default while it's a preview");
         set_enabled(dir.path(), true);

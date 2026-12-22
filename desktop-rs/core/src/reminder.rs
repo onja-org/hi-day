@@ -98,12 +98,11 @@ pub fn message(untracked_minutes: f64, signed_out: bool, working_hours_per_day: 
     lines.join("\n\n")
 }
 
-const SETUP_STATE_FILE: &str = "setup-state.json";
 
 /// The last reminder settings heard, for someone signed out: that's the
 /// morning somebody needs telling.
 pub fn cached(data_dir: &Path) -> Option<Settings> {
-    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(data_dir.join(SETUP_STATE_FILE)).ok()?).ok()?;
+    let state = crate::setup_state::read(data_dir);
     serde_json::from_value(state.get("reminderSettings")?.clone()).ok()
 }
 
@@ -111,14 +110,7 @@ pub fn cache(data_dir: &Path, settings: &Settings) {
     if cached(data_dir).as_ref() == Some(settings) {
         return;
     }
-    let path = data_dir.join(SETUP_STATE_FILE);
-    let mut state: serde_json::Value = std::fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .filter(serde_json::Value::is_object)
-        .unwrap_or_else(|| serde_json::json!({}));
-    state["reminderSettings"] = serde_json::to_value(settings).unwrap_or_default();
-    let _ = crate::write_atomic(&path, state.to_string().as_bytes());
+    crate::setup_state::update(data_dir, |state| state["reminderSettings"] = serde_json::to_value(settings).unwrap_or_default());
 }
 
 // --- The backlog warning (sync-backlog.ts) ---------------------------------------

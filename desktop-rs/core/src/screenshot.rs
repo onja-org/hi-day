@@ -22,7 +22,6 @@ use crate::queue::{QueueSender, QueuedItem, SendOutcome};
 pub const SCREENSHOT_KIND: &str = "screenshot";
 const MAX_QUEUED_SCREENSHOTS: usize = 500;
 const JPEG_QUALITY: u8 = 70;
-const SETUP_STATE_FILE: &str = "setup-state.json";
 
 /// Encodes 8-bit RGB pixels as the JPEG every capture source uploads.
 pub fn encode_jpeg(rgb: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
@@ -54,24 +53,11 @@ pub fn bgrx_to_rgb(data: &[u8], lsb_first: bool) -> Vec<u8> {
 /// `setup-state.json` like the Electron agent, so a migrated install keeps
 /// it, and so signing out doesn't take it along.
 pub fn wayland_grant_given(data_dir: &Path) -> bool {
-    std::fs::read(data_dir.join(SETUP_STATE_FILE))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .and_then(|v| v.get("waylandScreenshotGranted")?.as_bool())
-        .unwrap_or(false)
+    crate::setup_state::read(data_dir).get("waylandScreenshotGranted").and_then(serde_json::Value::as_bool).unwrap_or(false)
 }
 
 pub fn mark_wayland_grant(data_dir: &Path) {
-    let path = data_dir.join(SETUP_STATE_FILE);
-    let mut state: serde_json::Value = std::fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .filter(|v: &serde_json::Value| v.is_object())
-        .unwrap_or_else(|| serde_json::json!({}));
-    state["waylandScreenshotGranted"] = true.into();
-    if let Err(e) = crate::write_atomic(&path, state.to_string().as_bytes()) {
-        eprintln!("could not record the screenshot grant: {e}");
-    }
+    crate::setup_state::update(data_dir, |state| state["waylandScreenshotGranted"] = true.into());
 }
 
 // --- Uploading ------------------------------------------------------------------
@@ -345,11 +331,11 @@ mod tests {
     #[test]
     fn the_grant_is_kept_beside_other_setup_state() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(SETUP_STATE_FILE), r#"{"somethingElse":1}"#).unwrap();
+        std::fs::write(dir.path().join(crate::setup_state::FILE), r#"{"somethingElse":1}"#).unwrap();
         assert!(!wayland_grant_given(dir.path()));
         mark_wayland_grant(dir.path());
         assert!(wayland_grant_given(dir.path()));
-        let state: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.path().join(SETUP_STATE_FILE)).unwrap()).unwrap();
+        let state: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.path().join(crate::setup_state::FILE)).unwrap()).unwrap();
         assert_eq!(state["somethingElse"], 1, "other setup state survives");
     }
 

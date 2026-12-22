@@ -3,21 +3,7 @@
 
 use std::path::Path;
 
-const SETUP_STATE_FILE: &str = "setup-state.json";
-
-fn read(data_dir: &Path) -> serde_json::Value {
-    std::fs::read(data_dir.join(SETUP_STATE_FILE))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .filter(serde_json::Value::is_object)
-        .unwrap_or_else(|| serde_json::json!({}))
-}
-
-fn write(data_dir: &Path, state: &serde_json::Value) {
-    if let Err(e) = crate::write_atomic(&data_dir.join(SETUP_STATE_FILE), state.to_string().as_bytes()) {
-        eprintln!("could not save a preference: {e}");
-    }
-}
+use crate::setup_state::{read, update};
 
 /// What closing the window does, once someone ticked "Remember my choice".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,17 +25,13 @@ pub fn close_action(data_dir: &Path) -> Option<CloseAction> {
 }
 
 pub fn remember_close_action(data_dir: &Path, action: Option<CloseAction>) {
-    let mut state = read(data_dir);
-    match action {
+    update(data_dir, |state| match action {
         Some(CloseAction::Minimize) => state["closeAction"] = "minimize".into(),
         Some(CloseAction::Quit) => state["closeAction"] = "quit".into(),
         None => {
-            if let Some(fields) = state.as_object_mut() {
-                fields.remove("closeAction");
-            }
+            crate::setup_state::remove(state, "closeAction");
         }
-    }
-    write(data_dir, &state);
+    });
 }
 
 /// The compact views float above other windows unless switched off
@@ -59,9 +41,7 @@ pub fn pin_small_views(data_dir: &Path) -> bool {
 }
 
 pub fn set_pin_small_views(data_dir: &Path, on: bool) {
-    let mut state = read(data_dir);
-    state["compactAlwaysOnTop"] = on.into();
-    write(data_dir, &state);
+    update(data_dir, |state| state["compactAlwaysOnTop"] = on.into());
 }
 
 #[cfg(test)]
@@ -76,7 +56,7 @@ mod tests {
         assert_eq!(close_action(dir.path()), Some(CloseAction::Quit));
         remember_close_action(dir.path(), None);
         assert_eq!(close_action(dir.path()), None);
-        std::fs::write(dir.path().join(SETUP_STATE_FILE), r#"{"closeAction":"explode"}"#).unwrap();
+        std::fs::write(dir.path().join(crate::setup_state::FILE), r#"{"closeAction":"explode"}"#).unwrap();
         assert_eq!(close_action(dir.path()), None, "never a silent quit");
     }
 }

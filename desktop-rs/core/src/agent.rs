@@ -512,7 +512,9 @@ impl Agent {
     /// grant yet (none are taken until there is), or only the Screenshot
     /// portal's, which plays a shutter sound every time while a silent one
     /// could be had. Only ever settled from an explicit click.
-    pub fn screenshot_grant(&self) -> ScreenshotGrant {
+    /// `setup` is `screen::current_setup_key()`, asked before the agent is
+    /// locked: it waits on the desktop.
+    pub fn screenshot_grant(&self, setup: &str) -> ScreenshotGrant {
         if !is_wayland() || !self.settings().is_some_and(|s| s.screenshots_enabled) {
             return ScreenshotGrant::NotNeeded;
         }
@@ -520,7 +522,7 @@ impl Agent {
         {
             // For the screens connected now: a setup never granted (the lid
             // closed on a monitor, say) is offered "Grant Access" for itself.
-            if crate::screencast::token(&self.data_dir, &crate::screen::current_setup_key()).is_some() {
+            if crate::screencast::token(&self.data_dir, setup).is_some() {
                 return ScreenshotGrant::NotNeeded;
             }
             if !screenshot::wayland_grant_given(&self.data_dir) {

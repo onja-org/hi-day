@@ -413,7 +413,10 @@ fn refresh_screenshot_grant() {
     background(
         || {
             use hiday_core::agent::ScreenshotGrant;
-            AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(ScreenshotGrant::NotNeeded, |a| a.screenshot_grant())
+            // Before the agent is locked: Mutter can take its second to answer
+            // just as the screens change, and nothing may wait on the agent.
+            let setup = if hiday_core::agent::is_wayland() { hiday_core::screen::current_setup_key() } else { String::new() };
+            AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(ScreenshotGrant::NotNeeded, |a| a.screenshot_grant(&setup))
         },
         |grant| {
             use hiday_core::agent::ScreenshotGrant;
