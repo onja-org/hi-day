@@ -15,7 +15,7 @@ PROXY_PORT=3002
 OUT=${TMPDIR:-/tmp}/hiday-e2e; mkdir -p "$OUT"; export HIDAY_E2E_OPENED=$OUT/opened-urls.txt; rm -f "$HIDAY_E2E_OPENED"
 IDLE=$OUT/idle-seconds; echo 0 > "$IDLE"
 QUEUE_DB=$HOME/.config/hiday/offline-queue.db
-q(){ psql -h localhost -U postgres -d workforce_monitoring -At -F ' | ' -c "$1"; }
+q(){ psql -h localhost -U postgres -d "${HIDAY_E2E_DB:-workforce_monitoring}" -At -F ' | ' -c "$1"; }
 wait_s(){ timeout "$1" tail -f /dev/null; }
 step(){ echo; echo "== $*"; }
 proxy_up(){ socat TCP-LISTEN:$PROXY_PORT,fork,reuseaddr TCP:localhost:3001 2>/dev/null & echo $! > "$OUT/proxy.pid"; wait_s 0.3; }

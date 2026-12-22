@@ -4,7 +4,7 @@
 set -euo pipefail
 : "${PGPASSWORD:?set PGPASSWORD}"
 fp=$(cat ~/.config/hiday/device-fingerprint.txt)
-psql -h localhost -U postgres -d workforce_monitoring -v ON_ERROR_STOP=1 -q <<SQL
+psql -h localhost -U postgres -d "${HIDAY_E2E_DB:-workforce_monitoring}" -v ON_ERROR_STOP=1 -q <<SQL
 begin;
 create temp table spike_dev as select id from devices where "deviceFingerprint"='$fp';
 create temp table spike_te as select id from time_entries where "deviceId" in (select id from spike_dev);

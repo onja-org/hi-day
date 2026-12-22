@@ -17,7 +17,7 @@ USER_ID=${HIDAY_E2E_USER_ID:?set HIDAY_E2E_USER_ID}; P1=${HIDAY_E2E_PROJECT:?set
 : "${PGPASSWORD:?set PGPASSWORD}"
 PROXY_PORT=3002
 OUT=${TMPDIR:-/tmp}/hiday-e2e; mkdir -p "$OUT"; export HIDAY_E2E_OPENED=$OUT/opened-urls.txt; rm -f "$HIDAY_E2E_OPENED"
-q(){ psql -h localhost -U postgres -d workforce_monitoring -At -F ' | ' -c "$1"; }
+q(){ psql -h localhost -U postgres -d "${HIDAY_E2E_DB:-workforce_monitoring}" -At -F ' | ' -c "$1"; }
 wait_s(){ timeout "$1" tail -f /dev/null; }
 step(){ echo; echo "== $*"; }
 ui(){ python3 "$D/ui.py" "$pid" "$@"; }

@@ -551,9 +551,10 @@ fn reminder_tick() {
                 &if signed_out { "Open Hi Day and log in to start tracking.".to_owned() } else { hiday_core::last_stop::notification_body(last_stop.as_ref()) },
             ),
             hiday_core::reminder::Delivery::Alert => {
-                // One question at a time: over another, this one is dropped.
+                // One question at a time: over another, this one is dropped
+                // (the next is due in an interval, by when it's answered).
                 let w = window();
-                if w.get_idle_prompt() || w.get_task_panel() || w.get_sign_out_warning() != "" || w.get_auto_started() != "" {
+                if a_dialog_is_open() {
                     return;
                 }
                 let because = last_stop
@@ -615,7 +616,8 @@ fn apply_status(status: Status, now_ms: i64, last_project: Option<(String, Optio
     let running = RunningTimer::from_current(&CurrentTimer { entry: status.running, now, limit_reached: None });
     // Not while a sleep is unsettled: splitting at now would leave the
     // night inside the old entry, and the settle would end the new one.
-    let crossed_midnight = !status.sleep_unsettled
+    let sleep_unsettled = status.sleep_unsettled;
+    let crossed_midnight = !sleep_unsettled
         && running.as_ref().is_some_and(|r| !r.is_paused() && timer::started_before(&r.entry, status.day_start_ms));
     with_state(|s| {
         // Started or stopped elsewhere (the web, another device) restarts
@@ -637,7 +639,9 @@ fn apply_status(status: Status, now_ms: i64, last_project: Option<(String, Optio
     if crossed_midnight {
         split_at_day_boundary();
     }
-    if with_state(|s| std::mem::take(&mut s.auto_start_check)) {
+    // Not while a sleep is unsettled: the entry still reads as running, and
+    // the day's occasion would be spent on last night's timer.
+    if !sleep_unsettled && with_state(|s| std::mem::take(&mut s.auto_start_check)) {
         auto_start_if_due();
     }
     show_limit_stop(status_limit);
@@ -862,7 +866,14 @@ fn render_timer() {
     w.set_running(running);
     w.set_paused(paused);
     w.set_clock_visible(visible);
-    match (with_state(|s| std::mem::replace(&mut s.was_running, running)), running) {
+    let was_running = with_state(|s| std::mem::replace(&mut s.was_running, running));
+    // However it starts or stops (the person, Hi Day, the web, a limit),
+    // the untracked stretch the reminder measures begins here: a stop Hi
+    // Day made no longer silences it, so it mustn't count the hours before.
+    if was_running != running {
+        with_state(|s| s.untracked_since_ms = Some(chrono_now_ms()));
+    }
+    match (was_running, running) {
         (true, false) => check_backlog(),
         (false, true) => {
             // Running again, whoever started it: the stop it explained is over.
@@ -1888,6 +1899,22 @@ fn continue_to_session() {
 /// having a window pushed in front of what they're doing.
 const SURFACE_ACTIVE_SECONDS: u64 = 60;
 
+/// Whether something already asks for an answer (Electron's
+/// `aDialogIsOpen`), the reminder aside: a reminder replaces its own.
+/// Each covers the window, so a second buries the question and takes the
+/// clicks meant for it.
+fn a_dialog_is_open() -> bool {
+    let w = window();
+    w.get_idle_prompt()
+        || w.get_task_panel()
+        || w.get_auto_started() != ""
+        || w.get_stopped_message() != ""
+        || w.get_sign_out_warning() != ""
+        || w.get_draining()
+        || w.get_recovery_message() != ""
+        || w.get_close_prompt()
+}
+
 /// The one place that knows how to get someone's attention (Electron's
 /// `getAttention`), so nothing takes over the screen while they work:
 /// nothing if they're already looking at Hi Day; otherwise a notification,
@@ -2018,8 +2045,23 @@ fn notify_titled(title: &str, body: &str) {
         {
             let mut notification = notify_rust::Notification::new();
             notification.summary(&title).body(&body);
+            // Clicking it opens the window: for someone busy elsewhere the
+            // notification is all they get, and "open it to answer" has to
+            // lead somewhere. (Windows toasts take no action here yet.)
+            #[cfg(all(unix, not(target_os = "macos")))]
+            notification.action("default", "Open Hi Day");
             #[cfg(windows)]
             notification.app_id(hiday_core::win::APP_ID);
+            #[cfg(all(unix, not(target_os = "macos")))]
+            if let Ok(handle) = notification.show() {
+                // Blocks this thread (its own) until clicked or closed.
+                handle.wait_for_action(|action| {
+                    if action == "default" {
+                        let _ = slint::invoke_from_event_loop(show_window);
+                    }
+                });
+            }
+            #[cfg(windows)]
             let _ = notification.show();
         }
     });

@@ -13,7 +13,7 @@ BACKEND_ENV=${HIDAY_BACKEND_ENV:?set HIDAY_BACKEND_ENV}
 USER_ID=${HIDAY_E2E_USER_ID:?set HIDAY_E2E_USER_ID}; P1=${HIDAY_E2E_PROJECT:?set HIDAY_E2E_PROJECT}
 : "${PGPASSWORD:?set PGPASSWORD}"
 OUT=${TMPDIR:-/tmp}/hiday-e2e; mkdir -p "$OUT"; export HIDAY_E2E_OPENED=$OUT/opened-urls.txt; rm -f "$HIDAY_E2E_OPENED"
-q(){ psql -h localhost -U postgres -d workforce_monitoring -At -F ' | ' -c "$1"; }
+q(){ psql -h localhost -U postgres -d "${HIDAY_E2E_DB:-workforce_monitoring}" -At -F ' | ' -c "$1"; }
 wait_s(){ timeout "$1" tail -f /dev/null; }
 step(){ echo; echo "== $*"; }
 ui(){ python3 "$D/ui.py" "$pid" "$@"; }
@@ -41,6 +41,7 @@ echo "   'Time tracking stopped' notifications: $(grep -c 'Time tracking stopped
 ui click "Dismiss" >/dev/null; wait_s 40
 echo "   said again after Dismiss: $(ui dump | grep -c 'Your timer has stopped')"
 
-step "The reminder after it says why (interval 1 min)"
+step "The reminder after it says why (interval 1 min, counted from the stop)"
+wait_s 30
 echo "   reminder card: $(ui dump | grep -c "You.re not tracking time"); says the limit: $(ui dump | grep -c "when you reached your daily work-time limit"); offers keep (want 0): $(ui dump | grep -c "keep that time")"
 ui click "Account menu" >/dev/null; ui click "Sign out" >/dev/null; wait_s 3

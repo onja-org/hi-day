@@ -7,7 +7,7 @@ BACKEND_ENV=${HIDAY_BACKEND_ENV:?set HIDAY_BACKEND_ENV to the backend .env holdi
 USER_ID=${HIDAY_E2E_USER_ID:?set HIDAY_E2E_USER_ID}; PROJECT=${HIDAY_E2E_PROJECT:?set HIDAY_E2E_PROJECT}
 : "${PGPASSWORD:?set PGPASSWORD}"
 OUT=${TMPDIR:-/tmp}/hiday-e2e; mkdir -p "$OUT"; export HIDAY_E2E_OPENED=$OUT/opened-urls.txt
-q(){ psql -h localhost -U postgres -d workforce_monitoring -At -F ' | ' -c "$1"; }
+q(){ psql -h localhost -U postgres -d "${HIDAY_E2E_DB:-workforce_monitoring}" -At -F ' | ' -c "$1"; }
 wait_s(){ timeout "$1" tail -f /dev/null; }
 [ -f "$OUT/app.pid" ] && kill "$(cat "$OUT/app.pid")" 2>/dev/null; wait_s 0.5; rm -f "$HIDAY_E2E_OPENED"
 envs=(PATH="$D/bin:$PATH" DESKTOP_API_URL=http://localhost:3001 HIDAY_DEBUG_TIMER=1)

@@ -409,7 +409,9 @@ impl Tracker {
     /// `Err` only when the server answered with an error (401 included).
     pub fn status(&self) -> ApiResult<Status> {
         let status = self.read_status();
-        if status.as_ref().is_ok_and(|s| s.running.is_some()) {
+        // Before a sleep is settled the entry shown is last night's, which
+        // the settle may end there: no evidence a timer ran today.
+        if status.as_ref().is_ok_and(|s| s.running.is_some() && !s.sleep_unsettled) {
             crate::power_on::remember_timer_ran(&self.data_dir);
         }
         status
@@ -1381,6 +1383,9 @@ mod sleep_tests {
         let status = t.status().unwrap();
         assert!(status.sleep_unsettled && !status.offline);
         assert_eq!(status.running.map(|e| e.id).as_deref(), Some("e1"));
+        // Nor does it say a timer ran today: the morning's auto-start stands.
+        let state: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.path().join("setup-state.json")).unwrap_or_else(|_| b"{}".to_vec())).unwrap();
+        assert!(state.get("lastTimerRunDay").is_none(), "{state}");
         assert!(matches!(t.settle_hold(), Some(HoldOutcome::Ask(_))));
         let stop = log.lock().unwrap().iter().find(|l| l.contains("/device/time-entries/stop")).cloned().expect("a stop was sent");
         let stop: String = stop.split_whitespace().collect();

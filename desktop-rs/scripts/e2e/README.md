@@ -14,6 +14,7 @@ export PGPASSWORD=…                         # local Postgres password
 export HIDAY_E2E_USER_ID=<users.id>         # a local user in an org with projects
 export HIDAY_E2E_PROJECT="<project name>"   # one of that user's projects
 export HIDAY_BACKEND_ENV=…/backend/.env       # holds JWT_SECRET (gitignored, so not in a fresh worktree)
+export HIDAY_E2E_DB=<database>              # the one that backend uses; default workforce_monitoring
 scripts/e2e/e2e.sh x11        # or: wayland
 scripts/e2e/cleanup.sh        # delete the rows the run created (local dev DB only)
 ```
