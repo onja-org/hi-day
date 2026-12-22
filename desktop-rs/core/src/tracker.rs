@@ -262,6 +262,8 @@ pub struct Tracker {
     /// Why the last process went, when it went by itself (an update
     /// restart, a shutdown): what recovery names an ended entry.
     went_away: Option<crate::app_stop::WentAway>,
+    /// A timer was found left running at launch: no auto-start this run.
+    recovered_at_launch: bool,
     launch_notice: Mutex<Option<crate::app_stop::Notice>>,
     /// Refusals any replay met, until the next status hands them over.
     refusals: Mutex<Vec<RefusedOp>>,
@@ -324,6 +326,7 @@ impl Tracker {
             recovered.as_ref().map(|r| (r, crate::recovery::action_for(r.silent_for_ms, crate::recovery::floor_ms(), crate::recovery::window_ms()))),
         );
         Self {
+            recovered_at_launch: recovered.is_some(),
             went_away: went_away.map(|w| w.reason),
             launch_notice: Mutex::new(launch_notice),
             owner,
@@ -405,6 +408,14 @@ impl Tracker {
     /// Replays anything queued, then reads the server; offline, the cache.
     /// `Err` only when the server answered with an error (401 included).
     pub fn status(&self) -> ApiResult<Status> {
+        let status = self.read_status();
+        if status.as_ref().is_ok_and(|s| s.running.is_some()) {
+            crate::power_on::remember_timer_ran(&self.data_dir);
+        }
+        status
+    }
+
+    fn read_status(&self) -> ApiResult<Status> {
         // The replay holds the lock (short requests: a timeout just leaves an
         // op for next time, and its opId makes the retry safe); the fetch
         // doesn't, so a sleep or quit never queues behind a slow network.
@@ -533,9 +544,16 @@ impl Tracker {
 
     /// Whether the timer should start by itself now: a new power-on or day,
     /// with nothing running or waiting for an answer. Spends the occasion.
-    pub fn auto_start_due(&self, awaiting_recovery_answer: bool) -> bool {
-        let running = self.cache.read().running_entry.is_some();
-        crate::power_on::due(&self.data_dir, true, running, self.holds.load().is_some() || awaiting_recovery_answer)
+    pub fn auto_start_due(&self) -> bool {
+        let blockers = crate::power_on::Blockers {
+            // The remembered entry as well: with no connection the status
+            // has nothing to say, and a machine still finding its network
+            // mustn't start a second timer.
+            timer_running: self.cache.read().running_entry.is_some() || self.pending().current().is_some(),
+            awaiting_idle_answer: self.holds.load().is_some(),
+            recovered_timer: self.recovered_at_launch,
+        };
+        crate::power_on::due(&self.data_dir, true, blockers)
     }
 
     /// Notes that the app is alive with the timer running — answer from the

@@ -21,6 +21,12 @@ pub struct Input {
     pub signed_in: bool,
     pub timer_running: bool,
     pub awaiting_idle_answer: bool,
+    /// A timer found left running at launch (a crash, an update restart),
+    /// whatever recovery did with it: this launch is an interruption.
+    pub recovered_timer: bool,
+    /// A timer already ran on this machine today: the working day has
+    /// begun, so a relaunch later on isn't a morning.
+    pub timer_ran_today: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,14 +42,27 @@ pub fn decide(input: &Input) -> Decision {
         return Decision::Wait;
     }
     let new_day = input.last_day.as_deref() != Some(input.today.as_str());
-    let new_boot = input.boot.as_deref().is_some_and(|boot| !is_same_boot(boot, input.last_boot.as_deref()));
+    // Two readings of different kinds can't be compared: one failed read
+    // of the exact id falls back to the clock, and mustn't pass for a
+    // power-on.
+    let new_boot = input
+        .boot
+        .as_deref()
+        .is_some_and(|boot| same_boot_form(boot, input.last_boot.as_deref()) && !is_same_boot(boot, input.last_boot.as_deref()));
     if !new_day && !new_boot {
         return Decision::Wait;
     }
-    if input.timer_running || input.awaiting_idle_answer {
+    // Spent from here down: a timer announcing the machine has just come
+    // on would be lying by the time any of these clears.
+    if input.timer_running || input.timer_ran_today || input.awaiting_idle_answer || input.recovered_timer {
         return Decision::Spend;
     }
     Decision::Start
+}
+
+/// Whether two readings can be compared: nothing remembered yet can be.
+fn same_boot_form(boot: &str, remembered: Option<&str>) -> bool {
+    remembered.is_none_or(|r| boot.starts_with("id:") == r.starts_with("id:"))
 }
 
 /// `id:<boot id>` where the OS has one, else `at:<when it booted, ms>`.
@@ -123,21 +142,44 @@ pub fn set_enabled(data_dir: &Path, on: bool) {
     update_state(data_dir, |s| s["autoStartTimer"] = on.into());
 }
 
+/// A timer runs on this machine today (as the status reports it, whoever
+/// started it). Written only when the day changes.
+pub fn remember_timer_ran(data_dir: &Path) {
+    let today = local_day();
+    if read_state(data_dir).get("lastTimerRunDay").and_then(|v| v.as_str()) != Some(today.as_str()) {
+        update_state(data_dir, |s| s["lastTimerRunDay"] = today.into());
+    }
+}
+
+/// What stands in the way besides the occasion itself.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Blockers {
+    pub timer_running: bool,
+    pub awaiting_idle_answer: bool,
+    pub recovered_timer: bool,
+}
+
 /// Decides for this power-on and day, spending the occasion unless it's
 /// `Wait`, in one write. `true` when the timer should start now.
-pub fn due(data_dir: &Path, signed_in: bool, timer_running: bool, awaiting_idle_answer: bool) -> bool {
+pub fn due(data_dir: &Path, signed_in: bool, blockers: Blockers) -> bool {
     let state = read_state(data_dir);
     let text = |key: &str| state.get(key).and_then(|v| v.as_str()).map(str::to_owned);
+    let today = local_day();
     let input = Input {
+        timer_ran_today: text("lastTimerRunDay").as_deref() == Some(today.as_str()),
+        recovered_timer: blockers.recovered_timer,
         enabled: enabled(data_dir),
         boot: boot_identity(),
         last_boot: text("lastAutoStartedBoot"),
-        today: local_day(),
+        today,
         last_day: text("lastAutoStartedDay"),
         signed_in,
-        timer_running,
-        awaiting_idle_answer,
+        timer_running: blockers.timer_running,
+        awaiting_idle_answer: blockers.awaiting_idle_answer,
     };
+    if std::env::var_os("HIDAY_DEBUG_TIMER").is_some() {
+        eprintln!("auto-start: {input:?}");
+    }
     let decision = decide(&input);
     if decision != Decision::Wait {
         update_state(data_dir, |s| {
@@ -165,6 +207,8 @@ mod tests {
             signed_in: true,
             timer_running: false,
             awaiting_idle_answer: false,
+            recovered_timer: false,
+            timer_ran_today: false,
         }
     }
 
@@ -186,6 +230,16 @@ mod tests {
     fn spends_the_occasion_when_something_already_runs_or_asks() {
         assert_eq!(decide(&Input { timer_running: true, ..input() }), Decision::Spend);
         assert_eq!(decide(&Input { awaiting_idle_answer: true, ..input() }), Decision::Spend);
+        assert_eq!(decide(&Input { recovered_timer: true, ..input() }), Decision::Spend, "a crash or update relaunch");
+        assert_eq!(decide(&Input { timer_ran_today: true, ..input() }), Decision::Spend, "the day has begun");
+    }
+
+    #[test]
+    fn a_clock_reading_against_a_remembered_id_is_no_new_power_on() {
+        // The exact id failed to read once: the clock form can't be compared.
+        assert_eq!(decide(&Input { boot: Some("at:1000".into()), ..input() }), Decision::Wait);
+        assert_eq!(decide(&Input { boot: Some("at:1000".into()), last_boot: None, ..input() }), Decision::Start, "nothing remembered: the first");
+        assert_eq!(decide(&Input { boot: Some("at:1000".into()), last_day: Some("2026-11-10".into()), ..input() }), Decision::Start, "a new day still is");
     }
 
     #[test]
@@ -202,10 +256,15 @@ mod tests {
     fn due_spends_the_occasion_once_and_keeps_other_setup_state() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(SETUP_STATE_FILE), r#"{"waylandScreenshotGranted":true}"#).unwrap();
-        assert!(!due(dir.path(), true, false, false), "off by default while it's a preview");
+        let none = Blockers::default();
+        assert!(!due(dir.path(), true, none), "off by default while it's a preview");
         set_enabled(dir.path(), true);
-        assert!(due(dir.path(), true, false, false));
-        assert!(!due(dir.path(), true, false, false), "the same power-on and day again");
+        assert!(due(dir.path(), true, none));
+        assert!(!due(dir.path(), true, none), "the same power-on and day again");
+        // A new day, but a timer already ran today.
+        update_state(dir.path(), |s| s["lastAutoStartedDay"] = "2000-01-01".into());
+        remember_timer_ran(dir.path());
+        assert!(!due(dir.path(), true, none));
         assert_eq!(read_state(dir.path())["waylandScreenshotGranted"], true);
         set_enabled(dir.path(), false);
         assert!(!enabled(dir.path()));

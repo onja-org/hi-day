@@ -637,7 +637,7 @@ fn apply_status(status: Status, now_ms: i64, last_project: Option<(String, Optio
 /// own path, so it can only start what play would.
 fn auto_start_if_due() {
     with_tracker(
-        |t| t.auto_start_due(with_state(|s| s.recovery.is_some())),
+        |t| t.auto_start_due(),
         |due| {
             // Asked first, checked after: the occasion is spent either way,
             // and a question may have come up meanwhile.

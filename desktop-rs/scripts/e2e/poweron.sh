@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Starting the timer when the computer comes on (main's auto-start.ts):
 # once per power-on and day, through play's own path, with a card saying
-# so; not again in the same power-on; not when switched off. A new
-# power-on is simulated by changing the remembered boot in
-# setup-state.json. Same env as e2e.sh; see README.md.
+# so; not again in the same power-on; not on a day a timer already ran; not
+# when switched off. A new power-on is simulated by changing the remembered
+# boot in setup-state.json (and, for "the next morning", the day a timer
+# last ran). Same env as e2e.sh; see README.md.
 set -u
 D=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$D/../.." && pwd)
 B=${HIDAY_BIN:-$ROOT/target/focal/release/hiday}
@@ -20,7 +21,9 @@ device(){ q "select id from devices where \"deviceFingerprint\"='$(cat "$HOME/.c
 running(){ q "select count(*) from time_entries where \"deviceId\"='$(device)' and \"endedAt\" is null"; }
 card(){ ui dump | grep -cE "Your timer has automatically started"; }
 # Pretend the machine was switched off and on: the remembered boot is another one.
-new_power_on(){ python3 -c "import json,sys;p=sys.argv[1];s=json.load(open(p));s['lastAutoStartedBoot']='id:an-earlier-boot';s.update(json.loads(sys.argv[2]));json.dump(s,open(p,'w'))" "$STATE" "${1:-{\}}"; }
+reboot(){ python3 -c "import json,sys;p=sys.argv[1];s=json.load(open(p));s['lastAutoStartedBoot']='id:an-earlier-boot';s.update(json.loads(sys.argv[2]));json.dump(s,open(p,'w'))" "$STATE" "${1:-{\}}"; }
+# …overnight: no timer has run today yet either.
+new_power_on(){ reboot "$(python3 -c "import json,sys;d=json.loads(sys.argv[1]);d['lastTimerRunDay']='2000-01-01';print(json.dumps(d))" "${1:-{\}}")"; }
 launch(){
   env PATH="$D/bin:$PATH" WAYLAND_DISPLAY= DESKTOP_API_URL=http://localhost:3001 HIDAY_DEBUG_TIMER=1 "$B" >> "$OUT/poweron.log" 2>&1 &
   pid=$!; wait_s 4
@@ -48,6 +51,10 @@ echo "   running: $(running), card shown: $(card)"
 
 step "C. Relaunching in the same power-on and day starts nothing"
 relaunch; wait_s 2
+echo "   running: $(running), card shown: $(card)"
+
+step "C′. A reboot later the same day, after a timer ran, starts nothing"
+reboot; relaunch; wait_s 2
 echo "   running: $(running), card shown: $(card)"
 
 step "D. A new power-on starts it again"

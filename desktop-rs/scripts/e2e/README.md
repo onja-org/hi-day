@@ -116,7 +116,8 @@ About 40 s. It simulates a new power-on by changing the remembered boot in `setu
 - **A.** Signing in on a fresh install is a first occasion. The timer starts, and a card says so.
 - **B.** The card's "Stop timer" stops it.
 - **C.** Relaunching in the same power-on and day starts nothing.
-- **D.** A new power-on starts it again.
+- **C′.** A reboot later the same day, after a timer ran, starts nothing: the working day has begun.
+- **D.** A new power-on the next morning starts it again.
 - **E.** Quitting pauses the timer, so the next power-on starts it again.
 - **F.** With the setting switched off (`autoStartTimer: false`), a new power-on starts nothing.
 
