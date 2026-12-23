@@ -21,7 +21,6 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
       { key: "company-information", label: "Company information" },
       { key: "security", label: "Security & log in" },
       { key: "notifications", label: "Notifications" },
-      { key: "smart-notifications", label: "Smart notifications" },
     ],
   },
   {
