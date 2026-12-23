@@ -40,6 +40,9 @@ pub enum Unavailable {
 #[derive(Debug, Default)]
 pub struct Tally {
     running: bool,
+    /// The hook stopped hearing input (its display went away): what it
+    /// counted since isn't a real zero.
+    lost: bool,
     keystrokes: u64,
     mouse_clicks: u64,
     mouse_movement: f64,
@@ -52,6 +55,10 @@ impl Tally {
         if self.running && self.held.insert(code) {
             self.keystrokes += 1;
         }
+    }
+    /// The hook can't hear input any more.
+    pub fn lose(&mut self) {
+        self.lost = true;
     }
     pub fn key_up(&mut self, code: u32) {
         self.held.remove(&code);
@@ -165,11 +172,15 @@ impl InputCounter {
     /// permission granted mid-session counts from the next period on.
     pub fn take(&mut self) -> Option<InputCounts> {
         let blocked = (self.blocker)();
-        let counted = self.whole_period && blocked.is_none();
-        let counts = lock(&self.tally).take_counts();
+        let (counts, lost) = {
+            let mut tally = lock(&self.tally);
+            (tally.take_counts(), tally.lost)
+        };
+        let counted = self.whole_period && blocked.is_none() && !lost;
         // A revoked permission doesn't stop a hook loudly, it just goes
-        // quiet, which would read as a real zero.
-        if self.running && blocked.is_some() {
+        // quiet, which would read as a real zero. Nor does a hook whose
+        // display went away. Either way it's started afresh if it can be.
+        if self.running && (blocked.is_some() || lost) {
             self.unlisten();
         }
         self.whole_period = self.running || self.try_listen();
@@ -191,12 +202,19 @@ impl InputCounter {
             self.reason = Some(Unavailable::Missing);
             return false;
         };
+        // Running before the hook starts: its first report (where the
+        // pointer starts) mustn't be dropped.
+        {
+            let mut tally = lock(&self.tally);
+            tally.running = true;
+            tally.lost = false;
+        }
         if let Err(e) = hook.start(self.tally.clone()) {
             eprintln!("input counts: the hook refused to start: {e}");
+            lock(&self.tally).running = false;
             self.reason = Some(Unavailable::Blocked);
             return false;
         }
-        lock(&self.tally).running = true;
         self.running = true;
         self.reason = None;
         true
@@ -310,6 +328,7 @@ pub mod x11 {
                             Ok(None) => break,
                             Err(e) => {
                                 eprintln!("input counts: the display connection was lost ({e})");
+                                lock(&tally).lose();
                                 return;
                             }
                         }
@@ -430,6 +449,18 @@ mod tests {
     }
 
     #[test]
+    fn a_hook_that_goes_deaf_is_not_available_not_zero_and_is_started_again() {
+        let mut rig = Rig::new(false);
+        rig.counter.start();
+        rig.input(|t| t.mouse_down());
+        rig.input(|t| t.lose());
+        assert_eq!(rig.counter.take(), None);
+        assert_eq!(rig.starts.load(Ordering::SeqCst), 2, "started afresh for the next period");
+        rig.input(|t| t.mouse_down());
+        assert_eq!(rig.counter.take().map(|c| c.mouse_clicks), Some(1));
+    }
+
+    #[test]
     fn a_hook_that_refuses_reports_blocked_and_is_tried_again_each_period() {
         let mut rig = Rig::new(true);
         rig.counter.start();
@@ -479,10 +510,14 @@ mod tests {
         xdotool(&["mousemove_relative", "--", "300", "400"]);
         std::thread::sleep(Duration::from_millis(200));
         let counts = counter.take();
-        counter.stop();
-        server.kill().unwrap();
-        server.wait().unwrap();
         eprintln!("counted: {counts:?}");
         assert_eq!(counts, Some(InputCounts { keystrokes: 3, mouse_clicks: 2, mouse_movement: 500 }));
+        // The display goes away mid-period: that period isn't a real zero.
+        xdotool(&["key", "d"]);
+        server.kill().unwrap();
+        server.wait().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(counter.take(), None);
+        counter.stop();
     }
 }
