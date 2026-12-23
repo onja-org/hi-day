@@ -8,6 +8,15 @@ Drives the real binary over AT-SPI (Linux, a desktop session):
 4. Compare the on-screen clock with the server.
 5. Stop, then Sign out.
 
+**Never with your real HOME.** The scripts write the app's data folder and keyring, and `cleanup.sh` deletes that folder, so every script sources `guard.sh` first and refuses to run when HOME or XDG_CONFIG_HOME is your real one. `run.sh` sets up a scratch one and runs a script in it:
+
+```bash
+scripts/e2e/run.sh close                 # HOME is $TMPDIR/hiday-e2e-home (or HIDAY_E2E_HOME)
+scripts/e2e/run.sh surface ONLY="G H"    # extra VAR=value pairs go to the script
+```
+
+Its data folder is fresh each run. Before the script, the app is launched once and quit, because a fresh HOME's first launch shows "One quick step" (the browser launchers), and its Continue restarts the browsers on the real desktop.
+
 The scripts set developer overrides (`HIDAY_IDLE_POLL_MS`, `HIDAY_FAKE_IDLE_FILE`, `DESKTOP_API_URL`, …). A release build ignores them unless it was built for testing, so build the binary they run with the feature:
 
 ```bash

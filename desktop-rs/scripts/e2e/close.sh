@@ -5,6 +5,7 @@
 # again" brings it back. The close is the WM_DELETE_WINDOW a close button
 # sends (close_window.py). No backend needed: signed out is enough.
 set -u
+. "$(dirname "$0")/guard.sh"
 D=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$D/../.." && pwd)
 B=${HIDAY_BIN:-$ROOT/target/focal/release/hiday}
 OUT=${TMPDIR:-/tmp}/hiday-e2e; mkdir -p "$OUT"

@@ -3,6 +3,7 @@
 # README.md for the env it needs; it also sets the org's idle threshold to
 # 1 minute for the run (and removes it again at the end).
 set -u
+. "$(dirname "$0")/guard.sh"
 D=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$D/../.." && pwd)
 B=${HIDAY_BIN:-$ROOT/target/focal/release/hiday}
 # The queue is read below as JSON, so it's kept unsealed (a dev-overrides

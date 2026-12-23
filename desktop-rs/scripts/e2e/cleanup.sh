@@ -2,6 +2,7 @@
 # Deletes what e2e.sh created in the LOCAL dev DB, keyed on this machine's
 # spike device fingerprint, then the spike's data dir. See README.md.
 set -euo pipefail
+. "$(dirname "$0")/guard.sh"
 : "${PGPASSWORD:?set PGPASSWORD}"
 fp=$(cat ~/.config/hiday/device-fingerprint.txt)
 psql -h localhost -U postgres -d "${HIDAY_E2E_DB:-workforce_monitoring}" -v ON_ERROR_STOP=1 -q <<SQL

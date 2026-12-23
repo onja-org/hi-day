@@ -7,6 +7,7 @@
 # screensaver's ActiveChanged, has an ignored unit test on a private bus).
 # Same env as e2e.sh; see README.md.
 set -u
+. "$(dirname "$0")/guard.sh"
 D=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$D/../.." && pwd)
 B=${HIDAY_BIN:-$ROOT/target/focal/release/hiday}
 MOCK=${HIDAY_MOCK_RESOLVER:-$ROOT/../desktop/src/main/url-capture/tests/mock-resolver.mjs}

@@ -4,6 +4,7 @@
 # warning; signing out anyway does what the warning said. Same env as
 # e2e.sh; see README.md.
 set -u
+. "$(dirname "$0")/guard.sh"
 D=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$D/../.." && pwd)
 B=${HIDAY_BIN:-$ROOT/target/focal/release/hiday}
 # The queue is read below as JSON: keep it unsealed (a dev-overrides build only).

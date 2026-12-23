@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # See README.md. usage: e2e.sh [x11|wayland]
 set -u
+. "$(dirname "$0")/guard.sh"
 D=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$D/../.." && pwd)
 B=${HIDAY_BIN:-$ROOT/target/focal/release/hiday}
 BACKEND_ENV=${HIDAY_BACKEND_ENV:?set HIDAY_BACKEND_ENV to the backend .env holding JWT_SECRET}

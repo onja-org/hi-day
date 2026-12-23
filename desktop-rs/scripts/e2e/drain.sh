@@ -10,6 +10,7 @@
 #   D. nothing waiting: "Closing Hi Day" only, and quick.
 # Same env as e2e.sh; see README.md.
 set -u
+. "$(dirname "$0")/guard.sh"
 D=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$D/../.." && pwd)
 B=${HIDAY_BIN:-$ROOT/target/focal/release/hiday}
 # The queue is read below as JSON: keep it unsealed (a dev-overrides build only).

@@ -4,6 +4,7 @@
 # refusal is real: a queued start 40 days back, past the 30 days a device
 # may reach. Same env as e2e.sh; see README.md.
 set -u
+. "$(dirname "$0")/guard.sh"
 D=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$D/../.." && pwd)
 B=${HIDAY_BIN:-$ROOT/target/focal/release/hiday}
 # The queue is written below as JSON: keep it unsealed (a dev-overrides build only).

@@ -5,6 +5,7 @@
 # whose signature doesn't match, and an old build relabelled as new, are
 # refused. Builds the packages first. No backend needed, nothing published.
 set -u
+. "$(dirname "$0")/guard.sh"
 D=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$D/../.." && pwd)
 OUT=${TMPDIR:-/tmp}/hiday-e2e/update; rm -rf "$OUT"; mkdir -p "$OUT/channel" "$OUT/install" "$OUT/config" "$OUT/keys"
 wait_s(){ timeout "$1" tail -f /dev/null; }

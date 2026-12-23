@@ -6,6 +6,7 @@
 #   screen holding only the app's own window, and nothing pops up.
 # Sets the org's screenshotsEnabled for the run; removes it again on exit.
 set -u
+. "$(dirname "$0")/guard.sh"
 D=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$D/../.." && pwd)
 B=${HIDAY_BIN:-$ROOT/target/focal/release/hiday}
 BACKEND_ENV=${HIDAY_BACKEND_ENV:?set HIDAY_BACKEND_ENV}

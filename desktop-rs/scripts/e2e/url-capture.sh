@@ -7,6 +7,7 @@
 # appUrlTracking to apps_urls for the run; removes it again on exit.
 # Same env as e2e.sh, plus node on PATH. Prints hosts only.
 set -u
+. "$(dirname "$0")/guard.sh"
 D=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$D/../.." && pwd)
 B=${HIDAY_BIN:-$ROOT/target/focal/release/hiday}
 MOCK=${HIDAY_MOCK_RESOLVER:-$ROOT/../desktop/src/main/url-capture/tests/mock-resolver.mjs}

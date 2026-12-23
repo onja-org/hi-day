@@ -22,6 +22,7 @@
 #      that raises the window: once it's been looked at (focused after
 #      the 5 s dwell), the notification is taken back (1.3).
 set -u
+. "$(dirname "$0")/guard.sh"
 # ONLY="A G" runs just those (signing in happens whenever any of D–H runs).
 want(){ [ -z "${ONLY:-}" ] || [[ " $ONLY " == *" $1 "* ]]; }
 D=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$D/../.." && pwd)
