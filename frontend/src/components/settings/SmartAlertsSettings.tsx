@@ -99,6 +99,7 @@ export function SmartAlertsSettings() {
         onChange={(overHours) => setDraft({ ...current, overHours })}
       />
       <NonWorkAlertSection
+        organisationId={organisationId}
         alert={current.nonWork}
         teams={teams}
         onChange={(nonWork) => setDraft({ ...current, nonWork })}

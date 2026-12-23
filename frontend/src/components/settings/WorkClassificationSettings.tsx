@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { ErrorMessage } from "@/components/ErrorMessage";
 import { SegmentedControl } from "@/components/SegmentedControl";
 import { SettingsSectionRow } from "@/components/SettingsSectionRow";
@@ -11,6 +12,8 @@ import { useSetWorkLabel } from "@/hooks/useSetWorkLabel";
 import { useWorkUsage } from "@/hooks/useWorkUsage";
 import { filterWorkUsage } from "@/lib/filterWorkUsage";
 import type { WorkUsageFilter } from "@/lib/filterWorkUsage";
+import { nextFocusAfterLabel, UNLABELLED_QUERY } from "@/lib/nextFocusAfterLabel";
+import type { WorkLabelChoice, WorkUsageItem } from "@/types/workClassification";
 import { WorkUsageRow } from "./WorkUsageRow";
 
 const KIND_OPTIONS: { key: WorkUsageFilter["kind"]; label: string }[] = [
@@ -30,12 +33,36 @@ export function WorkClassificationSettings() {
   const usageQuery = useWorkUsage(organisationId);
   const setLabel = useSetWorkLabel(organisationId);
   const [kind, setKind] = useState<WorkUsageFilter["kind"]>("all");
-  const [unclassifiedOnly, setUnclassifiedOnly] = useState(false);
+  // Smart notifications links here with the filter already on.
+  const searchParams = useSearchParams();
+  const [unclassifiedOnly, setUnclassifiedOnly] = useState(
+    () => searchParams.get(UNLABELLED_QUERY.key) === UNLABELLED_QUERY.value,
+  );
   const [search, setSearch] = useState("");
+  const listRef = useRef<HTMLUListElement>(null);
+  // The row whose label control should take focus once the list re-renders.
+  const focusKey = useRef<string | null>(null);
+  const [now] = useState(() => new Date());
 
   const items = usageQuery.data ?? [];
   const unclassifiedCount = items.filter((item) => item.label === "unclassified").length;
   const shown = filterWorkUsage(items, { kind, label: unclassifiedOnly ? "unclassified" : "all", search });
+
+  // After every render: the labelled row has gone by now.
+  useEffect(() => {
+    if (focusKey.current === null) return;
+    const select = listRef.current?.querySelector(`li[data-work-item="${CSS.escape(focusKey.current)}"] select`);
+    if (select instanceof HTMLElement) select.focus();
+    focusKey.current = null;
+  });
+
+  // Labelling drops the item out of the filtered list; focus moves to the
+  // one that takes its place, so the admin carries on where they were.
+  const label = (item: WorkUsageItem, choice: WorkLabelChoice) => {
+    const next = unclassifiedOnly && choice !== "unclassified" ? nextFocusAfterLabel(shown, item) : null;
+    setLabel.mutate({ kind: item.kind, name: item.name, label: choice });
+    if (next) focusKey.current = `${next.kind}:${next.name}`;
+  };
 
   return (
     <div className="py-6">
@@ -78,17 +105,18 @@ export function WorkClassificationSettings() {
                   checked={unclassifiedOnly}
                   onChange={(event) => setUnclassifiedOnly(event.target.checked)}
                 />
-                Only unclassified ({unclassifiedCount} of {items.length})
+                Only without a label ({unclassifiedCount} of {items.length}), most used first
               </label>
               {shown.length === 0 ? (
                 <p className="text-sm text-slate-900/60">Nothing matches.</p>
               ) : (
-                <ul className="divide-y divide-input-border">
+                <ul ref={listRef} className="divide-y divide-input-border">
                   {shown.map((item) => (
                     <WorkUsageRow
                       key={`${item.kind}:${item.name}`}
                       item={item}
-                      onLabel={(label) => setLabel.mutate({ kind: item.kind, name: item.name, label })}
+                      now={now}
+                      onLabel={(choice) => label(item, choice)}
                     />
                   ))}
                 </ul>

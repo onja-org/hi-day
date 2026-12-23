@@ -5,15 +5,17 @@ import type { NonWorkAlertSettings, NonWorkMode } from "@/types/smartAlerts";
 import type { OrganisationTeam } from "@/types/team";
 import { AlertTeamScope } from "./AlertTeamScope";
 import { HoursField } from "./HoursField";
+import { UnlabelledItemsNotice } from "./UnlabelledItemsNotice";
 
 type NonWorkAlertSectionProps = {
+  organisationId: string;
   alert: NonWorkAlertSettings;
   teams: OrganisationTeam[];
   onChange: (next: NonWorkAlertSettings) => void;
 };
 
 /** "Too much non-work time in a day": over some minutes, or over a share. */
-export function NonWorkAlertSection({ alert, teams, onChange }: NonWorkAlertSectionProps) {
+export function NonWorkAlertSection({ organisationId, alert, teams, onChange }: NonWorkAlertSectionProps) {
   const setMode = (mode: NonWorkMode) => onChange({ ...alert, mode });
 
   return (
@@ -25,6 +27,7 @@ export function NonWorkAlertSection({ alert, teams, onChange }: NonWorkAlertSect
         checked={alert.enabled}
         onCheckedChange={(enabled) => onChange({ ...alert, enabled })}
       />
+      <UnlabelledItemsNotice organisationId={organisationId} />
 
       {alert.enabled && (
         <div className="flex flex-col gap-4">
