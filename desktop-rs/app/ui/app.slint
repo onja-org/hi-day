@@ -747,11 +747,15 @@ export component CrashLoopWindow inherits Window {
     callback try-again();
     callback quit();
     width: 400px;
+    // Wrapped text is measured as one line when the window is sized, which
+    // left the buttons cut off: the height the copy needs, set here.
+    height: 240px;
     background: Theme.chalk;
     init => { Palette.color-scheme = ColorScheme.light; }
     VerticalLayout {
         padding: 24px;
         spacing: 12px;
+        alignment: start;
         Text {
             text: "Hi Day keeps closing unexpectedly";
             font-size: 18px;
