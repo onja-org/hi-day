@@ -301,11 +301,10 @@ describe('AlertEmailsService', () => {
       ],
     });
     const { html } = sendSmartAlertEmail.mock.calls[0][0];
-    expect(html).toContain('Worked less than expected · Yesterday');
-    expect(html).toContain('Worked less than expected · Last week');
-    expect(html).toContain(
-      'Worked 30h 00m of expected 40h 00m, 10h 00m short.',
-    );
+    expect(html).toContain('Worked less than expected · yesterday');
+    expect(html).toContain('Worked less than expected · last week (Dec 14–20)');
+    expect(html).toContain('30h 00m of 40h 00m');
+    expect(html).toContain('−10h 00m');
   });
 
   it('leaves last week out on other mornings', async () => {

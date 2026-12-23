@@ -39,36 +39,115 @@ export interface AlertEmailContent {
   html: string;
 }
 
-const SECTIONS: { alert: SmartAlertKind; title: string }[] = [
-  { alert: 'under_hours', title: 'Worked less than expected' },
-  { alert: 'over_hours', title: 'Worked more than expected' },
-  { alert: 'non_work', title: 'Too much non-work time' },
+const INK = '#121117';
+/** Each person's line: short, since a long morning has hundreds. */
+const ROW_LINE = 'border-bottom:1px solid #eee';
+const MUTED = '#4a4852';
+
+/**
+ * The alerts in the order the email shows them, each with its colour: a
+ * brand tint behind ink text (the brand's pairing rule) and the full
+ * colour for the stripe beside its section title.
+ */
+const SECTIONS: {
+  alert: SmartAlertKind;
+  title: string;
+  tag: string;
+  tint: string;
+  stripe: string;
+}[] = [
+  {
+    alert: 'under_hours',
+    title: 'Worked less than expected',
+    tag: 'Worked less',
+    tint: '#ffdcd5',
+    stripe: '#ff4f33',
+  },
+  {
+    alert: 'over_hours',
+    title: 'Worked more than expected',
+    tag: 'Worked more',
+    tint: '#fff0c4',
+    stripe: '#ffc72c',
+  },
+  {
+    alert: 'non_work',
+    title: 'Too much non-work time',
+    tag: 'Too much non-work time',
+    tint: '#dde3ff',
+    stripe: '#3d5afe',
+  },
 ];
 
-/** "Worked 5h 10m of expected 8h 00m, 2h 50m short." */
-export function describeHours(line: AlertEmailLine): string {
+/** How far off someone was: what each section is sorted by, biggest first. */
+function gapOf(line: AlertEmailLine): number {
+  if (line.alert === 'non_work') return line.details?.nonWorkSeconds ?? 0;
+  return Math.abs((line.workedSeconds ?? 0) - (line.expectedSeconds ?? 0));
+}
+
+/** The grey detail and the bold figure on the right of a line:
+ * "5h 10m of 8h 00m" and "−2h 50m"; or "22% of tracked time ·
+ * youtube.com 48m, Steam 22m" and "1h 40m". */
+export function describeLine(line: AlertEmailLine): {
+  detail: string;
+  figure: string;
+} {
+  if (line.alert === 'non_work' && line.details) {
+    const { nonWorkSeconds, trackedSeconds, top } = line.details;
+    const share =
+      trackedSeconds === 0
+        ? 0
+        : Math.round((nonWorkSeconds * 100) / trackedSeconds);
+    const apps = top
+      .map((item) => `${item.name} ${formatSummaryDuration(item.seconds)}`)
+      .join(', ');
+    return {
+      detail: `${share}% of tracked time${apps ? ` · ${apps}` : ''}`,
+      figure: formatSummaryDuration(nonWorkSeconds),
+    };
+  }
   const worked = line.workedSeconds ?? 0;
   const expected = line.expectedSeconds ?? 0;
-  const off = Math.abs(worked - expected);
-  return `Worked ${formatSummaryDuration(worked)} of expected ${formatSummaryDuration(expected)}, ${formatSummaryDuration(off)} ${worked < expected ? 'short' : 'over'}.`;
+  return {
+    detail: `${formatSummaryDuration(worked)} of ${formatSummaryDuration(expected)}`,
+    figure: `${worked < expected ? '−' : '+'}${formatSummaryDuration(Math.abs(worked - expected))}`,
+  };
 }
 
-/** "1h 40m (22%) on non-work apps and sites: youtube.com 48m, Steam 22m." */
-export function describeNonWork(details: NonWorkFlagDetails): string {
-  const share =
-    details.trackedSeconds === 0
-      ? 0
-      : Math.round((details.nonWorkSeconds * 100) / details.trackedSeconds);
-  const top = details.top
-    .map((item) => `${item.name} ${formatSummaryDuration(item.seconds)}`)
-    .join(', ');
-  return `${formatSummaryDuration(details.nonWorkSeconds)} (${share}%) on non-work apps and sites${top ? `: ${top}` : ''}.`;
+function monthDay(dateKey: string): { month: string; day: number } {
+  const [year, month, day] = dateKey.split('-').map(Number);
+  return {
+    month: new Intl.DateTimeFormat('en-US', {
+      timeZone: 'UTC',
+      month: 'short',
+    }).format(new Date(Date.UTC(year, month - 1, day))),
+    day,
+  };
 }
 
-function describe(line: AlertEmailLine): string {
-  return line.alert === 'non_work' && line.details
-    ? describeNonWork(line.details)
-    : describeHours(line);
+/** "Dec 14–20", or "Nov 30 – Dec 6" across a month end. */
+export function shortWeek(range: DayRange): string {
+  const from = monthDay(range.fromKey);
+  const to = monthDay(range.toKey);
+  return from.month === to.month
+    ? `${from.month} ${from.day}–${to.day}`
+    : `${from.month} ${from.day} – ${to.month} ${to.day}`;
+}
+
+/** People each alert caught, yesterday and last week together, as
+ * coloured tags — leaving out alerts nobody hit. */
+export function countByAlert(
+  lines: readonly AlertEmailLine[],
+): { label: string; people: number; tint: string }[] {
+  return SECTIONS.map((section) => ({
+    label: section.tag,
+    tint: section.tint,
+    people: new Set(
+      lines
+        .filter((line) => line.alert === section.alert)
+        .map((line) => line.name),
+    ).size,
+  })).filter((entry) => entry.people > 0);
 }
 
 /** The footer's reason, by role: admins switch smart alerts on themselves;
@@ -82,42 +161,54 @@ export function whyYouGetThis(
     : `You get this because you manage a team in ${organisation} and an admin switched on smart alerts. You only see people in your teams.`;
 }
 
+/** One person: blue name linking to their activity, grey detail, and how
+ * far off they were on the right. Styles kept short — a long morning has
+ * hundreds of these, and Gmail clips an email past about 100 KB. */
+function row(line: AlertEmailLine): string {
+  const { detail, figure } = describeLine(line);
+  return `<tr><td style="${ROW_LINE}"><a href="${escapeHtml(line.url)}" style="font:600 14px Arial,sans-serif;color:#3d5afe;text-decoration:none">${escapeHtml(line.name)}</a> · ${escapeHtml(detail)}</td><td align="right" nowrap style="${ROW_LINE};font:700 14px Arial,sans-serif;color:${INK}">${figure}</td></tr>`;
+}
+
 /**
- * The morning email: one section per alert, yesterday first and then last
- * week, one line per person with a link to their activity. Names and app
- * names are escaped — they're user input.
+ * The morning email: coloured tags counting each alert, then one section
+ * per alert — yesterday, then last week — with one line per person, the
+ * furthest off first. Names and app names are escaped: they're user input.
  */
 export function buildAlertEmail(input: AlertEmailInput): AlertEmailContent {
   const organisation = escapeHtml(input.organisationName);
   const count = new Set(input.lines.map((line) => line.name)).size;
-  const sections: string[] = [];
+  const people = `${count} ${count === 1 ? 'person needs' : 'people need'} a look`;
 
+  const tags = countByAlert(input.lines)
+    .map(
+      (entry) =>
+        `<span style="display:inline-block;margin:0 6px 6px 0;padding:3px 10px;border-radius:999px;background:${entry.tint};font-size:13px;font-weight:700">${entry.people} ${entry.label}</span>`,
+    )
+    .join('');
+
+  const sections: string[] = [];
   for (const section of SECTIONS) {
     for (const period of ['daily', 'weekly'] as const) {
       const lines = input.lines
         .filter(
           (line) => line.alert === section.alert && line.period === period,
         )
-        .sort((a, b) => a.name.localeCompare(b.name));
+        .sort((a, b) => gapOf(b) - gapOf(a) || a.name.localeCompare(b.name));
       if (lines.length === 0) continue;
-      const range = period === 'daily' ? input.day : input.week;
-      const when = range ? describeRange(range) : '';
-      const items = lines
-        .map(
-          (line) =>
-            `<li style="margin:0 0 8px;"><strong>${escapeHtml(line.name)}</strong> — ${escapeHtml(describe(line))} <a href="${escapeHtml(line.url)}">View activity</a></li>`,
-        )
-        .join('');
+      const when =
+        period === 'daily'
+          ? 'yesterday'
+          : `last week${input.week ? ` (${shortWeek(input.week)})` : ''}`;
       sections.push(
-        `<h3 style="margin:24px 0 8px;font-size:15px;color:#121117;">${section.title} · ${period === 'daily' ? 'Yesterday' : 'Last week'} <span style="font-weight:400;color:#4a4852;">(${when})</span></h3><ul style="margin:0;padding-left:20px;font-size:14px;">${items}</ul>`,
+        `<div style="margin:24px 0 4px;padding:8px 10px;background:${section.tint};border-left:4px solid ${section.stripe};border-radius:4px;font-size:13px;font-weight:700;letter-spacing:0.04em;text-transform:uppercase">${section.title} · ${when} <span style="font-weight:400">(${lines.length})</span></div><table role="presentation" width="100%" cellpadding="5" cellspacing="0" style="border-collapse:collapse;font-size:12px;color:${MUTED}">${lines.map(row).join('')}</table>`,
       );
     }
   }
 
-  const html = `<div style="max-width:600px;font-family:Arial,Helvetica,sans-serif;color:#121117;line-height:1.5;"><h2 style="margin:0 0 4px;font-size:20px;">Smart alerts for ${organisation}</h2><p style="margin:0;color:#4a4852;font-size:13px;">${count} ${count === 1 ? 'person needs' : 'people need'} a look.</p>${sections.join('')}<p style="margin-top:32px;font-size:12px;color:#4a4852;">${whyYouGetThis(input.readerRole, organisation)} <a href="${input.unsubscribeUrl}">Stop these alerts</a> · <a href="${input.settingsUrl}">Manage emails</a></p></div>`;
+  const html = `<div style="max-width:560px;font-family:Arial,Helvetica,sans-serif;color:${INK};line-height:1.4;"><h2 style="margin:0 0 4px;font-size:20px;">Smart alerts for ${organisation}</h2><p style="margin:0;color:${MUTED};">${describeRange(input.day)} · ${people}</p><p style="margin:12px 0 0">${tags}</p>${sections.join('')}<p style="margin-top:32px;font-size:12px;color:${MUTED};">Tap a name to see their activity. ${whyYouGetThis(input.readerRole, organisation)} <a href="${input.unsubscribeUrl}">Stop these alerts</a> · <a href="${input.settingsUrl}">Manage emails</a></p></div>`;
 
   return {
-    subject: `Smart alerts: ${count} ${count === 1 ? 'person needs' : 'people need'} a look (${describeRange(input.day)})`,
+    subject: `Smart alerts: ${people} (${describeRange(input.day)})`,
     html,
   };
 }
