@@ -143,10 +143,11 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 /// What signing out now would do to what hasn't reached the server, or
-/// `None` when everything has. Plain about consequences: timer changes and
-/// captured activity stay on this computer and are sent at this person's
-/// next sign-in here (someone else signing in discards them); and a timer
-/// that can't be paused runs on until their next sign-in here replays the pause.
+/// `None` when everything has. Plain about consequences: timer changes stay
+/// on this computer and are sent at this person's next sign-in here
+/// (someone else signing in discards them); captures are deleted; and a
+/// timer that can't be paused runs on until their next sign-in here
+/// replays the pause.
 pub fn sign_out_warning(timer_changes: usize, screenshots: usize, activity: usize, timer_stranded: bool) -> Option<String> {
     let mut parts = Vec::new();
     if timer_stranded {
@@ -174,10 +175,9 @@ pub fn sign_out_warning(timer_changes: usize, screenshots: usize, activity: usiz
     if let Some(what) = what {
         let one = screenshots + activity == 1;
         parts.push(format!(
-            "{what} {} uploaded yet. {} on this computer and {} the next time you sign in here.",
+            "{what} {} uploaded yet. Signing out deletes {} from this computer.",
             if one { "hasn't" } else { "haven't" },
-            if one { "It stays" } else { "They stay" },
-            if one { "uploads" } else { "upload" },
+            if one { "it" } else { "them" },
         ));
     }
     (!parts.is_empty()).then(|| {
@@ -224,15 +224,15 @@ mod tests {
         let text = sign_out_warning(1, 0, 0, false).unwrap();
         assert!(text.starts_with("1 timer change made while offline hasn't reached Hi Day. It stays on this computer and is sent the next time you sign in here"));
         let text = sign_out_warning(0, 0, 12, false).unwrap();
-        assert!(text.starts_with("12 activity records haven't uploaded yet. They stay on this computer and upload"));
+        assert_eq!(text, "12 activity records haven't uploaded yet. Signing out deletes them from this computer. Stay signed in and everything is sent once Hi Day can be reached.");
         let text = sign_out_warning(0, 3, 2, false).unwrap();
         assert!(text.starts_with("3 screenshots and 2 activity records haven't uploaded yet."));
         let text = sign_out_warning(0, 1, 0, false).unwrap();
-        assert!(text.starts_with("1 screenshot hasn't uploaded yet. It stays"));
+        assert!(text.starts_with("1 screenshot hasn't uploaded yet. Signing out deletes it from this computer."));
         let text = sign_out_warning(2, 0, 1, true).unwrap();
         assert!(text.starts_with("Your timer is running and Hi Day can't be reached"));
         assert!(text.contains("2 timer changes made while offline haven't reached"));
-        assert!(text.contains("1 activity record hasn't uploaded yet. It stays on this computer and uploads"));
+        assert!(text.contains("1 activity record hasn't uploaded yet. Signing out deletes it"));
         assert!(text.ends_with("everything is sent once Hi Day can be reached."));
     }
 }
@@ -1138,13 +1138,13 @@ impl Tracker {
     /// would be asked about someone else's idle time, and a sleep hold's
     /// settle could pause their own timer. No network: the token may
     /// already be dead.
-    /// Website sessions already uploaded go too: nothing is left to do
-    /// with them (what's unsent stays for this person, decision 4.7).
+    /// Website sessions go too, sent or not, even with capture off and no
+    /// agent to ask (the agent deletes its own queue, `discard_captures`).
     pub fn forget_session(&self) {
         self.cache.clear();
         self.holds.clear();
         self.forget_stop();
-        crate::url::store::forget_synced_at(&self.data_dir);
+        crate::url::store::forget_all_at(&self.data_dir);
     }
 }
 

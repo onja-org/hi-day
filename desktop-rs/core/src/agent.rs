@@ -82,7 +82,6 @@ pub struct Agent {
     stopped: Arc<AtomicBool>,
     queue: Arc<OfflineQueue>,
     settings: Arc<Mutex<Option<CaptureSettings>>>,
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     data_dir: std::path::PathBuf,
     owner: String,
     url: Arc<Mutex<Option<Arc<UrlCapture>>>>,
@@ -693,14 +692,28 @@ impl Agent {
     }
 
     /// Sign-out: stop capturing, then try to upload what's queued while the
-    /// session still works. Whatever can't go now stays queued — it's this
-    /// person's tracked time — and uploads at their next sign-in; it's
-    /// dropped if someone else signs in instead (see `AppEventSender`).
+    /// session still works. Whatever can't go now is deleted next
+    /// (`discard_captures`).
     pub fn stop_and_flush(&self) {
         self.stop();
         self.close_activity();
         self.queue.flush_all_now();
         self.sync_urls_now();
+    }
+
+    /// The session is over (signed out here, or revoked by the server):
+    /// every capture still unsent is deleted — screenshots, activity, app
+    /// events and website sessions. A screenshot or a browsing history
+    /// belongs to the session that took it, and left on a shared machine
+    /// it's a disclosure (Electron's `discardEndedSessionCaptures`).
+    /// Queued timer changes are not captures: they're hours, and stay.
+    pub fn discard_captures(&self) {
+        self.stop();
+        let captures = self.queue.discard_all();
+        let urls = crate::url::store::forget_all_at(&self.data_dir);
+        if captures + urls > 0 {
+            eprintln!("sign-out: deleted unsent captures from the ended session: {captures} capture(s), {urls} website session(s)");
+        }
     }
 }
 

@@ -9,6 +9,8 @@
 #      screenshot banner comes back (0.3).
 #   E. Quit with a website open: it uploads in the drain (0.5).
 #   F. The server revokes the session: nothing of it is left on disk (0.2).
+#   G. Sign out anyway, offline: captures and websites are deleted, the
+#      queued timer change stays (decision 4.7).
 # The URL reader is Electron's scripted mock, as in url-capture.sh. Prints
 # counts and hosts only, never titles. Same env as e2e.sh; see README.md.
 set -u
@@ -39,6 +41,8 @@ last_event(){ sql "$DATA/offline-queue.db" "select coalesce(max(id),0) from queu
 today(){ ui dump | grep -oE "Today [0-9:]+" | head -1; }
 url_local(){ sql "$DATA/url-sessions.sqlite" "select count(*)||' sessions, '||sum(synced_at is null)||' unsent, '||sum(ended_at is null)||' open' from url_sessions"; }
 url_server(){ q "select count(*) from url_sessions where \"deviceId\"='$(device)'"; }
+captures(){ sql "$DATA/offline-queue.db" "select count(*) from queued_items"; }
+timer_changes(){ python3 -c "import json;print(len(json.load(open('$DATA/pending-timer-ops.json'))))" 2>/dev/null || echo 0; }
 files(){ for f in offline-cache.json last-stop.json idle-hold.json; do printf '%s=%s ' "$f" "$(test -e "$DATA/$f" && echo kept || echo gone)"; done; echo; }
 launch(){
   # Idle read from a file holding 0: nobody touches this desktop during the
@@ -127,12 +131,25 @@ echo "   after quit:  local $(url_local); server $(url_server)"
 step "F. The server revokes the session (0.2)"
 launch; ui click "$P1" >/dev/null; wait_s 3
 echo "   signed in:   $(files)"
-echo "   websites:    $(url_local)"
+echo "   websites:    $(url_local); captures queued: $(captures)"
 q "update device_sessions set \"revokedAt\"=now() where \"deviceId\"='$(device)' and \"revokedAt\" is null" >/dev/null
 for _ in $(seq 40); do ui dump | grep -q "signed out on this device" && break; wait_s 1; done
 echo "   login shown: $(ui dump | grep -c "signed out on this device")"
 echo "   revoked:     $(files)"
-echo "   websites:    $(url_local) (the sent ones go; unsent stay for this person)"
+echo "   websites:    $(url_local); captures queued: $(captures) (all deleted with the session)"
+
+step "G. Sign out anyway, offline: captures go, the timer change stays (4.7)"
+sign_in
+# F's revocation left its entry running on the server: it's back at sign-in.
+ui dump | grep -q "push button: 'Stop timer'" || ui click "$P1" >/dev/null
+wait_s 12
+proxy_down; ui click "Stop timer" >/dev/null; wait_s 2
+echo "   offline:     websites $(url_local); captures queued: $(captures); timer changes: $(timer_changes)"
+ui click "Account menu" >/dev/null; ui click "Sign out" >/dev/null; wait_s 4
+ui dump | grep -oE "[0-9]+ [a-z ]+ ha(s|ve)n't uploaded yet\. Signing out deletes [a-z]+ from this computer\." | sed 's/^/   warning: /'
+ui click "Sign out anyway" >/dev/null; wait_s 4
+echo "   signed out:  websites $(url_local); captures queued: $(captures); timer changes kept: $(timer_changes)"
+proxy_up
 quit
 grep -E "panicked|could not" "$OUT/group0.log" | sort | uniq -c | head -5 | sed 's/^/   log: /'
 exit 0

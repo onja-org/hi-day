@@ -174,8 +174,17 @@ impl UrlStore {
     }
 
     /// Everything, on sign-out: none of it is this machine's to keep.
-    pub fn clear(&self) {
+    /// Returns how many unsent sessions went with it.
+    pub fn clear(&self) -> usize {
+        let unsent = self.count_unsent();
         let _ = self.conn().execute("DELETE FROM url_sessions", []);
+        unsent
+    }
+
+    fn count_unsent(&self) -> usize {
+        self.conn()
+            .query_row("SELECT COUNT(*) FROM url_sessions WHERE synced_at IS NULL", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0) as usize
     }
 
     /// Deletes every session that isn't `owner`'s, sent or not: nobody
@@ -192,12 +201,6 @@ impl UrlStore {
             .unwrap_or(0)
     }
 
-    /// Deletes the sessions already uploaded: at sign-out nothing is left
-    /// to do with them. What's unsent stays for the same person's next
-    /// sign-in (and goes if anyone else signs in first).
-    pub fn forget_synced(&self) -> usize {
-        self.conn().execute("DELETE FROM url_sessions WHERE synced_at IS NOT NULL", []).unwrap_or(0)
-    }
 }
 
 /// The store at `data_dir`, if there is one: capture may be off, with no
@@ -213,9 +216,10 @@ pub fn forget_other_owners_at(data_dir: &Path, owner: &str, device_id: &str) -> 
     existing(data_dir).map_or(0, |store| store.drop_foreign(owner, device_id))
 }
 
-/// As someone signs out, here or by the server revoking the session.
-pub fn forget_synced_at(data_dir: &Path) -> usize {
-    existing(data_dir).map_or(0, |store| store.forget_synced())
+/// As someone signs out, here or by the server revoking the session:
+/// every session goes, sent or not. Returns how many unsent ones went.
+pub fn forget_all_at(data_dir: &Path) -> usize {
+    existing(data_dir).map_or(0, |store| store.clear())
 }
 
 /// What one upload attempt said.
@@ -320,7 +324,7 @@ mod tests {
     }
 
     #[test]
-    fn signing_in_drops_everyone_elses_sessions_sent_or_not_and_signing_out_the_sent_ones() {
+    fn signing_in_drops_everyone_elses_sessions_and_signing_out_drops_them_all() {
         let dir = tempfile::tempdir().unwrap();
         let store = UrlStore::open(&dir.path().join(DB_FILE)).unwrap();
         store.upsert_owned(&session("ada-sent", Some(2)), Some("ada")).unwrap();
@@ -337,8 +341,8 @@ mod tests {
         };
         assert_eq!(forget_other_owners_at(dir.path(), "ada", "d"), 2);
         assert_eq!(ids(&store), ["ada-sent", "ada-unsent", "untagged"]);
-        assert_eq!(forget_synced_at(dir.path()), 1);
-        assert_eq!(ids(&store), ["ada-unsent", "untagged"]);
+        assert_eq!(forget_all_at(dir.path()), 2, "the unsent ones are counted");
+        assert!(ids(&store).is_empty());
         let empty = tempfile::tempdir().unwrap();
         assert_eq!(forget_other_owners_at(empty.path(), "ada", "d"), 0);
         assert!(!empty.path().join(DB_FILE).exists(), "no store is made just to be emptied");

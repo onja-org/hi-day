@@ -422,8 +422,14 @@ fn handle_api_error(err: ApiError) {
     match err {
         ApiError::Unauthorized(_) => {
             let ended = tracker();
+            // Out of the slot first: nothing more is captured for a session
+            // that's over, and what's unsent can't be sent with a dead token.
+            let agent = AGENT.lock().unwrap_or_else(|e| e.into_inner()).take();
             background(
                 move || {
+                    if let Some(agent) = agent {
+                        agent.discard_captures();
+                    }
                     if let Some(t) = ended {
                         t.forget_session();
                     }
@@ -1739,9 +1745,11 @@ fn confirm_sign_out() {
     match tracker() {
         Some(t) => background(
             move || {
-                // Before the session is revoked, while uploads still work.
+                // Before the session is revoked, while uploads still work;
+                // whatever didn't make it is deleted with the session.
                 if let Some(agent) = agent {
                     agent.stop_and_flush();
+                    agent.discard_captures();
                 }
                 t.sign_out();
                 core().store.clear();

@@ -44,7 +44,7 @@ Covers the bugs fixed first (`docs/completion-plan.md`, group 0). The URL reader
 - **C.** A stop made offline stays on today's total across an offline refresh, an offline relaunch and the replay.
 - **D.** Relaunch with a cached mobile-only block, then with screenshots on and no grant: the notice and the "Allow screenshots" banner are back at once, and the stop isn't recorded twice.
 - **E.** Quit with a website open: it's uploaded in the drain.
-- **F.** The server revokes the session: the login screen shows, the offline cache is gone, and so are the website sessions already sent. The last stop and idle hold are cleared too, but nothing has made them by then, so only the unit test (`a_revoked_session_leaves_nothing_for_the_next_person`) proves those.
+- **F.** The server revokes the session: the login screen shows, the offline cache is gone, and so are the website sessions, sent or not. The last stop and idle hold are cleared too, but nothing has made them by then, so only the unit test (`a_revoked_session_leaves_nothing_for_the_next_person`) proves those.
 
 From a fresh HOME the first launch writes the browser launchers and shows "One quick step". Its Continue restarts the browsers running on the desktop, so the script never presses it; it relaunches instead.
 

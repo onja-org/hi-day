@@ -252,6 +252,11 @@ impl QueueStore {
             .unwrap_or(0) as usize
     }
 
+    /// Every row, whatever its kind.
+    pub fn count_all(&self) -> usize {
+        self.conn().query_row("SELECT COUNT(*) FROM queued_items", [], |r| r.get::<_, i64>(0)).unwrap_or(0) as usize
+    }
+
     /// Everything, on sign-out: none of it is this machine's to keep.
     pub fn clear(&self) {
         let ids: Vec<i64> = self
@@ -269,11 +274,14 @@ pub struct OfflineQueue {
     /// One drain at a time: two overlapping drains of a kind would each
     /// take the same rows before the other removed them.
     draining: Mutex<()>,
+    /// Set by `discard_all`: the session is over, and a capture thread
+    /// finishing its last pass mustn't leave a row behind.
+    closed: std::sync::atomic::AtomicBool,
 }
 
 impl OfflineQueue {
     pub fn new(store: QueueStore) -> Self {
-        Self { store, senders: Mutex::new(Vec::new()), draining: Mutex::new(()) }
+        Self { store, senders: Mutex::new(Vec::new()), draining: Mutex::new(()), closed: Default::default() }
     }
 
     pub fn register(&self, sender: std::sync::Arc<dyn QueueSender>) {
@@ -286,6 +294,9 @@ impl OfflineQueue {
 
     /// The durability step every capture calls before any request.
     pub fn enqueue(&self, kind: &str, payload: &serde_json::Value, blob: Option<&[u8]>) {
+        if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         let max = self.sender(kind).map(|s| s.max_queued()).unwrap_or(DEFAULT_MAX_QUEUED_PER_KIND);
         self.store.enqueue(kind, payload, blob, Utc::now(), max);
     }
@@ -363,6 +374,16 @@ impl OfflineQueue {
     pub fn clear(&self) {
         self.store.clear();
     }
+
+    /// The session ended: everything unsent is deleted, and nothing more
+    /// is taken. Returns how many went (counts only are ever logged).
+    pub fn discard_all(&self) -> usize {
+        self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _drain = self.draining.lock().unwrap_or_else(|e| e.into_inner());
+        let n = self.store.count_all();
+        self.store.clear();
+        n
+    }
 }
 
 #[cfg(test)]
@@ -370,6 +391,19 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+
+    #[test]
+    fn an_ended_session_deletes_everything_and_takes_nothing_more() {
+        let queue = OfflineQueue::new(QueueStore::in_memory().unwrap());
+        queue.enqueue("app-event", &serde_json::json!({ "appName": "A" }), None);
+        queue.enqueue("screenshot", &serde_json::json!({}), Some(&[1, 2, 3]));
+        assert_eq!(queue.store.count_all(), 2);
+        assert_eq!(queue.discard_all(), 2);
+        assert_eq!(queue.store.count_all(), 0);
+        // A capture thread finishing its last pass after the sign-out.
+        queue.enqueue("app-event", &serde_json::json!({ "appName": "A" }), None);
+        assert_eq!(queue.store.count_all(), 0);
+    }
 
     struct Fake {
         outcome: Mutex<Vec<SendOutcome>>,
