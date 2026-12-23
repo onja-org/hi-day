@@ -116,6 +116,11 @@ export class Membership {
   @Column({ type: 'numeric', precision: 4, scale: 2, nullable: true })
   expectedDailyHours: string | null;
 
+  /** Whether they've stopped the morning smart alert email — their own
+   * choice, separate from their summary emails. */
+  @Column({ type: 'boolean', default: false })
+  smartAlertEmailsOff: boolean;
+
   @Column({ type: 'numeric', precision: 5, scale: 2, nullable: true })
   weeklyLimitHours: string | null;
 
