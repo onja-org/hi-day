@@ -16,7 +16,7 @@ q(){ psql -h localhost -U postgres -d "${HIDAY_E2E_DB:-workforce_monitoring}" -A
 wait_s(){ timeout "$1" tail -f /dev/null; }
 step(){ echo; echo "== $*"; }
 ui(){ python3 "$D/ui.py" "$pid" "$@"; }
-running(){ q "select to_char(te.\"startedAt\",'YYYY-MM-DD HH24:MI') from time_entries te join memberships m on m.id=te.\"membershipId\" where m.\"userId\"='$USER_ID' and te.\"endedAt\" is null"; }
+running(){ q "select to_char(te.\"startedAt\" at time zone 'UTC','YYYY-MM-DD HH24:MI') from time_entries te join memberships m on m.id=te.\"membershipId\" where m.\"userId\"='$USER_ID' and te.\"endedAt\" is null"; }
 launch(){ env PATH="$D/bin:$PATH" WAYLAND_DISPLAY= DESKTOP_API_URL=http://localhost:3001 "$B" >> "$OUT/refusal.log" 2>&1 & pid=$!; wait_s 3; }
 sign_in(){
   rm -f "$HIDAY_E2E_OPENED"
@@ -47,7 +47,8 @@ echo "   queue left: $(python3 -c "import json;print(len(json.load(open('$HOME/.
 
 step "Resume timer starts one now, not 40 days back"
 ui click "Resume timer" >/dev/null; wait_s 3
-echo "   running since: $(running)  (now $(date -u '+%Y-%m-%d %H:%M') UTC)"
+echo "   running since: $(running) UTC  (now $(date -u '+%Y-%m-%d %H:%M') UTC)"
 echo "   dialog left: $(ui dump | grep -c "couldn't be saved")"
 ui click "Stop timer" >/dev/null; wait_s 2
 ui click "Account menu" >/dev/null; ui click "Sign out" >/dev/null; wait_s 3
+exit 0

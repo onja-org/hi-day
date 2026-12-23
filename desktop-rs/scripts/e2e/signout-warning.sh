@@ -70,3 +70,4 @@ wait_s 3; sign_in; wait_s 3
 entries | tail -1 | sed 's/^/   db: /'
 echo "   queued timer changes left: $(python3 -c "import json;print(len(json.load(open('$HOME/.config/hiday/pending-timer-ops.json'))))" 2>/dev/null || echo 0)"
 ui click "Account menu" >/dev/null; ui click "Sign out" >/dev/null; wait_s 3
+exit 0
