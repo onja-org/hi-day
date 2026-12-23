@@ -35,6 +35,10 @@ export interface WorkUsageItem {
   /** Tracked time across the Organisation in the last `USAGE_DAYS` days. */
   secondsSpent: number;
   label: WorkLabelChoice;
+  /** When anyone in the Organisation was first recorded using it, ever —
+   * not just lately — so the list can mark what's new. `null` for
+   * something labelled but never recorded. */
+  firstSeenAt: Date | null;
 }
 
 @Injectable()
@@ -61,14 +65,15 @@ export class WorkClassificationService {
   ): Promise<WorkUsageItem[]> {
     const since = new Date(now.getTime() - USAGE_DAYS * MS_PER_DAY);
 
-    const [apps, sites, labels] = await Promise.all([
-      // A reading only counts while a Time entry covers it, as on the
-      // Apps tab — the agent samples off the timer too. Each row is expanded
-      // into the samples it stands for first (see app-event-samples.util),
-      // so coverage is judged per sample, never per run. $4 only lets the
-      // index narrow the scan; the per-sample bound is $2.
-      this.dataSource.query<{ name: string; seconds: string }[]>(
-        `SELECT a."appName" AS "name", COUNT(*) * $3 AS "seconds"
+    const [apps, sites, labels, appsFirstSeen, sitesFirstSeen] =
+      await Promise.all([
+        // A reading only counts while a Time entry covers it, as on the
+        // Apps tab — the agent samples off the timer too. Each row is expanded
+        // into the samples it stands for first (see app-event-samples.util),
+        // so coverage is judged per sample, never per run. $4 only lets the
+        // index narrow the scan; the per-sample bound is $2.
+        this.dataSource.query<{ name: string; seconds: string }[]>(
+          `SELECT a."appName" AS "name", COUNT(*) * $3 AS "seconds"
          FROM "app_events" a
          ${appEventSamplesJoinSql('a')}
          WHERE a."organisationId" = $1 AND a."sampledAt" >= $4
@@ -81,19 +86,43 @@ export class WorkClassificationService {
                AND (e."endedAt" IS NULL OR e."endedAt" > ${appEventSampleAtSql('a')})
            )
          GROUP BY a."appName"`,
-        [organisationId, since, APP_SAMPLE_SECONDS, runLookbackStart(since)],
-      ),
-      // A visit's active time only grows while the timer runs.
-      this.dataSource.query<{ name: string; seconds: string }[]>(
-        `SELECT "host" AS "name", SUM("activeMs") / 1000 AS "seconds"
+          [organisationId, since, APP_SAMPLE_SECONDS, runLookbackStart(since)],
+        ),
+        // A visit's active time only grows while the timer runs.
+        this.dataSource.query<{ name: string; seconds: string }[]>(
+          `SELECT "host" AS "name", SUM("activeMs") / 1000 AS "seconds"
          FROM "url_sessions"
          WHERE "organisationId" = $1 AND "startedAt" >= $2 AND "url" <> ''
          GROUP BY "host"`,
-        [organisationId, since],
-      ),
-      this.classifications.find({ where: { organisationId } }),
-    ]);
+          [organisationId, since],
+        ),
+        this.classifications.find({ where: { organisationId } }),
+        // First ever recorded, on the timer or not: "new" means new to the
+        // Organisation, not back after a quiet month.
+        this.dataSource.query<{ name: string; firstSeenAt: Date }[]>(
+          `SELECT "appName" AS "name", MIN("sampledAt") AS "firstSeenAt"
+         FROM "app_events" WHERE "organisationId" = $1
+         GROUP BY "appName"`,
+          [organisationId],
+        ),
+        this.dataSource.query<{ name: string; firstSeenAt: Date }[]>(
+          `SELECT "host" AS "name", MIN("startedAt") AS "firstSeenAt"
+         FROM "url_sessions" WHERE "organisationId" = $1 AND "url" <> ''
+         GROUP BY "host"`,
+          [organisationId],
+        ),
+      ]);
 
+    const firstSeen = new Map<string, Date>([
+      ...appsFirstSeen.map((row): [string, Date] => [
+        labelKey('app', row.name),
+        new Date(row.firstSeenAt),
+      ]),
+      ...sitesFirstSeen.map((row): [string, Date] => [
+        labelKey('site', row.name),
+        new Date(row.firstSeenAt),
+      ]),
+    ]);
     const items = new Map<string, WorkUsageItem>();
     const add = (kind: WorkItemKind, name: string, seconds: number) =>
       items.set(labelKey(kind, name), {
@@ -101,6 +130,7 @@ export class WorkClassificationService {
         name,
         secondsSpent: Math.round(seconds),
         label: 'unclassified',
+        firstSeenAt: firstSeen.get(labelKey(kind, name)) ?? null,
       });
     for (const row of apps) add('app', row.name, Number(row.seconds));
     for (const row of sites) add('site', row.name, Number(row.seconds));

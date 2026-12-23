@@ -13,6 +13,9 @@ export type WorkUsageItem = {
   /** Tracked time across the organisation in the last 30 days. */
   secondsSpent: number;
   label: WorkLabelChoice;
+  /** ISO instant it was first recorded in the organisation, ever; `null`
+   * for something labelled but never recorded. */
+  firstSeenAt: string | null;
 };
 
 export type SetWorkLabelInput = {
