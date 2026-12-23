@@ -10,6 +10,8 @@ function makeService({
   sites = [] as { name: string; seconds: string }[],
   labels = [] as Partial<WorkClassification>[],
   readings = [] as Partial<AppEvent>[],
+  appsFirstSeen = [] as { name: string; firstSeenAt: Date }[],
+  sitesFirstSeen = [] as { name: string; firstSeenAt: Date }[],
 } = {}) {
   const classifications = {
     find: jest.fn().mockResolvedValue(labels),
@@ -19,7 +21,9 @@ function makeService({
   const query = jest
     .fn()
     .mockResolvedValueOnce(apps)
-    .mockResolvedValueOnce(sites);
+    .mockResolvedValueOnce(sites)
+    .mockResolvedValueOnce(appsFirstSeen)
+    .mockResolvedValueOnce(sitesFirstSeen);
   const service = new WorkClassificationService(
     classifications as unknown as Repository<WorkClassification>,
     {
@@ -51,6 +55,12 @@ describe('WorkClassificationService', () => {
         apps: [{ name: 'Code', seconds: '3600' }],
         sites: [{ name: 'github.com', seconds: '7200' }],
         labels: [{ kind: 'app', name: 'Code', label: 'core' }],
+        appsFirstSeen: [
+          { name: 'Code', firstSeenAt: new Date('2026-09-01T08:00:00Z') },
+        ],
+        sitesFirstSeen: [
+          { name: 'github.com', firstSeenAt: new Date('2026-11-20T09:00:00Z') },
+        ],
       });
 
       await expect(service.listUsage('org-1')).resolves.toEqual([
@@ -59,8 +69,32 @@ describe('WorkClassificationService', () => {
           name: 'github.com',
           secondsSpent: 7200,
           label: 'unclassified',
+          firstSeenAt: new Date('2026-11-20T09:00:00Z'),
         },
-        { kind: 'app', name: 'Code', secondsSpent: 3600, label: 'core' },
+        {
+          kind: 'app',
+          name: 'Code',
+          secondsSpent: 3600,
+          label: 'core',
+          firstSeenAt: new Date('2026-09-01T08:00:00Z'),
+        },
+      ]);
+    });
+
+    it('does not mix up an app and a website with the same name', async () => {
+      const { service } = makeService({
+        apps: [{ name: 'Notion', seconds: '60' }],
+        sites: [{ name: 'Notion', seconds: '30' }],
+        appsFirstSeen: [
+          { name: 'Notion', firstSeenAt: new Date('2026-01-01T00:00:00Z') },
+        ],
+      });
+
+      const items = await service.listUsage('org-1');
+
+      expect(items.map((item) => [item.kind, item.firstSeenAt])).toEqual([
+        ['app', new Date('2026-01-01T00:00:00Z')],
+        ['site', null],
       ]);
     });
 
@@ -75,6 +109,7 @@ describe('WorkClassificationService', () => {
           name: 'youtube.com',
           secondsSpent: 0,
           label: 'non_core',
+          firstSeenAt: null,
         },
       ]);
     });

@@ -141,6 +141,13 @@ export class UpdateMembershipDto {
   @Max(168)
   expectedWeeklyHours?: number | null;
 
+  @IsOptional()
+  @ValidateIf((_, value: number | null) => value !== null)
+  @IsNumber()
+  @Min(0)
+  @Max(24)
+  expectedDailyHours?: number | null;
+
   /** `null` is "no limit"; a number is a real ceiling — see `MIN_LIMIT_HOURS`. */
   @IsOptional()
   @ValidateIf((_, value: number | null) => value !== null)

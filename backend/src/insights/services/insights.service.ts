@@ -14,6 +14,7 @@ import { MembershipStatus } from '../../database/entities/membership-status.enum
 import type { AppUrlTracking } from '../../organisations/app-url-tracking';
 import { resolveActivityTrackingEnabled } from '../../organisations/capture-settings';
 import { OrganisationsService } from '../../organisations/services/organisations.service';
+import { resolveExpectedDailyHours } from '../../organisations/working-hours-policy';
 import { TimeEntriesService } from '../../time-entries/services/time-entries.service';
 import { WorkClassificationService } from '../../work-classification/services/work-classification.service';
 import type { WorkTimeSplit } from '../../work-classification/work-classification.util';
@@ -197,7 +198,10 @@ export class InsightsService {
         ),
         samples,
         expectedWorkDays: member.expectedWorkDays ?? defaults.expectedWorkDays,
-        hoursPerDay: defaults.hoursPerDay,
+        hoursPerDay: resolveExpectedDailyHours(
+          member.expectedDailyHours,
+          defaults.hoursPerDay,
+        ),
         todayKey,
       });
     };

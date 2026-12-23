@@ -1,6 +1,7 @@
 import type { TimeEntryCoverageWindow } from '../../../common/time-entry-coverage.util';
 import {
   labelKey,
+  nonCoreBreakdown,
   splitWorkTime,
   WorkLabels,
 } from '../../work-classification.util';
@@ -112,5 +113,48 @@ describe('splitWorkTime', () => {
         labels([labelKey('app', 'Code'), 'core']),
       ),
     ).toEqual({ coreSeconds: 60, nonCoreSeconds: 0, unclassifiedSeconds: 0 });
+  });
+});
+
+describe('nonCoreBreakdown', () => {
+  it('lists the non-core apps and websites, most time first', () => {
+    const { split, nonCoreItems } = nonCoreBreakdown(
+      [
+        ...readings('Code', '09:00', 12),
+        ...readings('Steam', '09:01', 2),
+        ...readings('Chrome', '09:02', 6),
+        ...readings('Slack', '09:03', 4),
+      ],
+      [visit('youtube.com', '09:02', '09:03')],
+      allDay,
+      labels(
+        [labelKey('app', 'Code'), 'core'],
+        [labelKey('app', 'Steam'), 'non_core'],
+        [labelKey('app', 'Chrome'), 'core'],
+        [labelKey('site', 'youtube.com'), 'non_core'],
+      ),
+    );
+
+    expect(split).toEqual({
+      coreSeconds: 60,
+      nonCoreSeconds: 40,
+      unclassifiedSeconds: 20,
+    });
+    // Chrome counts as the site open in it, not as Chrome.
+    expect(nonCoreItems).toEqual([
+      { kind: 'site', name: 'youtube.com', seconds: 30 },
+      { kind: 'app', name: 'Steam', seconds: 10 },
+    ]);
+  });
+
+  it('leaves out time off the timer', () => {
+    expect(
+      nonCoreBreakdown(
+        readings('Steam', '09:00', 4),
+        [],
+        [entry('10:00', '11:00')],
+        labels([labelKey('app', 'Steam'), 'non_core']),
+      ).nonCoreItems,
+    ).toEqual([]);
   });
 });

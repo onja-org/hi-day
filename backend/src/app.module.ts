@@ -13,6 +13,7 @@ import { EntitlementsModule } from './entitlements/entitlements.module';
 import { ContactModule } from './contact/modules/contact.module';
 import { DashboardModule } from './dashboard/modules/dashboard.module';
 import { InsightsModule } from './insights/modules/insights.module';
+import { SmartAlertsModule } from './smart-alerts/modules/smart-alerts.module';
 import { WorkClassificationModule } from './work-classification/modules/work-classification.module';
 import { ReportsModule } from './reports/modules/reports.module';
 import { SavedReportsModule } from './saved-reports/modules/saved-reports.module';
@@ -66,6 +67,7 @@ import { UrlSessionsModule } from './url-sessions/modules/url-sessions.module';
     ReportsModule,
     InsightsModule,
     WorkClassificationModule,
+    SmartAlertsModule,
     SavedReportsModule,
     SummaryEmailsModule,
     ContactModule,

@@ -95,6 +95,7 @@ export interface ActiveMemberSummary {
   expectedWorkDays: number[] | null;
   trackingDisabledDays: number[] | null;
   expectedWeeklyHours: number | null;
+  expectedDailyHours: number | null;
   weeklyLimitHours: number | null;
   dailyLimitHours: number | null;
   /** `null` inherits the Organisation's; `0` is "None". */
@@ -364,6 +365,9 @@ export class MembershipsService {
     }
     if (dto.expectedWeeklyHours !== undefined) {
       membership.expectedWeeklyHours = toNumericColumn(dto.expectedWeeklyHours);
+    }
+    if (dto.expectedDailyHours !== undefined) {
+      membership.expectedDailyHours = toNumericColumn(dto.expectedDailyHours);
     }
     if (dto.weeklyLimitHours !== undefined) {
       membership.weeklyLimitHours = toNumericColumn(dto.weeklyLimitHours);
@@ -762,6 +766,7 @@ export class MembershipsService {
       expectedWorkDays: membership.expectedWorkDays ?? null,
       trackingDisabledDays: membership.trackingDisabledDays ?? null,
       expectedWeeklyHours: fromNumericColumn(membership.expectedWeeklyHours),
+      expectedDailyHours: fromNumericColumn(membership.expectedDailyHours),
       weeklyLimitHours: fromNumericColumn(membership.weeklyLimitHours),
       dailyLimitHours: fromNumericColumn(membership.dailyLimitHours),
       screenshotFrequencySeconds: membership.screenshotFrequencySeconds ?? null,

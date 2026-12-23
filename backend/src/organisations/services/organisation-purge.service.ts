@@ -32,6 +32,11 @@ export const PURGED_TABLES_BY_ORGANISATION_ID = [
   'timesheet_reasons',
   'job_sites',
   'work_classifications',
+  'smart_alert_settings',
+  'smart_alert_emails',
+  'smart_alert_notifications',
+  'smart_alert_flags',
+  'smart_alert_checks',
   'activities',
   'invitations',
   'invite_links',
@@ -205,6 +210,12 @@ export class OrganisationPurgeService {
     await byOrg('timesheet_reasons');
     await byOrg('job_sites');
     await byOrg('work_classifications');
+    await byOrg('smart_alert_settings');
+    // Their links to flags go with them (cascade).
+    await byOrg('smart_alert_emails');
+    await byOrg('smart_alert_notifications');
+    await byOrg('smart_alert_flags');
+    await byOrg('smart_alert_checks');
     await byOrg('activities');
     await byOrg('invitations');
     await byOrg('invite_links');
