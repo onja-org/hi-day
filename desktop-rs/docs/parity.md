@@ -6,6 +6,8 @@ Status values: **done** (ported, or Rust does the same by construction) · **tod
 
 Each row names Electron's spec files. Port their cases as Rust unit tests along with the change.
 
+This file only covers Electron's changes from the first sync point on. On 2026-12-23 the whole Electron app was audited feature by feature against the Rust one. That audit found gaps from before tracking began (the `hiday://` link, the window coming forward, the idle prompt's explanation, updates on Windows and macOS, switching people over) and several bugs. They are listed, sized and ordered in [`completion-plan.md`](completion-plan.md).
+
 ## Timer correctness and lost time
 
 | Electron | What | Rust |
@@ -37,8 +39,8 @@ Each row names Electron's spec files. Port their cases as Rust unit tests along 
 
 | Electron | What | Rust |
 |---|---|---|
-| db97ba6c (#234) | **Backlog warning:** it never appears while the timer runs; it's checked when the timer stops. It shows in the window only, with a count. On quit it says "Saved for next time", except for power-event quits. Product decision 2026-12-07. | **done** (`c6179dfb`). The warning is a banner only; Electron's focused-window dialog isn't ported. |
-| db97ba6c | **Getting attention:** if the window is focused, nothing. Input in the last 60 s gives a notification. Otherwise the window is raised. Covers limit stops, the idle question, notices and the Projects banner. | **done** (`get_attention`), using winit's focus. Stop notices are a banner kept until dismissed. A failed or blocked timer action surfaces as "Hi Day couldn't do that" (`show_tracking_error`). The reminder alert still always raises, as Electron's does. A click on the notification opens the window on Linux. On Windows (toasts take no action through notify-rust) and macOS (no delegate yet) it doesn't. |
+| db97ba6c (#234) | **Backlog warning:** it never appears while the timer runs; it's checked when the timer stops. It shows in the window only, with a count. On quit it says "Saved for next time", except for power-event quits. Product decision 2026-12-07. | **partial** (`c6179dfb`). The warning is a banner only; Electron's focused-window dialog isn't ported (completion-plan 1.12). |
+| db97ba6c | **Getting attention:** if the window is focused, nothing. Input in the last 60 s gives a notification. Otherwise the window is raised. Covers limit stops, the idle question, notices and the Projects banner. | **partial** (`get_attention`): the decision (focused, recent input, raise) is ported, but "raise" only shows the window. Nothing focuses or brings it forward, so a prompt can stay behind other windows (completion-plan 1.1). Stop notices are a banner kept until dismissed. A failed or blocked timer action surfaces as "Hi Day couldn't do that" (`show_tracking_error`). The reminder alert still always raises, as Electron's does. A click on the notification opens the window on Linux. On Windows (toasts take no action through notify-rust) and macOS (no delegate yet) it doesn't. |
 | 7f67bdf0 | **Failed update download:** it must not crash-loop. | done: `Result` on its own thread. Small gap: no manual-download fallback. |
 
 ## Robustness
