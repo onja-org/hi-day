@@ -738,7 +738,7 @@ fn close_activity(activity: &Mutex<ActivitySampler>, queue: &OfflineQueue, owner
 fn url_upload(api: &ApiClient, token: &str, batch: &[crate::url::UrlSession]) -> SyncAttempt {
     match api.sync_url_sessions(token, batch) {
         Ok(acked) => SyncAttempt::Acked(acked),
-        Err(ApiError::Http { status, message }) => {
+        Err(ApiError::Http { status, message, .. }) => {
             eprintln!("url sync: batch of {} refused with HTTP {status}: {message}", batch.len());
             SyncAttempt::Failed { status: Some(status) }
         }

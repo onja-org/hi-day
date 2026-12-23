@@ -1,6 +1,6 @@
 # Testing the Rust agent on Windows and macOS
 
-Both builds are made on Linux: Windows is cross-compiled, and macOS is only type-checked there. So everything below is untested on a real machine. Under Wine, the Windows build has started, paired, tracked a timer, sampled the window in front, taken screenshots and signed out. Wine isn't Windows, though, and none of the macOS code has run yet.
+Windows is cross-compiled from Linux and hasn't run on a real machine: under Wine it has started, paired, tracked a timer, sampled the window in front, taken screenshots and signed out, but Wine isn't Windows. macOS is built on a Mac (type-checked on Linux). On 2026-12-23 pairing, the timer, idle, offline replay, crash recovery and the tray ran on a real Mac. Screenshots, window titles, websites, real sleep and shutdown, and launch at login haven't yet.
 
 The preview installs beside the Electron app, with its own name, data folder and login entry. **Quit the Electron app while testing**, or both will track you.
 
@@ -34,7 +34,11 @@ Set `HIDAY_DEBUG_FOCUS=1`, `HIDAY_DEBUG_URL=1` or `HIDAY_DEBUG_SCREENSHOTS=1` to
   - Left-clicking the icon opens the window.
   - The right-click menu works: start/stop, recent projects, Preferences, Quit.
   - The icon changes while tracking.
-- [ ] **Toasts.** They read "Hi Day", not PowerShell.
+- [ ] **Toasts.** They read "Hi Day", not PowerShell. Clicking one opens the window.
+- [ ] **Coming forward.** With another window in front and nobody at the machine for a minute, a prompt (the idle question, a limit stop) brings Hi Day to the front and flashes its taskbar button until it's looked at. With someone typing elsewhere, only a toast appears.
+- [ ] **Taskbar icon.** It carries the recording dot while the timer runs, and still does after the window is hidden and reopened.
+- [ ] **Keystroke and click counts.** With Record activity on, the web shows counts rather than "not available". A held key counts once.
+- [ ] **`hiday://` links.** On a machine **without** Electron, the web's "Open desktop app" opens the window. On one **with** it, the link still opens Electron. Uninstalling the preview never breaks Electron's link.
 - [ ] **Apps.** Check the app names the web shows for Chrome, File Explorer and a Store app (Calculator). Chrome should read "Google Chrome", as Electron reports it.
 - [ ] **Websites.** Chrome and Edge address bars are recorded, and Firefox's too. Typing in the address bar records nothing.
 - [ ] **Screenshots.**
@@ -59,12 +63,15 @@ Set `HIDAY_DEBUG_FOCUS=1`, `HIDAY_DEBUG_URL=1` or `HIDAY_DEBUG_SCREENSHOTS=1` to
   - **Grant Access** opens the system prompt.
   - After allowing access and reopening Hi Day, the banner is gone and window titles appear on the web.
   - Without access, app names still arrive, and titles are marked as withheld.
+- [ ] **Keystroke and click counts.** With Record activity on, a banner asks for Accessibility. **Grant Access** puts Hi Day in the list. Once switched on, counts appear from the next activity period, without a restart.
+- [ ] **Dock icon.** It shows "●" while the timer runs, and clicking it brings back a hidden window. It bounces once when a prompt needs an answer and nobody has touched the machine for a minute.
+- [ ] **`hiday://` links.** As on Windows: they open the preview only where Electron isn't installed.
 - [ ] **Screenshots.** They arrive after access is granted, at full Retina resolution, and none are taken without access.
 - [ ] **Websites.**
   - Chrome: macOS asks once to let Hi Day control Chrome. Allow it and URLs arrive.
   - Safari works the same way.
   - Firefox: the Accessibility banner shows. Allow access in System Settings and Firefox URLs arrive.
-- [ ] **Notifications.** macOS asks once whether to allow them, and "Not tracking time" reminders then appear. The very first one may not show while that question is still open.
+- [ ] **Notifications.** macOS asks once whether to allow them, and "Not tracking time" reminders then appear. The very first one may not show while that question is still open. Clicking one opens the window.
 - [ ] **Idle.** The "You were away" prompt appears after the idle limit.
 - [ ] **Lock.** Ctrl+⌘+Q pauses website time.
 - [ ] **Sleep.** Closing the lid with the timer running stops nothing. Opening it soon carries the same entry on; after longer than the idle limit the entry ends where input stopped, and Hi Day asks.
@@ -75,8 +82,6 @@ Set `HIDAY_DEBUG_FOCUS=1`, `HIDAY_DEBUG_URL=1` or `HIDAY_DEBUG_SCREENSHOTS=1` to
 
 ## Known gaps, not bugs
 
-- **macOS Dock icon.** Clicking it while the window is hidden does nothing. Use the menu-bar icon → Open Hi Day. The windowing library (winit 0.30) doesn't pass the Dock's reopen event through.
 - **Windows website reader.** It is still Electron's `win-resolver.exe`, a 154 MB self-contained .NET program, against 15 MB for `hiday.exe`. Porting it to Rust is the next Windows step, once its UI Automation reading can be checked against a real Chrome and Edge.
 - **Windows reinstall while running.** The installer closes a running copy by force, so a running timer is ended by crash recovery at the next start rather than paused cleanly.
-- **Updates.** There are none on either platform yet (as on Linux, the updater has no channel or key).
-- **`hiday://` links.** Neither platform registers `hiday://` links. That waits for cutover, so the preview doesn't take the web's "Open desktop app" button from Electron.
+- **Updates.** There are none on either platform yet (as on Linux, the updater has no channel or key). The tray's "Check for updates…" says so.

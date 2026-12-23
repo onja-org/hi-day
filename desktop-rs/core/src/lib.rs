@@ -19,6 +19,7 @@ pub mod input;
 pub mod localtime;
 pub mod instance;
 pub mod last_stop;
+pub mod links;
 pub mod os;
 pub mod pending;
 pub mod power_on;
@@ -39,9 +40,10 @@ pub mod server;
 pub mod session;
 pub mod timer;
 pub mod tracker;
-#[cfg(unix)]
 pub mod updater;
 pub mod url;
+#[cfg(target_os = "linux")]
+pub mod wayland;
 #[cfg(windows)]
 pub mod win;
 #[cfg(target_os = "macos")]

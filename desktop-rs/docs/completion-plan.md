@@ -36,24 +36,24 @@ These were bugs in what Rust already did, not missing features. All fixed on 202
 |---|---|---|---|---|
 | 1.1 ✓ | **Done on X11 2026-12-23; Wayland open.** The window comes forward. `show_window` raises 150 ms after the map (winit drops a focus request for a window still mapping): an always-on-top pass, then the focus request. A prompt that came forward without getting focus asks for attention (the urgency hint on X11), cleared on focus. Only prompts ask for attention (`get_attention`, the alert reminder), not the tray or a notification click. Before, a covered or minimised window stayed where it was (`surface.sh` A, B on the previous build). **Left on Wayland:** winit's `focus_window` does nothing there, so a covered window stays covered, even after a notification click. The click's activation token has to reach the window (the notification server's `ActivationToken` signal, then xdg-activation); winit 0.30 only takes a token when it creates a window. Attention isn't requested on a Wayland window, since GNOME would show it as a second "Hi Day is ready" notification. | M | — | `surface.sh` A–F on Xvfb with openbox. Not proven under GNOME's mutter on X11, nor on Wayland |
 | 1.2 | **Done 2026-12-23:** the banner saying why the window came forward, for screenshots switched on (the update notice has its own banner, so it isn't repeated). Opening from the tray or a second launch, from hidden, settles a waiting idle hold and re-reads the day (`reopen_window`): an hour added on the web shows 0.24 s after reopening. Settling a waiting idle hold on reopen isn't tested end to end. | S | 1.1 | `surface.sh` F, G |
-| 1.3 | **Done 2026-12-23 on Linux:** three notification kinds as Electron's (attention, the not-tracking reminder, the timer's own line); each closes its last one before showing the next. The reminder's is withdrawn once an alert-style reminder has raised the window and it's focused after a 5 s dwell, or when a mobile-only block lifts (that path is unproven end to end). Windows and macOS still stack. | S | — | `surface.sh` H, I on Linux; Windows and macOS in 2.5 |
+| 1.3 | **Done 2026-12-23 on Linux:** three notification kinds as Electron's (attention, the not-tracking reminder, the timer's own line); each closes its last one before showing the next. The reminder's is withdrawn once an alert-style reminder has raised the window and it's focused after a 5 s dwell, or when a mobile-only block lifts (that path is unproven end to end). macOS replaces and withdraws by name too (code). Windows still stacks. | S | — | `surface.sh` H, I on Linux; Windows in 2.5 |
 
 ### 1B. Prompts and dialogs
 
 | # | Item | Size | Proven by |
 |---|---|---|---|
 | 1.4 ✓ | **Idle prompt explanation:** "No keyboard or mouse activity while tracking **X**…", plus the sleep variant. `idle-project` is set but never shown. Also Electron's offline error inside the prompt ("Your idle time is safe — try again in a moment."). | XS | e2e (`offline-idle.sh` A, C) |
-| 1.5 ✓ | **"Timer could not be started" dialog** for 403 refusals (limit, tracking off today, app not allowed). Now red text that the next refresh wipes. | S | e2e (`limit.sh`) |
-| 1.6 | **"Stop the other timer and start this one"** when a start is refused because a timer runs elsewhere. | S | e2e with a web-started timer |
+| 1.5 ✓ | **Done**: checked live on macOS. **"Timer could not be started" dialog** for 403 refusals (limit, tracking off today, app not allowed). Now red text that the next refresh wipes. | S | e2e (`limit.sh`) |
+| 1.6 | **Done**: shown when the server's refusal carries `runningEntry`, as in Electron. The server allows a web timer beside a device's, so it means one already open for this device. UI-tested; not yet met live. **"Stop the other timer and start this one"** when a start is refused because a timer runs elsewhere. | S | e2e with a web-started timer |
 | 1.7 | A stop answered "no timer is currently running" resyncs quietly instead of showing an error. | XS | unit + e2e |
-| 1.8 ✓ | **Tray "Sign out…" asks first**, with Electron's text, which depends on whether the timer is running. | S | `tray.sh` |
-| 1.9 | Mobile-only (allowed apps): disable play, compact play and the project rows, and show the neutral notice instead of red error text. | S | e2e with `mobile_only` |
+| 1.8 ✓ | **Done**: the card has Cancel focused. **Tray "Sign out…" asks first**, with Electron's text, which depends on whether the timer is running. | S | `tray.sh` |
+| 1.9 | **Done**: UI-tested in all three views. Mobile-only (allowed apps): disable play, compact play and the project rows, and show the neutral notice instead of red error text. | S | e2e with `mobile_only` |
 | 1.10 | Hide the reminder when tracking starts by any route. When a start answers a waiting idle hold, clear the hold and say "Timer started — the N min idle before it was not counted". | S | `reminders.sh`, `offline-idle.sh` |
 | 1.11 | Show the auto-start card in full view (it draws inside the 72 px bar now). Fall back to a notification when a dialog is already open. | XS | `poweron.sh` from compact |
 | 1.12 | "Waiting to upload" dialog, once per episode, alongside the banner. | S | `reminders.sh` |
 | 1.13 | First-project fallback: with no last project, preselect the first one, show its clock and let the task line open. | S | e2e fresh sign-in |
 | 1.14 | Task panel: "No tasks found.", description and dates together, search focused on open. | XS | `tasks.sh` |
-| 1.15 | Keyboard: Escape and backdrop click close the close prompt; each dialog's main button gets focus; buttons reachable with Tab, Enter and Space. | M | AT-SPI e2e |
+| 1.15 | **Done**: `app/src/ui_tests.rs`. Tab stays inside an open dialog. Keyboard: Escape and backdrop click close the close prompt; each dialog's main button gets focus; buttons reachable with Tab, Enter and Space. | M | AT-SPI e2e |
 | 1.16 | Window placement: centre prompts, keep them on the display, and remember where the compact bar was. | M | `views.sh` |
 | 1.17 | Wording: align the strings that differ (sign-in expiry, signed-out text, Wayland screenshot banner, update labels, "Quit Hi Day"). Use the locale's time format, and add "on <weekday>" to a sleep stop from an earlier day. Hover tooltips (close, compact, mini, expand): Slint has none built in, so either draw them or accept their absence. | S | snapshot tests of the strings |
 
@@ -61,7 +61,7 @@ These were bugs in what Rust already did, not missing features. All fixed on 202
 
 | # | Item | Size | Proven by |
 |---|---|---|---|
-| 1.18 | Status and replay every 15 s (now 30 s). Notice a Projects on/off switch quickly. | S | `views.sh`/`tasks.sh` timings |
+| 1.18 | **Done**: 15 s. Status and replay every 15 s (now 30 s). Notice a Projects on/off switch quickly. | S | `views.sh`/`tasks.sh` timings |
 | 1.19 | Running clock uses the server's `workedSeconds` and only today's share of the entry. Sum the day's entries when `/totals` fails. Take the server clock offset from every `/current`. | M | unit tests across midnight |
 | 1.20 | A first-ever launch offline shouldn't spend the day's auto-start on "No projects". | XS | unit |
 | 1.36 | Tray "Recent projects": open the window and send the start notification, as Electron does (it starts silently now). | XS | `tray.sh` |
@@ -75,21 +75,21 @@ These were bugs in what Rust already did, not missing features. All fixed on 202
 | 1.23 | The Devices page names the real AT-SPI cause (listener dropped vs not running). | S | container test, as for f088a0ca |
 | 1.24 | A timeout on X11 requests, so a hung X server can't stall sampling. | S | Xvfb test (SIGSTOP the server) |
 | 1.25 | Small items: a screenshot interval change restarts the cadence; show every browser-restart warning; dedupe blind browser names; report URL health on Windows when `win-resolver.exe` is missing; the tray shows "not tracking" while paused; check that `psl` treats private suffixes (e.g. `github.io`) as `tldts` does. | S | unit |
-| 1.34 | **Idle detection on non-GNOME Wayland** (KDE and others): Rust falls back to XWayland's idle, which may miss native Wayland input, or to none, which turns idle handling off. Use the `ext-idle-notify` protocol or the desktop's own interface. | M | needs a KDE session |
-| 1.26 | **Screen-setup key outside GNOME** (KDE and others): names and sizes, as Electron falls back to. | M | unit; needs a KDE session to prove fully |
+| 1.34 | **Done** (code): `ext-idle-notify-v1` (`core/src/wayland.rs`), asked before XWayland. Needs a KDE session to prove. **Idle detection on non-GNOME Wayland** (KDE and others): Rust falls back to XWayland's idle, which may miss native Wayland input, or to none, which turns idle handling off. Use the `ext-idle-notify` protocol or the desktop's own interface. | M | needs a KDE session |
+| 1.26 | **Done** (code): from `wl_output`, looked at every 15 s. Needs a KDE session to prove. **Screen-setup key outside GNOME** (KDE and others): names and sizes, as Electron falls back to. | M | unit; needs a KDE session to prove fully |
 
 ### 1E. Install, startup and updates
 
 | # | Item | Size | Proven by |
 |---|---|---|---|
-| 1.27 ✓ | **`hiday://`:** `.deb` `MimeType`, the AppImage's own handler entry, the Windows `HKCU\Software\Classes\hiday` key, macOS `CFBundleURLTypes`, and `open-url`. Opening a link raises the window. The web's "Open desktop app" needs it. **Registering it takes the link away from an installed Electron app**, so in the preview claim it only when Electron isn't installed, and take it over at switchover (5.4). | M | in a container, not on a machine that runs Electron (`xdg-open hiday://open`); Windows/macOS in 2.x |
+| 1.27 ✓ | **Done** (code): claimed by an install only where Electron isn't (`core/src/links.rs`). On Linux the .deb writes a per-user entry too, since a package's `MimeType` couldn't step aside. Not yet opened from a browser on any system. **`hiday://`:** `.deb` `MimeType`, the AppImage's own handler entry, the Windows `HKCU\Software\Classes\hiday` key, macOS `CFBundleURLTypes`, and `open-url`. Opening a link raises the window. The web's "Open desktop app" needs it. **Registering it takes the link away from an installed Electron app**, so in the preview claim it only when Electron isn't installed, and take it over at switchover (5.4). | M | in a container, not on a machine that runs Electron (`xdg-open hiday://open`); Windows/macOS in 2.x |
 | 1.28 | Remember the web app's address at pairing (from `approvalUrl`), not only from the first settings poll. | XS | unit |
 | 1.29 ✓ | Set the window's app id / WM_CLASS to match `StartupWMClass`, so the dock shows the right icon and "Pin" works. | XS | `xprop`, GNOME dock |
 | 1.30 ✓ | `.deb` `postrm` removes the browser launcher overrides (Electron's `afterRemove.sh`). Both apps write the same marker, so Rust needs its own marker (or must skip removal while the `hiday` package is installed), or removing one deletes the other's overrides. Add a `/usr/bin` link. Check the dependencies cover the libraries winit loads at run time (xkbcommon, X11 cursor, Wayland). | S | in a container: install, remove, check `~/.local/share/applications` |
 | 1.31 ✓ | macOS minimum 12.0 (now 11.0; Big Sur was dropped on 2026-12-03). | XS | `Info.plist` |
 | 1.32 | Development builds use their own data folder and lock, as Electron's "(dev)" does. | S | run both |
 | 1.37 | **Release work:** restore the production server as the installed builds' default, once decision 4.1 is made. Add a release script per OS (tag, build, sign, verify, upload) and the feed, after 4.2. | M | a dry run to a draft release |
-| 1.33 | **Update UI:** a dismiss button and a "Downloading version X (N%)" state; Electron's labels; tray "Check for updates…" with its dialogs; the GitHub latest-release fallback for installs that can't update themselves (also the manual-download fallback for a failed download). | M | `update.sh` |
+| 1.33 | **Done**, except the GitHub fallback: the preview must not offer Electron's releases, so a check says updates aren't set up until 4.x picks a channel. **Update UI:** a dismiss button and a "Downloading version X (N%)" state; Electron's labels; tray "Check for updates…" with its dialogs; the GitHub latest-release fallback for installs that can't update themselves (also the manual-download fallback for a failed download). | M | `update.sh` |
 
 ## 2. Can be written here, but needs a real machine to prove
 
@@ -97,10 +97,10 @@ These were bugs in what Rust already did, not missing features. All fixed on 202
 |---|---|---|---|
 | 2.1 ✓ | **Windows updater:** download the signed installer from the feed and run it silently on quit or Restart. The module is Unix-only now. | L | decision 4.2 |
 | 2.2 ✓ | **macOS updater:** download the zip, verify it, replace the bundle and relaunch. `installation()` treats `/Applications` as development now. | L | decisions 4.2, 4.3 |
-| 2.3 | **Input counts on Windows** (low-level keyboard and mouse hooks). | M | — |
-| 2.4 | **Input counts on macOS** (`CGEventTap`), with its Accessibility or Input Monitoring banner (Electron's `INPUT_COUNTS_COPY`). | M | decision 4.5 |
-| 2.5 ✓ | Windows: notification click opens the window; taskbar flash and overlay icon while tracking; pin above the taskbar. | M | 1.1, 1.3 |
-| 2.6 | macOS: Dock click reopens the window (`activate`); Dock badge while tracking; bounce for attention; notification click handler. | M | 1.1 |
+| 2.3 | **Done** (code): compiles for Windows, not yet run there. **Input counts on Windows** (low-level keyboard and mouse hooks). | M | — |
+| 2.4 | **Done**: Accessibility, as Electron asks (decision 4.5). **Input counts on macOS** (`CGEventTap`), with its Accessibility or Input Monitoring banner (Electron's `INPUT_COUNTS_COPY`). | M | decision 4.5 |
+| 2.5 ✓ | **Done** (code) except pinning above the taskbar. Compiles for Windows, not yet run there. Windows: notification click opens the window; taskbar flash and overlay icon while tracking; pin above the taskbar. | M | 1.1, 1.3 |
+| 2.6 | **Done** (code). macOS: Dock click reopens the window (`activate`); Dock badge while tracking; bounce for attention; notification click handler. | M | 1.1 |
 | 2.8 | macOS: signing with the Developer ID and notarizing in `build-mac.sh` (the `hiday-notary` profile exists), and an uptime fallback when `kern.bootsessionuuid` can't be read (auto-start's boot identity). | M | decision 4.3 |
 | 2.7 | macOS banners: ask for Screen Recording only when titles or screenshots need it; show the Accessibility banner alongside; find Firefox through Spotlight, not two paths. | S | — |
 
@@ -147,7 +147,7 @@ These came up in the audit. They're kept as they are unless someone objects:
 ## Order
 
 1. ~~**Group 0**~~, done 2026-12-23.
-2. ~~**1.1–1.3**~~ (getting noticed), done 2026-12-23 on X11; Wayland's raise is still open (1.1). Then **1.27** `hiday://`.
+2. ~~**1.1–1.3** and **1.27** `hiday://`~~, done 2026-12-23; Wayland's raise is still open (1.1).
 3. **1B, 1C and 1D.** Most items are independent.
 4. **1E**, then **group 2**, as decisions 4.2–4.5 land.
 5. **Group 5**, once the identity and feed decisions are made, ending with a real-machine pass (**group 3**) before anyone is moved over.

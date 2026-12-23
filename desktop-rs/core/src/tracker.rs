@@ -668,7 +668,7 @@ impl Tracker {
     pub fn keep_since_stop(&self) -> ApiResult<Settled> {
         let stop = self.last_stop().filter(crate::last_stop::offers_keep);
         let Some(stop) = stop else {
-            return Err(ApiError::Http { status: 0, message: "Nothing is waiting to be kept.".into() });
+            return Err(ApiError::Http { status: 0, message: "Nothing is waiting to be kept.".into(), already_running: false });
         };
         let idle_seconds = idle::ms_from_iso(&stop.at).map(|at| ((self.now_ms() - at) / 1000).max(0) as u64);
         let _guard = self.act();
@@ -886,7 +886,7 @@ impl Tracker {
         }
         let pending = self.pending();
         let Some(running) = pending.current() else {
-            return Err(ApiError::Http { status: 0, message: "No timer is currently running.".into() });
+            return Err(ApiError::Http { status: 0, message: "No timer is currently running.".into(), already_running: false });
         };
         // Never before the entry began: Keep would otherwise count time
         // from before a timer that started itself.
@@ -1069,7 +1069,7 @@ impl Tracker {
     /// Keep (the idle time counts) or Discard (start from when they came back).
     pub fn resolve_hold(&self, keep: bool) -> ApiResult<Settled> {
         let Some(hold) = self.holds.load() else {
-            return Err(ApiError::Http { status: 0, message: "Nothing is waiting for an answer.".into() });
+            return Err(ApiError::Http { status: 0, message: "Nothing is waiting for an answer.".into(), already_running: false });
         };
         let started_at = if keep { idle::keep_started_at(&hold) } else { idle::discard_started_at(&hold, &self.now_iso()) };
         // Kept time is idle time folded back in, and only the agent knows
@@ -1082,7 +1082,7 @@ impl Tracker {
     /// (with no task) — it was work, just not for what was running.
     pub fn assign_hold(&self, project_id: &str) -> ApiResult<Settled> {
         let Some(hold) = self.holds.load() else {
-            return Err(ApiError::Http { status: 0, message: "Nothing is waiting for an answer.".into() });
+            return Err(ApiError::Http { status: 0, message: "Nothing is waiting for an answer.".into(), already_running: false });
         };
         let started_at = idle::keep_started_at(&hold);
         let idle_seconds = Some(idle::away_seconds(&hold, self.now_ms()));

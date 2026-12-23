@@ -41,7 +41,7 @@ pub fn set(data_dir: &Path, on: bool) -> std::io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn is_installed(exe: &Path) -> bool {
+pub(crate) fn is_installed(exe: &Path) -> bool {
     installed(exe, std::env::var_os("APPIMAGE").is_some())
 }
 #[cfg(target_os = "linux")]
@@ -59,7 +59,7 @@ fn disable_entry() {
 /// Installed by the Windows installer: under Program Files, or the per-user
 /// `%LOCALAPPDATA%\Programs`.
 #[cfg(windows)]
-fn is_installed(exe: &Path) -> bool {
+pub(crate) fn is_installed(exe: &Path) -> bool {
     ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"].iter().filter_map(std::env::var_os).any(|root| {
         let root = PathBuf::from(root);
         let root = if root.ends_with("Local") { root.join("Programs") } else { root };
@@ -80,7 +80,7 @@ fn disable_entry() {
 
 /// Inside an app bundle in an Applications folder.
 #[cfg(target_os = "macos")]
-fn is_installed(exe: &Path) -> bool {
+pub(crate) fn is_installed(exe: &Path) -> bool {
     let in_bundle = exe.to_string_lossy().contains(".app/Contents/MacOS/");
     let home_apps = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Applications"));
     in_bundle && (exe.starts_with("/Applications") || home_apps.is_some_and(|a| exe.starts_with(a)))
@@ -163,7 +163,7 @@ pub fn installed(executable: &Path, appimage: bool) -> bool {
 
 #[cfg(target_os = "linux")]
 /// The desktop-entry spec double-quotes an Exec value with whitespace.
-fn quote(path: &str) -> String {
+pub(crate) fn quote(path: &str) -> String {
     if path.chars().any(char::is_whitespace) {
         format!("\"{path}\"")
     } else {

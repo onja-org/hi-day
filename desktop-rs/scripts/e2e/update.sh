@@ -29,7 +29,7 @@ run(){ # a fresh install of the current build, pointed at the local channel
     HIDAY_UPDATE_FIRST_CHECK_MS=1500 "$OUT/install/hiday-rs.AppImage" > "$OUT/app.log" 2>&1 &
   pid=$!; wait_s 8
 }
-banner(){ ui dump | grep -E "Version 9\.9\.9|push button: 'Restart'" | sed "s/^ */   ui: /"; }
+banner(){ ui dump | grep -E "Version 9\.9\.9|push button: 'Restart now'" | sed "s/^ */   ui: /"; }
 pid=
 
 step "A. A signed newer build: downloaded, verified, offered"
@@ -37,7 +37,7 @@ sign "$OUT/channel/new.AppImage" 9.9.9; manifest; run
 banner; echo "   waiting beside the app: $(ls "$OUT/install" | grep -c '\.update$')"
 
 step "B. Restart installs it and starts the new copy"
-ui click "Restart" >/dev/null; wait_s 6
+ui click "Restart now" >/dev/null; wait_s 6
 echo "   installed file is the new build: $(grep -c HIDAY-UPDATE-MARKER "$OUT/install/hiday-rs.AppImage")"
 echo "   a new copy is running: $(pgrep -f "$OUT/install/hiday-rs.AppImage" | grep -vc "^$pid$")"
 pkill -f "$OUT/install/hiday-rs.AppImage"; wait_s 1

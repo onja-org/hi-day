@@ -13,6 +13,14 @@
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>Hi Day</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>CFBundleURLSchemes</key><array><string>hiday</string></array>
+    </dict>
+  </array>
   <key>NSAppleEventsUsageDescription</key>
   <string>Hi Day reads the address bar of your browser windows while a timer is running, so your time entries can include which websites you were working on. It never controls your browser or changes anything in it.</string>
 </dict>

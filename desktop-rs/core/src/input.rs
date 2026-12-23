@@ -143,8 +143,8 @@ impl InputCounter {
         }
     }
 
-    /// The platform's: XInput2 on X11, nothing on Wayland, no hook yet on
-    /// Windows or macOS.
+    /// The platform's: XInput2 on X11, low-level hooks on Windows, an event
+    /// tap on macOS (with Accessibility allowed), nothing on Wayland.
     pub fn for_this_platform() -> Self {
         Self::new(platform_blocker, platform_hook)
     }
@@ -242,14 +242,319 @@ fn platform_blocker() -> Option<Unavailable> {
     if cfg!(target_os = "linux") && crate::agent::is_wayland() {
         return Some(Unavailable::Wayland);
     }
+    #[cfg(target_os = "macos")]
+    if !crate::mac::accessibility_trusted() {
+        return Some(Unavailable::Permission);
+    }
     None
 }
 
 fn platform_hook() -> Option<Box<dyn InputHook>> {
     #[cfg(target_os = "linux")]
     return Some(Box::new(x11::X11InputHook::new(None)));
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    return Some(Box::new(windows::WindowsInputHook::default()));
+    #[cfg(target_os = "macos")]
+    return Some(Box::new(macos::MacInputHook::default()));
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     None
+}
+
+#[cfg(target_os = "macos")]
+pub mod macos {
+    //! A listen-only event tap on a thread of its own: it sees each event
+    //! after the fact and can neither change nor hold one back. macOS lets
+    //! it hear the keyboard only with Accessibility allowed.
+
+    use std::ffi::c_void;
+    use std::ptr::NonNull;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use objc2_core_foundation::{kCFRunLoopDefaultMode, CFMachPort, CFRunLoop, CFRunLoopRunResult};
+    use objc2_core_graphics::{
+        CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy, CGEventType,
+    };
+
+    use super::{lock, InputHook, SharedTally};
+
+    #[derive(Default)]
+    pub struct MacInputHook {
+        stop: Option<Arc<AtomicBool>>,
+    }
+
+    /// The flag a modifier key sets while it's down. Modifiers don't come as
+    /// key presses here but as a change of flags, and uiohook (Electron's)
+    /// counts them as keys.
+    pub(super) fn modifier_flag(key_code: u32) -> Option<CGEventFlags> {
+        match key_code {
+            54 | 55 => Some(CGEventFlags::MaskCommand),
+            56 | 60 => Some(CGEventFlags::MaskShift),
+            58 | 61 => Some(CGEventFlags::MaskAlternate),
+            59 | 62 => Some(CGEventFlags::MaskControl),
+            57 => Some(CGEventFlags::MaskAlphaShift),
+            63 => Some(CGEventFlags::MaskSecondaryFn),
+            _ => None,
+        }
+    }
+
+    const KEY_DOWN: &[CGEventType] = &[CGEventType::KeyDown];
+    const CLICKS: &[CGEventType] = &[CGEventType::LeftMouseDown, CGEventType::RightMouseDown, CGEventType::OtherMouseDown];
+    // Drags come as their own kind of move: travel while dragging counts.
+    const MOVES: &[CGEventType] =
+        &[CGEventType::MouseMoved, CGEventType::LeftMouseDragged, CGEventType::RightMouseDragged, CGEventType::OtherMouseDragged];
+    const OTHER_KEYS: &[CGEventType] = &[CGEventType::KeyUp, CGEventType::FlagsChanged];
+
+    /// What the tap reports into, until it's told to stop.
+    struct Listener {
+        tally: SharedTally,
+        stop: Arc<AtomicBool>,
+    }
+
+    unsafe extern "C-unwind" fn on_event(_: CGEventTapProxy, kind: CGEventType, event: NonNull<CGEvent>, listener: *mut c_void) -> *mut CGEvent {
+        // SAFETY: the listener outlives the tap (see `start`), and the event
+        // is valid for the length of this call.
+        let (listener, e) = unsafe { (&*listener.cast::<Listener>(), event.as_ref()) };
+        // Stopping takes its thread a moment: one started since does the counting.
+        if listener.stop.load(Ordering::SeqCst) {
+            return event.as_ptr();
+        }
+        let tally = &listener.tally;
+        let key = || CGEvent::integer_value_field(Some(e), CGEventField::KeyboardEventKeycode) as u32;
+        if kind == CGEventType::TapDisabledByTimeout || kind == CGEventType::TapDisabledByUserInput {
+            // macOS switched it off: what's counted since isn't a real zero.
+            lock(tally).lose();
+        } else if KEY_DOWN.contains(&kind) {
+            lock(tally).key_down(key());
+        } else if kind == CGEventType::KeyUp {
+            lock(tally).key_up(key());
+        } else if kind == CGEventType::FlagsChanged {
+            let code = key();
+            if let Some(flag) = modifier_flag(code) {
+                if CGEvent::flags(Some(e)).contains(flag) {
+                    lock(tally).key_down(code);
+                } else {
+                    lock(tally).key_up(code);
+                }
+            }
+        } else if CLICKS.contains(&kind) {
+            lock(tally).mouse_down();
+        } else if MOVES.contains(&kind) {
+            let at = CGEvent::location(Some(e));
+            lock(tally).mouse_move(at.x, at.y);
+        }
+        event.as_ptr()
+    }
+
+    impl InputHook for MacInputHook {
+        fn start(&mut self, tally: SharedTally) -> Result<(), String> {
+            let stop = Arc::new(AtomicBool::new(false));
+            let (ready, started) = std::sync::mpsc::channel();
+            let stopping = stop.clone();
+            std::thread::spawn(move || {
+                // Boxed so its address holds still; dropped once the tap is.
+                let listener = Box::new(Listener { tally, stop: stopping });
+                let mask = [KEY_DOWN, OTHER_KEYS, CLICKS, MOVES].concat().iter().fold(0u64, |m, t| m | 1 << t.0);
+                // SAFETY: `on_event` matches the callback's signature and
+                // `listener` lives until after the tap is invalidated below.
+                let tap = unsafe {
+                    CGEvent::tap_create(
+                        CGEventTapLocation::SessionEventTap,
+                        CGEventTapPlacement::TailAppendEventTap,
+                        CGEventTapOptions::ListenOnly,
+                        mask,
+                        Some(on_event),
+                        (&*listener as *const Listener).cast_mut().cast(),
+                    )
+                };
+                let source = tap.as_ref().and_then(|t| CFMachPort::new_run_loop_source(None, Some(t), 0));
+                let (Some(tap), Some(source), Some(run_loop)) = (tap, source, CFRunLoop::current()) else {
+                    let _ = ready.send(Err("macOS refused the event tap".to_owned()));
+                    return;
+                };
+                // SAFETY: reading an immutable CoreFoundation constant.
+                let mode = unsafe { kCFRunLoopDefaultMode };
+                run_loop.add_source(Some(&source), mode);
+                CGEvent::tap_enable(&tap, true);
+                // Where the pointer starts: the first step is measured from here.
+                let here = CGEvent::location(CGEvent::new(None).as_deref());
+                lock(&listener.tally).mouse_move(here.x, here.y);
+                let _ = ready.send(Ok(()));
+                while !listener.stop.load(Ordering::SeqCst) {
+                    if CFRunLoop::run_in_mode(mode, 0.25, false) == CFRunLoopRunResult::Finished {
+                        lock(&listener.tally).lose();
+                        break;
+                    }
+                }
+                CGEvent::tap_enable(&tap, false);
+                tap.invalidate();
+                run_loop.remove_source(Some(&source), mode);
+            });
+            started.recv().map_err(|_| "the input thread ended".to_owned())??;
+            self.stop = Some(stop);
+            Ok(())
+        }
+
+        fn stop(&mut self) {
+            if let Some(stop) = self.stop.take() {
+                stop.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use objc2_core_foundation::CGPoint;
+        use objc2_core_graphics::CGMouseButton;
+
+        /// Against this Mac, for whoever runs it with Accessibility allowed
+        /// for their terminal: a Shift tap and a few pixels of pointer.
+        #[test]
+        #[ignore]
+        fn counts_this_macs_input() {
+            assert!(crate::mac::accessibility_trusted(), "allow the terminal under Accessibility first");
+            let tally = SharedTally::default();
+            lock(&tally).running = true;
+            let mut hook = MacInputHook::default();
+            hook.start(tally.clone()).unwrap();
+            let post = |event: Option<objc2_core_foundation::CFRetained<CGEvent>>| {
+                CGEvent::post(CGEventTapLocation::HIDEventTap, event.as_deref());
+                std::thread::sleep(std::time::Duration::from_millis(60));
+            };
+            let at = CGEvent::location(CGEvent::new(None).as_deref());
+            for down in [true, false] {
+                post(CGEvent::new_keyboard_event(None, 56, down));
+            }
+            for x in [at.x + 6.0, at.x] {
+                post(CGEvent::new_mouse_event(None, CGEventType::MouseMoved, CGPoint { x, y: at.y }, CGMouseButton::Left));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let counts = lock(&tally).take_counts();
+            hook.stop();
+            eprintln!("{counts:?}");
+            assert!(counts.keystrokes >= 1, "a modifier alone counts, as in Electron");
+            assert!(counts.mouse_movement >= 6);
+        }
+    }
+}
+
+#[cfg(windows)]
+pub mod windows {
+    //! Low-level keyboard and mouse hooks (what uiohook installs), on a
+    //! thread of their own that pumps messages: Windows calls them there.
+    //! They only look: every event is passed on untouched.
+
+    use std::sync::Mutex;
+
+    use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, GetCursorPos, GetMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, MSG,
+        MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_QUIT,
+        WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN,
+    };
+
+    use super::{lock, InputHook, SharedTally};
+
+    /// The hooks' callbacks take no context, so the tally they report into is here.
+    static TALLY: Mutex<Option<SharedTally>> = Mutex::new(None);
+
+    fn with_tally(f: impl FnOnce(&mut super::Tally)) {
+        if let Some(tally) = TALLY.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            f(&mut lock(tally));
+        }
+    }
+
+    unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code >= 0 {
+            // SAFETY: for a non-negative code, lparam points at this struct.
+            let key = unsafe { (*(lparam as *const KBDLLHOOKSTRUCT)).vkCode };
+            match wparam as u32 {
+                WM_KEYDOWN | WM_SYSKEYDOWN => with_tally(|t| t.key_down(key)),
+                WM_KEYUP | WM_SYSKEYUP => with_tally(|t| t.key_up(key)),
+                _ => {}
+            }
+        }
+        // SAFETY: passes the event on as it came.
+        unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+    }
+
+    unsafe extern "system" fn on_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code >= 0 {
+            match wparam as u32 {
+                WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => with_tally(super::Tally::mouse_down),
+                WM_MOUSEMOVE => {
+                    // SAFETY: for a non-negative code, lparam points at this struct.
+                    let at = unsafe { (*(lparam as *const MSLLHOOKSTRUCT)).pt };
+                    with_tally(|t| t.mouse_move(f64::from(at.x), f64::from(at.y)));
+                }
+                _ => {}
+            }
+        }
+        // SAFETY: as above.
+        unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+    }
+
+    #[derive(Default)]
+    pub struct WindowsInputHook {
+        thread: Option<(u32, std::thread::JoinHandle<()>)>,
+    }
+
+    impl InputHook for WindowsInputHook {
+        fn start(&mut self, tally: SharedTally) -> Result<(), String> {
+            *TALLY.lock().unwrap_or_else(|e| e.into_inner()) = Some(tally);
+            let (ready, started) = std::sync::mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                // SAFETY: both callbacks match their hook's signature, and
+                // the hooks are removed on the thread that set them.
+                unsafe {
+                    let module = GetModuleHandleW(std::ptr::null());
+                    let keys = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), module, 0);
+                    let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(on_mouse), module, 0);
+                    if keys.is_null() || mouse.is_null() {
+                        let error = std::io::Error::last_os_error();
+                        for hook in [keys, mouse] {
+                            if !hook.is_null() {
+                                UnhookWindowsHookEx(hook);
+                            }
+                        }
+                        let _ = ready.send(Err(error.to_string()));
+                        return;
+                    }
+                    // Where the pointer starts: the first step is measured from here.
+                    let mut at = std::mem::zeroed();
+                    if GetCursorPos(&mut at) != 0 {
+                        with_tally(|t| t.mouse_move(f64::from(at.x), f64::from(at.y)));
+                    }
+                    let _ = ready.send(Ok(GetCurrentThreadId()));
+                    let mut msg: MSG = std::mem::zeroed();
+                    while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {}
+                    UnhookWindowsHookEx(keys);
+                    UnhookWindowsHookEx(mouse);
+                }
+            });
+            match started.recv() {
+                Ok(Ok(id)) => {
+                    self.thread = Some((id, handle));
+                    Ok(())
+                }
+                Ok(Err(e)) => Err(e),
+                Err(_) => Err("the input thread ended".into()),
+            }
+        }
+
+        fn stop(&mut self) {
+            if let Some((id, handle)) = self.thread.take() {
+                // SAFETY: asks that thread's message loop to end.
+                unsafe { PostThreadMessageW(id, WM_QUIT, 0, 0) };
+                // Gone before a restart sets new ones: two pairs would count twice.
+                let _ = handle.join();
+            }
+            *TALLY.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]

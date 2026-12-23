@@ -38,6 +38,10 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 [target.'cfg(target_os = "linux")'.dependencies]
 # Same zbus major and runtime as notify-rust/ksni already pull in.
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+# KDE and other desktops that aren't GNOME: idle time and the screens'
+# names, which Wayland gives there (the version winit already uses).
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 x11rb = { version = "0.13", features = ["screensaver", "randr", "xinput"] }
 keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust"] }
 [target.'cfg(unix)'.dependencies]
@@ -45,6 +49,9 @@ libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
+# The taskbar button's overlay icon is COM (ITaskbarList3), which
+# windows-sys has no methods for. The version notify-rust already uses.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # The system zone's IANA name (see localtime.rs).
 iana-time-zone = "0.1"
 windows-sys = { version = "0.61", features = [
@@ -57,10 +64,10 @@ keyring = { version = "3", features = ["apple-native"] }
 # The versions winit and tray-icon already use.
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSArray", "NSDictionary", "NSDistributedNotificationCenter", "NSNotification", "NSString", "NSValue", "NSOperation", "block2"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSWorkspace", "NSRunningApplication", "block2", "libc"] }
-objc2-core-foundation = { version = "0.3", features = ["CFArray", "CFData", "CFDate", "CFRunLoop", "CFString", "CFNumber"] }
-objc2-core-graphics = { version = "0.3", features = ["CGDataProvider", "CGDirectDisplay", "CGEventSource", "CGEventTypes", "CGImage", "CGWindow", "CGRemoteOperation"] }
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSDictionary", "NSDistributedNotificationCenter", "NSNotification", "NSString", "NSURL", "NSValue", "NSOperation", "block2"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder", "NSWorkspace", "NSRunningApplication", "block2", "libc"] }
+objc2-core-foundation = { version = "0.3", features = ["CFArray", "CFData", "CFDate", "CFMachPort", "CFRunLoop", "CFString", "CFNumber"] }
+objc2-core-graphics = { version = "0.3", features = ["CGDataProvider", "CGDirectDisplay", "CGEvent", "CGEventSource", "CGEventTypes", "CGImage", "CGWindow", "CGRemoteOperation"] }
 
 [dev-dependencies]
 # Signs test updates, as the release script will with the real key.

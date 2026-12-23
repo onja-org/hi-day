@@ -70,9 +70,11 @@ mod linux {
     }
 
     /// Time since the last keyboard/mouse input, or `None` when no source
-    /// works (a non-GNOME Wayland session without XWayland, say).
+    /// works. On Wayland the compositor is asked before X11: XWayland's own
+    /// idle time counts only what its windows heard, so someone typing in a
+    /// native window would read as away.
     pub fn system_idle() -> Option<Duration> {
-        mutter_idle().or_else(x11_idle)
+        mutter_idle().or_else(|| crate::agent::is_wayland().then(crate::wayland::idle).flatten()).or_else(x11_idle)
     }
 
     /// Watches logind for sleep and shutdown on its own thread, calling

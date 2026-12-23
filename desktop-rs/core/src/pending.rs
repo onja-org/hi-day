@@ -821,7 +821,7 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
 
     fn queue_stop(&self, at: &str, op_id: &str, reason: Option<StopReason>) -> ApiResult<Settled> {
         let Some(current) = self.running.read() else {
-            return Err(ApiError::Http { status: 0, message: "No timer is currently running.".into() });
+            return Err(ApiError::Http { status: 0, message: "No timer is currently running.".into(), already_running: false });
         };
         let mut ops = self.load();
         ops.push(self.stamp(stop_of(&current, at, op_id, reason)));
@@ -1081,7 +1081,7 @@ mod tests {
     }
 
     fn http(status: u16, message: &str) -> ApiError {
-        ApiError::Http { status, message: message.into() }
+        ApiError::Http { status, message: message.into(), already_running: false }
     }
 
     /// A backoff shared by every `PendingOps` a test builds, as the tracker's is.

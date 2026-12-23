@@ -59,7 +59,8 @@ pub fn installation() -> Installation {
         return Installation::AppImage(path);
     }
     match std::env::current_exe() {
-        Ok(exe) if exe.starts_with("/opt") || exe.starts_with("/usr") => Installation::Package,
+        // Windows and macOS too: told of a new version, which they fetch.
+        Ok(exe) if crate::autostart::is_installed(&exe) => Installation::Package,
         _ => Installation::Development,
     }
 }
@@ -124,19 +125,140 @@ pub fn check(config: &Config, current: &str) -> Result<Option<Manifest>, String>
     Ok(is_newer(current, &manifest.version).then_some(manifest))
 }
 
+impl Manifest {
+    /// Where a person gets this version from by hand.
+    pub fn link(&self) -> Option<String> {
+        self.release_notes_url.clone().or(self.deb.as_ref().map(|d| d.url.clone()))
+    }
+}
+
+// --- What the window and the tray say --------------------------------------------
+
+/// Where the current update has got to.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum State {
+    #[default]
+    Idle,
+    Downloading { version: String, percent: Option<u8> },
+    /// Downloaded and verified: a restart away.
+    Ready { version: String },
+    /// Newer, but this copy can't put it in place itself (a package, or a
+    /// download that failed): fetched by hand from `link`.
+    Available { version: String, link: Option<String> },
+}
+
+/// The banner: what it says, its button, and what dismissing it silences
+/// (the next step of the same update speaks up again, as Electron's does).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Banner {
+    pub message: String,
+    pub action: &'static str,
+    pub key: String,
+}
+
+pub fn banner(state: &State) -> Banner {
+    match state {
+        State::Idle => Banner::default(),
+        State::Downloading { version, percent } => Banner {
+            message: match percent {
+                Some(p) => format!("Downloading version {version} ({p}%)…"),
+                None => format!("Downloading version {version}…"),
+            },
+            action: "",
+            key: format!("downloading:{version}"),
+        },
+        State::Ready { version } => Banner {
+            message: format!("Version {version} downloaded — restart to apply."),
+            action: "Restart now",
+            key: format!("downloaded:{version}"),
+        },
+        State::Available { version, link } => Banner {
+            message: format!("Version {version} is available."),
+            action: if link.is_some() { "View update" } else { "" },
+            key: format!("manual:{version}"),
+        },
+    }
+}
+
+/// What "Check for updates…" in the tray found.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Found {
+    /// This build has nowhere to update from.
+    NotSetUp,
+    /// The channel couldn't be read.
+    Failed,
+    State(State),
+}
+
+/// The tray check's answer: a title, its detail, and one button or two.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Dialog {
+    pub title: String,
+    pub detail: String,
+    pub yes: &'static str,
+    pub no: &'static str,
+}
+
+/// Electron's `updateDialogFor`, plus the two answers it folds into "No
+/// newer version found": not set up, and couldn't check.
+pub fn dialog(found: &Found, current: &str) -> Dialog {
+    let say = |title: String, detail: String, yes, no| Dialog { title, detail, yes, no };
+    match found {
+        Found::NotSetUp => say(
+            "This preview doesn't update itself yet".into(),
+            format!("You have Hi Day (Rust preview) {current}. New versions come from the team."),
+            "OK",
+            "",
+        ),
+        Found::Failed => say("Couldn't check for updates".into(), format!("You have Hi Day {current}. Try again when you're online."), "OK", ""),
+        Found::State(State::Idle) => say("No newer version found".into(), format!("You have Hi Day {current}."), "OK", ""),
+        Found::State(State::Downloading { version, percent }) => {
+            let when = "It installs the next time Hi Day restarts.";
+            say(format!("Downloading Hi Day {version}"), percent.map_or(when.into(), |p| format!("{p}% done. {when}")), "OK", "")
+        }
+        Found::State(State::Ready { version }) => say(
+            format!("Hi Day {version} is ready to install"),
+            "Restart now to finish updating, or it installs the next time Hi Day quits.".into(),
+            "Restart now",
+            "Later",
+        ),
+        Found::State(State::Available { version, link: Some(_) }) => say(
+            format!("Hi Day {version} is available"),
+            format!("You have {current}. Download the new version from the releases page."),
+            "Download",
+            "Later",
+        ),
+        Found::State(State::Available { version, link: None }) => {
+            say(format!("Hi Day {version} is available"), format!("You have {current}. Ask your team for the new version."), "OK", "")
+        }
+    }
+}
+
 /// Downloads the AppImage beside `appimage`, verifies it, and leaves it
 /// ready (executable) at the returned path; nothing is replaced yet.
-pub fn download(config: &Config, manifest: &Manifest, appimage: &Path) -> Result<PathBuf, String> {
+/// `progress` hears each new percentage, when the size is known.
+pub fn download(config: &Config, manifest: &Manifest, appimage: &Path, mut progress: impl FnMut(u8)) -> Result<PathBuf, String> {
     let artifact = manifest.appimage.as_ref().ok_or("this release has no AppImage")?;
     let signature = artifact.signature.as_deref().ok_or("this release's AppImage is unsigned: not installed")?;
     let response = agent(DOWNLOAD_TIMEOUT).get(&artifact.url).call().map_err(|e| format!("could not download the update: {e}"))?;
+    let body = response.into_body();
+    let size = body.content_length().filter(|s| *s > 0);
+    let mut reader = body.into_reader().take(MAX_DOWNLOAD_BYTES + 1);
     let mut data = Vec::new();
-    response
-        .into_body()
-        .into_reader()
-        .take(MAX_DOWNLOAD_BYTES + 1)
-        .read_to_end(&mut data)
-        .map_err(|e| format!("the download broke off: {e}"))?;
+    let mut chunk = vec![0; 64 * 1024];
+    let mut last = None;
+    loop {
+        let n = reader.read(&mut chunk).map_err(|e| format!("the download broke off: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        data.extend_from_slice(&chunk[..n]);
+        let percent = size.map(|s| (data.len() as u64 * 100 / s).min(100) as u8);
+        if percent != last {
+            last = percent;
+            percent.into_iter().for_each(&mut progress);
+        }
+    }
     if data.len() as u64 > MAX_DOWNLOAD_BYTES {
         return Err("the update is implausibly large: not installed".into());
     }
@@ -154,10 +276,13 @@ pub fn pending_path(appimage: &Path) -> PathBuf {
 }
 
 fn write_executable(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let tmp = path.with_extension("part");
     std::fs::write(&tmp, data)?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+    }
     std::fs::rename(&tmp, path)
 }
 
@@ -225,6 +350,33 @@ mod tests {
     }
 
     #[test]
+    fn says_where_an_update_has_got_to() {
+        let version = || "0.2.0".to_owned();
+        assert_eq!(banner(&State::Idle).message, "");
+        let half = State::Downloading { version: version(), percent: Some(50) };
+        assert_eq!(banner(&half).message, "Downloading version 0.2.0 (50%)…");
+        assert_eq!(banner(&half).key, banner(&State::Downloading { version: version(), percent: None }).key, "dismissed for the whole download");
+        let ready = State::Ready { version: version() };
+        assert_eq!(banner(&ready).action, "Restart now");
+        assert_ne!(banner(&ready).key, banner(&half).key, "ready is said even when the download was dismissed");
+        assert_eq!(banner(&State::Available { version: version(), link: None }).action, "", "nowhere to go: no button");
+    }
+
+    #[test]
+    fn a_check_from_the_tray_always_has_an_answer() {
+        let at = |s| dialog(&Found::State(s), "0.1.0");
+        assert_eq!(at(State::Idle).title, "No newer version found");
+        assert_eq!(at(State::Ready { version: "0.2.0".into() }).yes, "Restart now");
+        assert_eq!(at(State::Downloading { version: "0.2.0".into(), percent: Some(7) }).detail, "7% done. It installs the next time Hi Day restarts.");
+        let link = Some("https://x/notes".to_owned());
+        assert_eq!((at(State::Available { version: "0.2.0".into(), link }).yes, at(State::Available { version: "0.2.0".into(), link: None }).yes), ("Download", "OK"));
+        // Neither of these is "nothing newer": nobody looked.
+        assert!(dialog(&Found::NotSetUp, "0.1.0").title.contains("preview"));
+        assert!(dialog(&Found::Failed, "0.1.0").title.contains("Couldn't"));
+    }
+
+    #[test]
+    #[cfg(unix)]
     fn a_waiting_update_replaces_the_appimage_in_one_rename() {
         let dir = tempfile::tempdir().unwrap();
         let appimage = dir.path().join("hiday-rs-linux-x86_64.AppImage");

@@ -156,6 +156,41 @@ component Mark inherits Rectangle {
     }
 }
 
+/// Whether a dialog covers the window: while one does, Tab stays among its
+/// own buttons.
+global Dialogs {
+    in-out property <bool> open;
+}
+
+/// Makes what it's in a stop for Tab, pressed with Enter or Space, with
+/// the focus ring the search field has.
+component Keys inherits FocusScope {
+    in property <bool> usable: true;
+    in property <bool> in-dialog;
+    in property <length> radius: 8px;
+    /// How far outside its control the ring sits.
+    in property <length> gap: 4px;
+    callback pressed();
+    enabled: root.usable && (root.in-dialog || !Dialogs.open);
+    focus-on-click: false;
+    key-pressed(e) => {
+        if (e.text == " " || e.text == Key.Return) && !e.repeat {
+            root.pressed();
+            return accept;
+        }
+        reject
+    }
+    Rectangle {
+        x: -root.gap;
+        y: -root.gap;
+        width: parent.width + 2 * root.gap;
+        height: parent.height + 2 * root.gap;
+        border-radius: root.radius + root.gap;
+        border-width: 3px;
+        border-color: root.has-focus ? Theme.volt : transparent;
+    }
+}
+
 /// `.button` and its kinds: "sun", "primary" (volt), "secondary" (white),
 /// "ghost" (no border or fill) and "quiet"; `small` is `.button-small`.
 component Button inherits Rectangle {
@@ -163,7 +198,9 @@ component Button inherits Rectangle {
     in property <string> kind: "sun";
     in property <bool> small;
     in property <bool> enabled: true;
+    in property <bool> in-dialog;
     callback clicked();
+    forward-focus: keys;
     accessible-role: button;
     accessible-label: root.text;
     accessible-enabled: root.enabled;
@@ -186,6 +223,12 @@ component Button inherits Rectangle {
         vertical-alignment: center;
         accessible-role: none;
     }
+    keys := Keys {
+        usable: root.enabled;
+        in-dialog: root.in-dialog;
+        radius: root.border-radius;
+        pressed => { root.clicked(); }
+    }
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
@@ -193,8 +236,14 @@ component Button inherits Rectangle {
     }
 }
 
+/// A dialog's button.
+component DialogButton inherits Button {
+    in-dialog: true;
+}
+
 /// `.link-button`: underlined text.
 component LinkButton inherits Text {
+    in property <bool> in-dialog;
     callback clicked();
     accessible-role: button;
     accessible-label: root.text;
@@ -207,6 +256,10 @@ component LinkButton inherits Text {
         y: parent.height - 2px;
         height: 1px;
         background: Theme.ink;
+    }
+    Keys {
+        in-dialog: root.in-dialog;
+        pressed => { root.clicked(); }
     }
     TouchArea {
         mouse-cursor: pointer;
@@ -235,6 +288,11 @@ component BarButton inherits Rectangle {
         size: root.icon-size;
         weight: root.weight;
         stroke: root.stroke;
+    }
+    Keys {
+        gap: 0px;
+        radius: root.border-radius;
+        pressed => { root.clicked(); }
     }
     touch := TouchArea {
         mouse-cursor: pointer;
@@ -293,6 +351,7 @@ component SearchField inherits Rectangle {
     in property <string> placeholder;
     in-out property <string> text;
     callback edited(string);
+    forward-focus: input;
     height: 44px;
     border-width: 3px;
     border-color: Theme.ink;
@@ -337,6 +396,7 @@ component SearchField inherits Rectangle {
                 font-weight: 500;
                 vertical-alignment: center;
                 single-line: true;
+                enabled: !Dialogs.open;
                 accessible-label: root.placeholder;
                 edited => { root.edited(self.text); }
             }
@@ -347,8 +407,24 @@ component SearchField inherits Rectangle {
 /// The dialogs' scrim: covers the whole window, title bar included, so
 /// nothing behind it can be clicked.
 component Scrim inherits Rectangle {
+    /// Escape, while one of its buttons has the focus.
+    callback escaped();
+    /// A click beside the card.
+    callback backdrop();
     background: Theme.scrim;
-    TouchArea { }
+    TouchArea { clicked => { root.backdrop(); } }
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(e) => {
+            if e.text == Key.Escape {
+                root.escaped();
+                return accept;
+            }
+            reject
+        }
+        @children
+    }
 }
 
 /// `.close-prompt-card`: chalk, an ink border and a hard ink shadow below,
@@ -379,6 +455,7 @@ component Card inherits Rectangle {
         background: Theme.chalk;
         accessible-role: groupbox;
         accessible-label: root.title;
+        TouchArea { }
         body := VerticalLayout {
             padding: 21px; // 18px inside the 3px border
             spacing: 12px;
@@ -506,6 +583,11 @@ component Toggle inherits Rectangle {
         commands: root.live ? Icons.stop : Icons.play;
         size: root.glyph-size;
     }
+    Keys {
+        usable: root.enabled;
+        radius: root.border-radius;
+        pressed => { root.clicked(); }
+    }
     TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
@@ -587,6 +669,12 @@ component ProjectRow inherits Rectangle {
                 vertical-alignment: center;
                 accessible-role: none;
             }
+        }
+        Keys {
+            usable: root.enabled;
+            gap: 0px;
+            radius: 14px;
+            pressed => { root.clicked(); }
         }
         touch := TouchArea {
             enabled: root.enabled;
@@ -934,9 +1022,28 @@ export component AppWindow inherits Window {
     in property <string> backlog;
     /// A new version: ready to restart into, or available to download.
     in property <string> update-message;
-    in-out property <string> surface-message;
     in property <string> update-action;
     callback update-clicked();
+    callback update-dismiss();
+    /// Why the window came forward by itself, until dismissed: Electron's
+    /// `surface-banner`.
+    in-out property <string> surface-message;
+    /// The organisation tracks from another app: why, with the play buttons
+    /// and rows switched off.
+    in property <string> tracking-blocked;
+    /// A start was refused because a timer is already running: offer to swap.
+    in property <bool> switch-offer;
+    callback switch-clicked();
+    /// A question or an answer from the tray: a title, the detail, and one
+    /// button or two.
+    in property <string> ask-title;
+    in property <string> ask-message;
+    in property <string> ask-yes;
+    /// Empty: only the first button.
+    in property <string> ask-no;
+    /// The safe answer is "no": it has the focus.
+    in property <bool> ask-careful;
+    callback ask-answer(bool);
     /// Closing the window: minimise to the tray, or quit?
     in-out property <bool> close-prompt;
     /// "minimize", "quit" or "cancel", and whether to remember it.
@@ -973,6 +1080,10 @@ export component AppWindow inherits Window {
     property <bool> live: root.running && !root.paused;
     property <string> toggle-label: root.live ? "Stop timer" : root.paused ? "Resume timer" : "Start timer";
     property <bool> signed-in: root.view == "main";
+    property <bool> may-track: !root.busy && root.tracking-blocked == "";
+    property <bool> dialog-open: root.idle-prompt || root.reminder != "" || root.auto-started != "" || root.stopped-message != ""
+        || root.sign-out-warning != "" || root.draining || root.recovery-message != "" || root.close-prompt || root.ask-title != "";
+    changed dialog-open => { Dialogs.open = root.dialog-open; }
     property <string> today-text: root.today-total != "" ? root.today-total : "00:00:00";
 
     // --- The full window ------------------------------------------------
@@ -1083,12 +1194,18 @@ export component AppWindow inherits Window {
             if root.update-message != "": Inset {
                 Banner {
                     text: root.update-message;
-                    if root.update-action != "": BannerActions {
-                        Button {
+                    BannerActions {
+                        if root.update-action != "": Button {
                             text: root.update-action;
                             kind: "primary";
                             small: true;
                             clicked => { root.update-clicked(); }
+                        }
+                        Button {
+                            text: "Dismiss";
+                            kind: "ghost";
+                            small: true;
+                            clicked => { root.update-dismiss(); }
                         }
                     }
                 }
@@ -1377,8 +1494,23 @@ export component AppWindow inherits Window {
                 if root.notice != "": Inset {
                     Banner { text: root.notice; }
                 }
+                if root.tracking-blocked != "": Inset {
+                    Banner { text: root.tracking-blocked; }
+                }
                 if root.error != "": Inset {
                     ErrorText { text: root.error; }
+                }
+                if root.switch-offer: Inset {
+                    HorizontalLayout {
+                        alignment: start;
+                        Button {
+                            text: "Stop the other timer and start this one";
+                            kind: "secondary";
+                            small: true;
+                            enabled: !root.busy;
+                            clicked => { root.switch-clicked(); }
+                        }
+                    }
                 }
 
                 // The timer card, with its hard sun shadow.
@@ -1485,7 +1617,7 @@ export component AppWindow inherits Window {
                                     border-radius: 16px;
                                     live: root.live;
                                     label: root.toggle-label;
-                                    enabled: !root.busy;
+                                    enabled: root.may-track;
                                     clicked => { root.toggle-timer(); }
                                 }
                             }
@@ -1592,7 +1724,7 @@ export component AppWindow inherits Window {
                             project: project;
                             current: project.id == root.selected-project-id;
                             running: root.live && project.id == root.tracking-project-id;
-                            enabled: !root.busy;
+                            enabled: root.may-track;
                             clicked => { root.select-project(project.id); }
                         }
                     }
@@ -1715,6 +1847,7 @@ export component AppWindow inherits Window {
                 }
             }
             SearchField {
+                init => { self.focus(); }
                 placeholder: "Search tasks…";
                 edited(text) => { root.task-search(text); }
             }
@@ -1869,6 +2002,7 @@ export component AppWindow inherits Window {
                     glyph-size: 18px;
                     live: root.live;
                     label: root.toggle-label;
+                    enabled: root.may-track;
                     clicked => { root.toggle-timer(); }
                 }
             }
@@ -1930,12 +2064,20 @@ export component AppWindow inherits Window {
                     height: 22px;
                     accessible-role: button;
                     accessible-label: root.toggle-label;
-                    accessible-action-default => { root.toggle-timer(); }
+                    accessible-enabled: root.may-track;
+                    accessible-action-default => { if root.may-track { root.toggle-timer(); } }
+                    opacity: root.may-track ? 1 : 0.5;
                     Glyph {
                         commands: root.live ? Icons.stop : Icons.play;
                         size: 22px;
                     }
+                    Keys {
+                        usable: root.may-track;
+                        gap: 2px;
+                        pressed => { root.toggle-timer(); }
+                    }
                     TouchArea {
+                        enabled: root.may-track;
                         mouse-cursor: pointer;
                         clicked => { root.toggle-timer(); }
                     }
@@ -2041,13 +2183,13 @@ export component AppWindow inherits Window {
                     }
                 }
                 if root.error != "": ErrorText { text: root.error; horizontal-alignment: center; }
-                Button {
+                DialogButton {
                     text: "Discard idle time & resume";
                     kind: "primary";
                     enabled: !root.busy;
                     clicked => { root.idle-discard(); }
                 }
-                Button {
+                DialogButton {
                     text: "Keep it — I was working";
                     kind: "secondary";
                     enabled: !root.busy;
@@ -2057,6 +2199,7 @@ export component AppWindow inherits Window {
                     alignment: center;
                     padding-top: 12px;
                     LinkButton {
+                        in-dialog: true;
                         text: "Assign to another project…";
                         clicked => { root.idle-assign-toggle(); }
                     }
@@ -2103,16 +2246,16 @@ export component AppWindow inherits Window {
             title: "You’re not tracking time";
             CardText { text: root.reminder; centred: true; }
             CardActions {
-                if root.reminder-can-keep: Button {
+                if root.reminder-can-keep: DialogButton {
                     text: "I was working, keep that time";
                     clicked => { root.reminder-keep(); }
                 }
-                if root.reminder-can-start: Button {
+                if root.reminder-can-start: DialogButton {
                     text: "Start timer";
                     kind: root.reminder-can-keep ? "ghost" : "sun";
                     clicked => { root.reminder-start(); }
                 }
-                Button {
+                DialogButton {
                     text: "Not now";
                     kind: "ghost";
                     clicked => { root.reminder-dismiss(); }
@@ -2131,13 +2274,14 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 padding-top: 4px;
                 spacing: 8px;
-                Button {
+                DialogButton {
                     text: "Stop timer";
                     kind: "secondary";
                     clicked => { root.auto-start-stop(); }
                 }
-                Button {
+                DialogButton {
                     text: "OK";
+                    init => { self.focus(); }
                     clicked => { root.auto-start-ok(); }
                 }
             }
@@ -2150,12 +2294,14 @@ export component AppWindow inherits Window {
             title: root.stopped-title;
             CardText { text: root.stopped-message; centred: true; }
             CardActions {
-                if root.stopped-resume: Button {
+                if root.stopped-resume: DialogButton {
                     text: "Resume timer";
+                    init => { self.focus(); }
                     clicked => { root.stopped-resume-clicked(); }
                 }
-                Button {
+                DialogButton {
                     text: root.stopped-action;
+                    init => { if !root.stopped-resume { self.focus(); } }
                     kind: root.stopped-resume ? "ghost" : "sun";
                     clicked => { root.stopped-ok(); }
                 }
@@ -2168,11 +2314,12 @@ export component AppWindow inherits Window {
             title: "Not everything has been sent yet";
             CardText { text: root.sign-out-warning; }
             CardActions {
-                Button {
+                DialogButton {
                     text: "Stay signed in";
+                    init => { self.focus(); }
                     clicked => { root.cancel-sign-out(); }
                 }
-                Button {
+                DialogButton {
                     text: "Sign out anyway";
                     kind: "secondary";
                     clicked => { root.confirm-sign-out(); }
@@ -2206,8 +2353,9 @@ export component AppWindow inherits Window {
                 text: "Closing in " + root.drain-seconds-left + "…";
             }
             CardActions {
-                Button {
+                DialogButton {
                     text: "Close";
+                    init => { self.focus(); }
                     clicked => { root.drain-close(); }
                 }
             }
@@ -2219,11 +2367,12 @@ export component AppWindow inherits Window {
             title: root.recovery-title;
             CardText { text: root.recovery-message; }
             CardActions {
-                Button {
+                DialogButton {
                     text: "Yes, keep tracking";
+                    init => { self.focus(); }
                     clicked => { root.recovery-keep(); }
                 }
-                Button {
+                DialogButton {
                     text: "No, stop it there";
                     kind: "quiet";
                     clicked => { root.recovery-end(); }
@@ -2232,22 +2381,48 @@ export component AppWindow inherits Window {
         }
     }
 
+    // From the tray: "Sign out of Hi Day?", and what a check for updates found.
+    if root.ask-title != "": Scrim {
+        escaped => { root.ask-answer(false); }
+        Card {
+            title: root.ask-title;
+            CardText { text: root.ask-message; }
+            CardActions {
+                DialogButton {
+                    text: root.ask-yes;
+                    init => { if !root.ask-careful { self.focus(); } }
+                    kind: root.ask-careful ? "secondary" : "sun";
+                    clicked => { root.ask-answer(true); }
+                }
+                if root.ask-no != "": DialogButton {
+                    text: root.ask-no;
+                    init => { if root.ask-careful { self.focus(); } }
+                    kind: root.ask-careful ? "sun" : "ghost";
+                    clicked => { root.ask-answer(false); }
+                }
+            }
+        }
+    }
+
     if root.close-prompt: Scrim {
+        escaped => { root.close-answer("cancel", false); }
+        backdrop => { root.close-answer("cancel", false); }
         Card {
             title: "Quit Hi Day?";
             CardText { text: "Quitting stops your timer. Minimise to keep tracking from the tray."; }
             remember := Remember { text: "Remember my choice"; }
             CardActions {
-                Button {
+                DialogButton {
                     text: "Minimise to tray";
+                    init => { self.focus(); }
                     clicked => { root.close-answer("minimize", remember.checked); }
                 }
-                Button {
+                DialogButton {
                     text: "Quit";
                     kind: "secondary";
                     clicked => { root.close-answer("quit", remember.checked); }
                 }
-                Button {
+                DialogButton {
                     text: "Cancel";
                     kind: "ghost";
                     clicked => { root.close-answer("cancel", false); }

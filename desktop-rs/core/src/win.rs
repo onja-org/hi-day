@@ -496,6 +496,98 @@ pub fn register_app_id() {
     }
 }
 
+// --- hiday:// links ------------------------------------------------------------------
+
+const LINK_KEY: &str = r"Software\Classes\hiday";
+const LINK_COMMAND_KEY: &str = r"Software\Classes\hiday\shell\open\command";
+
+/// The program a registered command runs, quoted or not.
+fn command_program(command: &str) -> &str {
+    match command.strip_prefix('"') {
+        Some(quoted) => quoted.split('"').next().unwrap_or_default(),
+        None => command.split(" \"").next().unwrap_or(command).trim(),
+    }
+}
+
+fn read_user_string(key: &str) -> Option<String> {
+    let key = wide(key);
+    let mut buf = [0u16; 1024];
+    let mut size = std::mem::size_of_val(&buf) as u32;
+    // SAFETY: a buffer and its size in bytes; the key's default value.
+    let status = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), std::ptr::null(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut size)
+    };
+    (status == 0).then(|| from_wide(&buf))
+}
+
+/// Points `hiday://` at `exe`, unless another program that's still there has
+/// it: Electron writes this same key at every start, and keeps it.
+pub fn claim_link_scheme(exe: &std::path::Path) -> std::io::Result<()> {
+    let wanted = format!("\"{}\" \"%1\"", exe.display());
+    let current = read_user_string(LINK_COMMAND_KEY);
+    if current.as_deref() == Some(wanted.as_str()) {
+        return Ok(());
+    }
+    if let Some(other) = current.as_deref().map(command_program) {
+        let other = std::path::Path::new(other);
+        if other != exe && other.exists() {
+            return Ok(());
+        }
+    }
+    let set = |key: &str, name: Option<&str>, value: &str| {
+        let (key, name, data) = (wide(key), name.map(wide), wide(value));
+        // SAFETY: NUL-terminated UTF-16; the size counts the NUL in bytes.
+        let status = unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr()),
+                REG_SZ,
+                data.as_ptr().cast(),
+                (data.len() * 2) as u32,
+            )
+        };
+        if status == 0 { Ok(()) } else { Err(std::io::Error::from_raw_os_error(status as i32)) }
+    };
+    set(LINK_KEY, None, "URL:Hi Day")?;
+    set(LINK_KEY, Some("URL Protocol"), "")?;
+    set(LINK_COMMAND_KEY, None, &wanted)
+}
+
+// --- The taskbar button --------------------------------------------------------------
+
+/// The recording dot on the taskbar button while tracking (16×16
+/// RGBA), or nothing: Electron's `setOverlayIcon`. The window's own thread.
+pub fn set_overlay_icon(hwnd: isize, rgba: Option<&[u8]>, description: &str) -> Result<(), String> {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::HWND as Hwnd;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList};
+    use windows::Win32::UI::WindowsAndMessaging::{CreateIcon, DestroyIcon, HICON};
+    // winit has COM initialised on this thread (drag and drop, or its
+    // absence, aside: CoCreateInstance then says so, and there's no dot).
+    // SAFETY: a live window handle and bytes that outlive the call; the
+    // taskbar copies the icon, so it's destroyed straight after.
+    unsafe {
+        let taskbar: ITaskbarList3 = CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER).map_err(|e| e.to_string())?;
+        taskbar.HrInit().map_err(|e| e.to_string())?;
+        let icon = match rgba {
+            Some(rgba) if rgba.len() == 16 * 16 * 4 => {
+                let bgra: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
+                // One bit per pixel; the alpha channel is what counts.
+                let mask = [0u8; 16 * 16 / 8];
+                CreateIcon(None, 16, 16, 1, 32, mask.as_ptr(), bgra.as_ptr()).map_err(|e| e.to_string())?
+            }
+            _ => HICON::default(),
+        };
+        let set = taskbar.SetOverlayIcon(Hwnd(hwnd as *mut _), icon, &HSTRING::from(description));
+        if !icon.is_invalid() {
+            let _ = DestroyIcon(icon);
+        }
+        set.map_err(|e| e.to_string())
+    }
+}
+
 // --- Logs ---------------------------------------------------------------------------
 
 /// A windowed program has no console: point standard error at `file`, so
@@ -523,6 +615,12 @@ mod tests {
         // A Rust test binary has no version resource: no description.
         assert_eq!(super::file_description(&exe.to_string_lossy()), None);
         assert_eq!(super::basename(r"C:\Program Files\Google\Chrome\Application\chrome.exe"), "chrome.exe");
+    }
+
+    #[test]
+    fn reads_the_program_out_of_a_link_command() {
+        assert_eq!(super::command_program(r#""C:\Users\a b\Hi Day\Hi Day.exe" "%1""#), r"C:\Users\a b\Hi Day\Hi Day.exe");
+        assert_eq!(super::command_program(r#"C:\hiday.exe "%1""#), r"C:\hiday.exe");
     }
 
     #[test]

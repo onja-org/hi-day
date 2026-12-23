@@ -37,9 +37,24 @@ pub fn monitor_setup_key(monitors: &[Monitor]) -> String {
     format!("monitors:{}", parts.join("+"))
 }
 
-/// Off GNOME there's no monitor list to read (Electron falls back to its
-/// own screen names and sizes, which this agent doesn't have): one setup,
-/// under a key of its own, so it never stands for a GNOME one.
+/// The setup by screen names and sizes, off GNOME: Electron's
+/// `screenSetupKey`, with the compositor's names. The port is part of the
+/// name, as nothing here gives a serial to tell two alike apart by.
+#[cfg(target_os = "linux")]
+pub fn output_setup_key(outputs: &[crate::wayland::Output]) -> String {
+    let mut parts: Vec<String> = outputs
+        .iter()
+        .map(|o| {
+            let label = [&o.make, &o.model, &o.name].into_iter().map(|p| p.trim()).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ");
+            format!("{}:{}x{}", if label.is_empty() { "unnamed" } else { &label }, o.width, o.height)
+        })
+        .collect();
+    parts.sort();
+    format!("screens:{}", parts.join("+"))
+}
+
+/// Where neither GNOME nor the compositor lists the screens: one setup,
+/// under a key of its own, so it never stands for a real one.
 pub const UNKNOWN_SETUP: &str = "default";
 
 /// The key for the screens shown now.
@@ -47,7 +62,10 @@ pub const UNKNOWN_SETUP: &str = "default";
 pub fn current_setup_key() -> String {
     match gnome_monitors() {
         Some(monitors) if !monitors.is_empty() => monitor_setup_key(&monitors),
-        _ => UNKNOWN_SETUP.to_owned(),
+        _ => match crate::wayland::outputs() {
+            Some(outputs) if !outputs.is_empty() => output_setup_key(&outputs),
+            _ => UNKNOWN_SETUP.to_owned(),
+        },
     }
 }
 
@@ -92,10 +110,22 @@ pub fn gnome_monitors() -> Option<Vec<Monitor>> {
 
 /// Calls `on_change` each time GNOME's monitors change (plugged, unplugged,
 /// the lid closed), on a thread of its own, for as long as the session bus
-/// is there. Nothing off GNOME.
+/// is there. Off GNOME nothing says so on the bus: the screens are looked at
+/// every 15 s, as often as Electron asks about its banner.
 #[cfg(target_os = "linux")]
 pub fn watch_monitor_changes(on_change: impl Fn() + Send + 'static) {
     std::thread::spawn(move || {
+        if gnome_monitors().is_none() {
+            let mut last = current_setup_key();
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(15));
+                let now = current_setup_key();
+                if now != last {
+                    last = now;
+                    on_change();
+                }
+            }
+        }
         let Ok(bus) = zbus::blocking::Connection::session() else { return };
         let Ok(rule) = zbus::MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)

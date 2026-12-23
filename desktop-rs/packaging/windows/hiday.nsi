@@ -82,6 +82,11 @@ Section "Uninstall"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${KEY}"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${KEY}"
   DeleteRegKey HKCU "Software\Classes\AppUserModelId\${KEY}"
+  ; hiday:// links, only where they're this copy's: Electron writes the
+  ; same key, and its link must outlive the preview.
+  ReadRegStr $0 HKCU "Software\Classes\hiday\shell\open\command" ""
+  StrCmp $0 '"$INSTDIR\hiday.exe" "%1"' 0 +2
+    DeleteRegKey HKCU "Software\Classes\hiday"
   ; The person's data (signed-in session, unsent records) stays in
   ; %APPDATA%\hiday, as uninstalling Electron's app leaves its own.
 SectionEnd

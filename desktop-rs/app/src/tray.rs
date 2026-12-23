@@ -112,6 +112,7 @@ pub fn menu(st: &TrayState) -> Vec<Entry> {
         });
     }
     menu.push(Entry::Submenu { label: "Preferences".into(), items: preferences });
+    menu.push(item("Check for updates…", TrayCommand::CheckForUpdates));
     menu.push(item("About Hi Day", TrayCommand::About));
     menu.push(Entry::Separator);
     menu.push(item("Quit", TrayCommand::Quit));
@@ -120,7 +121,7 @@ pub fn menu(st: &TrayState) -> Vec<Entry> {
 
 /// Electron's recording indicator: the PNG it ships for each state, as
 /// RGBA at `size`. `None` only if the bundled PNG won't decode.
-fn indicator_rgba(recording: bool, size: u32) -> Option<Vec<u8>> {
+pub(crate) fn indicator_rgba(recording: bool, size: u32) -> Option<Vec<u8>> {
     let png: &[u8] = if recording { include_bytes!("../assets/icon-recording.png") } else { include_bytes!("../assets/icon-idle.png") };
     let image = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?;
     Some(image.resize_exact(size, size, image::imageops::FilterType::Lanczos3).to_rgba8().into_raw())

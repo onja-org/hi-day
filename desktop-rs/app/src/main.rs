@@ -28,6 +28,8 @@ slint::include_modules!();
 #[cfg(target_os = "macos")]
 mod mac_notify;
 mod tray;
+#[cfg(test)]
+mod ui_tests;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Same cadence and patience as the Electron renderer's pairing poll.
@@ -36,7 +38,8 @@ const PAIRING_POLL_MAX_ATTEMPTS: u32 = 210;
 /// How long a just-opened task panel ignores clicks: a double-click's span.
 const TASK_PANEL_SETTLE: Duration = Duration::from_millis(400);
 /// Picks up a timer started or stopped elsewhere, and replays offline actions.
-const STATUS_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+/// Every 15 s, as the Electron renderer's STATUS_POLL_INTERVAL_MS.
+const STATUS_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 /// As the Electron renderer's `IDLE_POLL_INTERVAL_MS`; overridable for tests.
 fn idle_poll_interval() -> Duration {
     hiday_core::dev_env("HIDAY_IDLE_POLL_MS")
@@ -63,6 +66,7 @@ pub enum TrayCommand {
     SignOut,
     /// A page of the web app, by path.
     OpenWeb(&'static str),
+    CheckForUpdates,
     About,
     Quit,
 }
@@ -106,6 +110,7 @@ static TRAY: Mutex<Option<tray::Tray>> = Mutex::new(None);
 /// Rebuilds the tray menu from where things stand: on sign-in and out, a
 /// timer action, a status refresh and a settings change.
 fn refresh_tray() {
+    show_tracking_badge(false);
     {
         let Some(handle) = TRAY.lock().unwrap_or_else(|e| e.into_inner()).as_ref().cloned() else { return };
         let signed_in = tracker().is_some();
@@ -135,6 +140,36 @@ fn refresh_tray() {
         }
         *last = Some(state.clone());
         handle.update(state);
+    }
+}
+
+/// Tracking, shown where a hidden window still has a presence: "●" on the
+/// Dock icon on macOS, the recording dot on the taskbar button on Windows.
+/// `again` when Windows may have made a new button.
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn show_tracking_badge(again: bool) {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let tracking = with_state(|s| s.running.is_some());
+        if with_state(|s| std::mem::replace(&mut s.badge_shown, tracking)) == tracking && !again {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        hiday_core::mac::set_dock_badge(tracking);
+        #[cfg(windows)]
+        {
+            use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            use slint::winit_030::WinitWindowAccessor;
+            let hwnd = window().window().with_winit_window(|w| match w.window_handle().map(|h| h.as_raw()) {
+                Ok(RawWindowHandle::Win32(handle)) => Some(handle.hwnd.get()),
+                _ => None,
+            });
+            let Some(Some(hwnd)) = hwnd else { return };
+            let icon = if tracking { tray::indicator_rgba(true, 16) } else { None };
+            if let Err(e) = hiday_core::win::set_overlay_icon(hwnd, icon.as_deref(), tray::tooltip(tracking)) {
+                eprintln!("taskbar icon: {e}");
+            }
+        }
     }
 }
 
@@ -224,8 +259,19 @@ struct State {
     backlog_shown: String,
     /// Whether the timer was running at the last render, to notice it stop.
     was_running: bool,
-    /// Where a package install gets the next version.
-    update_link: Option<String>,
+    /// The update banner dismissed, by its key: not shown again for that step.
+    update_dismissed: String,
+    /// What the Dock or taskbar badge last showed.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    badge_shown: bool,
+    /// What a start refused for a timer already running was for: the
+    /// project and task the offer to swap would start.
+    switch_offer: Option<(Option<String>, Option<String>)>,
+    /// What the card from the tray is asking.
+    ask: Option<Ask>,
+    /// The permission the card is about (macOS).
+    #[cfg(target_os = "macos")]
+    mac_permission: Option<MacPermission>,
     /// The work-time limit stop last shown, so it's said once.
     limit_shown: Option<String>,
     /// A timer a crash left running, waiting for the person's answer.
@@ -292,10 +338,85 @@ fn show_tracking_error(message: impl Into<SharedString>) {
     }
 }
 
-/// Clears a passing error. A standing block (the organisation tracks from
-/// mobile only) isn't passing: it stays until the setting changes back.
+/// Clears a passing error, and the offer to swap timers that came with it.
 fn clear_error() {
-    window().set_error(with_state(|s| s.blocked).unwrap_or("").into());
+    with_state(|s| s.switch_offer = None);
+    let w = window();
+    w.set_switch_offer(false);
+    w.set_error("".into());
+}
+
+/// The organisation refused the start (403): a work-time limit, a day it
+/// doesn't track, an app it doesn't allow. A rule, not a fault, so a dialog
+/// rather than the red line above the timer, which is easy to miss while
+/// looking at the play button, and which the next refresh would clear.
+fn show_start_refused(message: &str) {
+    const TITLE: &str = "Timer could not be started";
+    let w = window();
+    w.set_stopped_action("Dismiss".into());
+    w.set_stopped_resume(false);
+    w.set_stopped_title(TITLE.into());
+    w.set_stopped_message(message.into());
+    set_mode("full");
+    get_attention(TITLE, message);
+}
+
+/// What the card from the tray asks, for its first button.
+#[derive(Clone, Copy, PartialEq)]
+enum Ask {
+    SignOut,
+    /// Only says something.
+    Nothing,
+    RestartToUpdate,
+    OpenUpdateLink,
+}
+
+/// Asks (or just says) something in the window, which comes forward: it was
+/// asked for from the tray. An empty `no` leaves one button.
+fn ask(what: Ask, title: &str, message: &str, yes: &str, no: &str) {
+    let w = window();
+    // Quitting has the window, and there's no answering over it.
+    if with_state(|s| s.quitting) {
+        return;
+    }
+    // Empty first: the same question again is a new card, with the focus.
+    w.set_ask_title("".into());
+    w.set_ask_message(message.into());
+    w.set_ask_yes(yes.into());
+    w.set_ask_no(no.into());
+    w.set_ask_careful(what == Ask::SignOut);
+    w.set_ask_title(title.into());
+    with_state(|s| s.ask = Some(what));
+    show_window();
+}
+
+fn answer_ask(yes: bool) {
+    window().set_ask_title("".into());
+    let Some(what) = with_state(|s| s.ask.take()) else { return };
+    if !yes {
+        return;
+    }
+    match what {
+        Ask::SignOut => sign_out(),
+        Ask::Nothing => {}
+        Ask::RestartToUpdate => restart_to_update(),
+        Ask::OpenUpdateLink => open_update_link(),
+    }
+}
+
+/// The tray's "Sign out…" asks first: a menu item is easily hit by mistake,
+/// and undoing it means approving this device in the browser again.
+fn ask_to_sign_out() {
+    if tracker().is_none() {
+        return show_window();
+    }
+    let running = with_state(|s| s.running.as_ref().is_some_and(|r| !r.is_paused()));
+    let detail = if running {
+        "Your timer will be paused, and signing back in means approving this device in your browser again."
+    } else {
+        "Signing back in means approving this device in your browser again."
+    };
+    ask(Ask::SignOut, "Sign out of Hi Day?", detail, "Sign out", "Cancel");
 }
 
 /// Hi Day ended the timer the person didn't stop: said until dismissed,
@@ -357,9 +478,12 @@ fn show_login(error: &str) {
         s.projects_on = None;
         s.project_query.clear();
         s.last_synced = None;
+        s.ask = None;
     });
     let w = window();
     w.set_busy(false);
+    w.set_ask_title("".into());
+    w.set_tracking_blocked("".into());
     w.set_account_menu(false);
     w.set_project_query("".into());
     w.set_project_count(-1);
@@ -371,6 +495,7 @@ fn show_login(error: &str) {
     w.set_notice("".into());
     w.set_auto_started("".into());
     w.set_capture_paused(false);
+    clear_error();
     w.set_error(error.into());
     render_server(true);
     w.set_view("login".into());
@@ -490,6 +615,8 @@ fn apply_capture_settings(settings: &CaptureSettings, source: SettingsSource) {
     let was = with_state(|s| std::mem::replace(&mut s.blocked, notice));
     if was != notice {
         clear_error();
+        // Says why, neutrally, and switches the play buttons and rows off.
+        window().set_tracking_blocked(notice.unwrap_or_default().into());
         // A block cached from an earlier run shows again, but its stop was
         // recorded and announced back then.
         if notice.is_some() && source == SettingsSource::Server {
@@ -658,7 +785,11 @@ fn apply_status(status: Status, now_ms: i64, last_project: Option<(String, Optio
         with_state(|s| s.last_synced = Some(Instant::now()));
     }
     render_sync();
-    clear_error();
+    // The offer to swap stands for as long as the other timer runs: a
+    // refresh a second later mustn't take the button from under the pointer.
+    if status.running.is_none() || with_state(|s| s.switch_offer.is_none()) {
+        clear_error();
+    }
     // Offline the server's clock is unknown: ours, offset as last seen, is the best guess.
     let now = status.server_now.unwrap_or_else(|| idle::iso_from_ms(now_ms));
     let running = RunningTimer::from_current(&CurrentTimer { entry: status.running, now, limit_reached: None });
@@ -710,7 +841,7 @@ fn auto_start_if_due() {
             // Asked first, checked after: the occasion is spent either way,
             // and a question may have come up meanwhile.
             let w = window();
-            let busy = with_state(|s| s.running.is_some() || s.hold.is_some()) || w.get_idle_prompt() || w.get_task_panel() || w.get_sign_out_warning() != "";
+            let busy = with_state(|s| s.running.is_some() || s.hold.is_some()) || w.get_idle_prompt() || w.get_task_panel() || w.get_sign_out_warning() != "" || w.get_ask_title() != "";
             if due {
                 hiday_core::timer_log::write("auto-start", serde_json::json!({ "started": !busy }));
             }
@@ -1120,7 +1251,7 @@ fn choose_task(task_id: String) {
     let running = with_state(|s| s.running.as_ref().map(|r| (r.entry.project_id.clone(), r.entry.task_id.clone())));
     match running {
         Some((Some(p), current)) if p == project_id && current != task_id => {
-            run_timer_action(TimerAction::Switch { project_id, task_id }, Origin::Row);
+            run_timer_action(TimerAction::Switch { project_id: Some(project_id), task_id }, Origin::Row);
         }
         Some(_) => {}
         None => {
@@ -1462,7 +1593,7 @@ enum TimerAction {
     Start { project_id: Option<String>, task_id: Option<String> },
     /// Another project or task while one runs: one request ends it and
     /// starts this.
-    Switch { project_id: String, task_id: Option<String> },
+    Switch { project_id: Option<String>, task_id: Option<String> },
 }
 
 /// The play button (and the tray's): stop what runs, or start the project
@@ -1470,8 +1601,7 @@ enum TimerAction {
 fn toggle_timer(origin: Origin) {
     if tracker().is_none() {
         // Nothing to start before signing in: bring the window up instead.
-        let _ = window().show();
-        return;
+        return show_window();
     }
     if with_state(|s| s.running.is_some()) {
         return run_timer_action(TimerAction::Stop, origin);
@@ -1493,7 +1623,7 @@ fn toggle_timer(origin: Origin) {
         Some((project_id, task_id)) => run_timer_action(TimerAction::Start { project_id: Some(project_id), task_id }, origin),
         None if origin == Origin::Auto => notify("Your timer did not start automatically. No projects are available to track time against."),
         None => {
-            let _ = window().show();
+            show_window();
             show_error("No projects are available to track time against.");
         }
     }
@@ -1508,7 +1638,7 @@ fn select_project(project_id: String) {
     with_state(|s| s.pending_task = None);
     let action = match running {
         Some(current) if current == project_id => TimerAction::Stop,
-        Some(_) => TimerAction::Switch { project_id, task_id: None },
+        Some(_) => TimerAction::Switch { project_id: Some(project_id), task_id: None },
         None => TimerAction::Start { project_id: Some(project_id), task_id: None },
     };
     run_timer_action(action, Origin::Row);
@@ -1520,7 +1650,7 @@ fn run_timer_action(action: TimerAction, origin: Origin) {
         let kind = match &action {
             TimerAction::Stop => "stop".to_owned(),
             TimerAction::Start { project_id, .. } => format!("start {project_id:?}"),
-            TimerAction::Switch { project_id, task_id } => format!("switch {project_id} {task_id:?}"),
+            TimerAction::Switch { project_id, task_id } => format!("switch {project_id:?} {task_id:?}"),
         };
         let from = match origin {
             Origin::Button => "",
@@ -1534,12 +1664,20 @@ fn run_timer_action(action: TimerAction, origin: Origin) {
         if origin == Origin::Auto {
             notify(&format!("Your timer did not start automatically. {blocked}"));
         } else {
-            show_tracking_error(blocked);
+            // The window's banner already says why; this is for someone
+            // pressing play in the tray.
+            set_mode("full");
+            get_attention("Hi Day couldn't do that", blocked);
         }
         return;
     }
     // Starting by hand answers a waiting idle question: the stretch goes uncounted.
     let had_hold = with_state(|s| s.hold.is_some());
+    // What a refused start was for, should a timer turn out to run elsewhere.
+    let wanted = match &action {
+        TimerAction::Start { project_id, task_id } => Some((project_id.clone(), task_id.clone())),
+        _ => None,
+    };
     let w = window();
     w.set_busy(true);
     with_tracker(
@@ -1547,7 +1685,7 @@ fn run_timer_action(action: TimerAction, origin: Origin) {
             let result = match &action {
                 TimerAction::Stop => t.stop(),
                 TimerAction::Start { project_id, task_id } => t.start(project_id.as_deref(), task_id.as_deref(), None),
-                TimerAction::Switch { project_id, task_id } => t.switch_to(Some(project_id), task_id.as_deref()),
+                TimerAction::Switch { project_id, task_id } => t.switch_to(project_id.as_deref(), task_id.as_deref()),
             };
             (result, t.now_ms(), t.queued(), t.last_project())
         },
@@ -1610,10 +1748,27 @@ fn run_timer_action(action: TimerAction, origin: Origin) {
                     notify(&format!("Your timer did not start automatically. {}", err.message()));
                 }
                 Err(err @ ApiError::Unauthorized(_)) => handle_api_error(err),
-                Err(err) => show_tracking_error(err.message().to_owned()),
+                Err(ApiError::Http { status: 403, message, .. }) if !is_stop => show_start_refused(&message),
+                Err(err) => {
+                    clear_error();
+                    show_tracking_error(err.message().to_owned());
+                    // The server has one open that this window doesn't know
+                    // of: offer to end it and start this in one go.
+                    if let (Some(wanted), ApiError::Http { already_running: true, .. }) = (wanted, &err) {
+                        with_state(|s| s.switch_offer = Some(wanted));
+                        w.set_switch_offer(true);
+                    }
+                }
             }
         },
     );
+}
+
+/// "Stop the other timer and start this one": one request that does both.
+fn take_switch_offer() {
+    let Some((project_id, task_id)) = with_state(|s| s.switch_offer.take()) else { return };
+    window().set_switch_offer(false);
+    run_timer_action(TimerAction::Switch { project_id, task_id }, Origin::Row);
 }
 
 /// Sign out: send what's waiting first; if some of it can't go, say what
@@ -1644,17 +1799,25 @@ fn sign_out() {
     );
 }
 
-/// macOS: the permission capture is missing, as Electron's two banners —
-/// Screen Recording (window titles, screenshots) first, then Accessibility
-/// (only Firefox's address bar needs it). Checked every 15 s and on every
-/// settings change; neither check ever prompts.
+/// macOS: a permission capture needs and lacks.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, PartialEq)]
+enum MacPermission {
+    ScreenRecording,
+    Accessibility,
+}
+
+/// macOS: the permission capture is missing, as Electron's banners — Screen
+/// Recording (window titles, screenshots) first, then Accessibility, for the
+/// keystroke and click counts of everyone whose activity is recorded, or for
+/// Firefox's address bar alone. Checked every 15 s and on every settings
+/// change; neither check ever prompts.
 #[cfg(target_os = "macos")]
 fn refresh_mac_permissions() {
     use hiday_core::capture::AppUrlTracking;
     use hiday_core::mac;
-    let w = window();
     let settings = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|a| a.settings());
-    let card: Option<(String, String, &str)> = settings.filter(|_| tracker().is_some()).and_then(|s| {
+    let card: Option<(MacPermission, &str, &str)> = settings.filter(|_| tracker().is_some()).and_then(|s| {
         if (s.tracks_apps() || s.screenshots_enabled) && !mac::screen_recording_granted() {
             let title = if s.tracks_apps() {
                 "Window title tracking is off — needs Screen Recording access."
@@ -1662,36 +1825,54 @@ fn refresh_mac_permissions() {
                 "Screenshots are off — needs Screen Recording access."
             };
             return Some((
-                title.to_owned(),
-                "Allow Hi Day under System Settings → Privacy & Security → Screen Recording, then quit and reopen Hi Day.".to_owned(),
-                "Grant Access",
+                MacPermission::ScreenRecording,
+                title,
+                "Allow Hi Day under System Settings → Privacy & Security → Screen Recording, then quit and reopen Hi Day.",
+            ));
+        }
+        if mac::accessibility_trusted() {
+            return None;
+        }
+        if s.activity_tracking_enabled {
+            return Some((
+                MacPermission::Accessibility,
+                "Let Hi Day count keystrokes and clicks",
+                "Keystroke, click and mouse-movement counts show as \"not available\" until you allow Hi Day in System Settings → Privacy & Security → Accessibility. Your activity % is recorded either way.",
             ));
         }
         let firefox = ["/Applications/Firefox.app"].iter().map(std::path::PathBuf::from)
             .chain(std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("Applications/Firefox.app")))
             .any(|p| p.exists());
-        if s.app_url_tracking == AppUrlTracking::AppsUrls && firefox && !mac::accessibility_trusted() {
-            return Some((
-                "Let Hi Day read Firefox's address bar".to_owned(),
-                "Firefox will still show up in your activity, but without the specific page — just \"Firefox\" — until you allow this in System Settings → Privacy & Security → Accessibility.".to_owned(),
-                "",
-            ));
-        }
-        None
+        (s.app_url_tracking == AppUrlTracking::AppsUrls && firefox).then_some((
+            MacPermission::Accessibility,
+            "Let Hi Day read Firefox's address bar",
+            "Firefox will still show up in your activity, but without the specific page — just \"Firefox\" — until you allow this in System Settings → Privacy & Security → Accessibility.",
+        ))
     });
-    let (title, body, grant) = card.unwrap_or_default();
+    with_state(|s| s.mac_permission = card.map(|c| c.0));
+    let (title, body) = card.map(|(_, title, body)| (title, body)).unwrap_or_default();
+    let w = window();
     w.set_permission_title(title.into());
     w.set_permission_body(body.into());
-    w.set_permission_grant_label(grant.into());
+    w.set_permission_grant_label(if card.is_some() { "Grant Access" } else { "" }.into());
 }
 
-/// "Grant Access": the system's Screen Recording dialog (only the first
-/// time — after that macOS sends people to System Settings), then a check
-/// every 2.5 s for 30 s, as Electron's banner does.
+/// "Grant Access": the system's own dialog, which also puts Hi Day in the
+/// list to switch on (Screen Recording's comes only the first time — after
+/// that macOS sends people to System Settings), then a check every 2.5 s for
+/// 30 s, as Electron's banner does.
 #[cfg(target_os = "macos")]
 fn grant_mac_permission() {
-    if !hiday_core::mac::request_screen_recording() {
-        open_mac_privacy_settings();
+    match with_state(|s| s.mac_permission) {
+        Some(MacPermission::ScreenRecording) => {
+            if !hiday_core::mac::request_screen_recording() {
+                open_mac_privacy_settings();
+            }
+        }
+        Some(MacPermission::Accessibility) => {
+            hiday_core::mac::request_accessibility();
+        }
+        None => return,
     }
     let ticks = std::rc::Rc::new(std::cell::Cell::new(0));
     let timer = std::rc::Rc::new(slint::Timer::default());
@@ -1708,7 +1889,7 @@ fn grant_mac_permission() {
 
 #[cfg(target_os = "macos")]
 fn open_mac_privacy_settings() {
-    let pane = if window().get_permission_grant_label().is_empty() { "accessibility" } else { "screenRecording" };
+    let pane = if with_state(|s| s.mac_permission) == Some(MacPermission::ScreenRecording) { "screenRecording" } else { "accessibility" };
     if let Err(e) = open::that_detached(hiday_core::mac::privacy_settings_url(pane)) {
         show_error(format!("Could not open System Settings: {e}"));
     }
@@ -2014,6 +2195,7 @@ fn a_dialog_is_open() -> bool {
         || w.get_draining()
         || w.get_recovery_message() != ""
         || w.get_close_prompt()
+        || w.get_ask_title() != ""
 }
 
 /// The one place that knows how to get someone's attention (Electron's
@@ -2080,7 +2262,9 @@ fn request_attention() {
                 return;
             }
             if !w.has_focus() {
-                w.request_user_attention(Some(UserAttentionType::Informational));
+                // Windows: flash until it's focused, not a few times.
+                let kind = if cfg!(windows) { UserAttentionType::Critical } else { UserAttentionType::Informational };
+                w.request_user_attention(Some(kind));
             }
         });
     });
@@ -2120,7 +2304,7 @@ fn window_has_focus() -> bool {
 }
 
 /// "Screenshot capture has been enabled by your admin": its grant card is
-/// in the window.
+/// in the window, with a line saying why the window is there at all.
 fn surface_screenshots_enabled() {
     get_attention_announcing("Screenshot capture enabled", "Screenshot capture has been enabled by your admin.");
 }
@@ -2130,6 +2314,7 @@ fn surface_screenshots_enabled() {
 fn show_window() {
     set_mode("full");
     let w = window();
+    let was_hidden = !w.window().is_visible() || with_state(|s| s.minimised);
     // winit's un-minimise is a no-op on Wayland (the protocol has no such
     // request), so a window minimised from the title bar comes back by
     // being hidden and shown: a fresh map is never minimised.
@@ -2138,7 +2323,10 @@ fn show_window() {
     }
     let _ = w.show();
     w.window().set_minimized(false);
-    raise_soon();
+    raise_soon(10);
+    if was_hidden {
+        show_tracking_badge(true);
+    }
 }
 
 /// Opening Hi Day again, from the tray or a second launch. Closing only
@@ -2147,10 +2335,16 @@ fn show_window() {
 /// never reported leaves its question on disk, and this is what they do
 /// next) — Electron's `window:reopened`.
 fn reopen_window() {
-    let was_hidden = !window().window().is_visible();
+    let was_hidden = !window().window().is_visible() || with_state(|s| s.minimised);
     eprintln!("window: reopened{}", if was_hidden { " from hidden: reading the day afresh" } else { "" });
     show_window();
-    if was_hidden {
+    if !was_hidden || tracker().is_none() || with_state(|s| s.quitting) {
+        return;
+    }
+    // A question already on screen is answered there, not settled again.
+    if with_state(|s| s.hold.is_some()) {
+        refresh_status();
+    } else {
         settle_hold();
     }
 }
@@ -2164,9 +2358,9 @@ fn reopen_window() {
 /// this does anything: the focus request is empty in winit, and a window
 /// only comes forward with an activation token, such as the one a
 /// notification click carries — not passed on yet (plan 1.1).
-fn raise_soon() {
+fn raise_soon(tries: u32) {
     use slint::winit_030::{winit::window::WindowLevel, WinitWindowAccessor};
-    slint::Timer::single_shot(RAISE_AFTER, || {
+    slint::Timer::single_shot(RAISE_AFTER, move || {
         // Only ever full here (`show_window`), so never a pinned bar whose
         // pin the pass would undo.
         let raised = window().window().with_winit_window(|w| {
@@ -2174,8 +2368,10 @@ fn raise_soon() {
             w.set_window_level(WindowLevel::Normal);
             w.focus_window();
         });
-        if raised.is_none() {
-            eprintln!("window: not raised, it has no native window yet");
+        match (raised, tries) {
+            (Some(()), _) => {}
+            (None, 0) => eprintln!("window: not raised, it has no native window yet"),
+            (None, _) => raise_soon(tries - 1),
         }
     });
 }
@@ -2267,9 +2463,21 @@ enum Shelf {
 
 /// The desktop's id for each shelf's last notification. Held across the
 /// close-show-store, so two quick ones, or a withdrawal mid-show, can't
-/// leave one behind. (Windows and macOS stack for now: plan item 2.5.)
+/// leave one behind. (macOS replaces by name; Windows stacks for
+/// now: plan item 2.5.)
 #[cfg(all(unix, not(target_os = "macos")))]
 static SHELF_IDS: Mutex<[Option<u32>; 3]> = Mutex::new([None; 3]);
+
+#[cfg(target_os = "macos")]
+impl Shelf {
+    fn id(self) -> &'static str {
+        match self {
+            Shelf::Surface => "hiday-attention",
+            Shelf::Tracking => "hiday-not-tracking",
+            Shelf::Timer => "hiday-timer",
+        }
+    }
+}
 
 fn notify(body: &str) {
     notify_on(Shelf::Timer, "Hi Day", body);
@@ -2281,8 +2489,7 @@ fn notify_on(shelf: Shelf, title: &str, body: &str) {
     std::thread::spawn(move || {
         #[cfg(target_os = "macos")]
         {
-            let _ = shelf;
-            mac_notify::show(&title, &body);
+            mac_notify::show(shelf.id(), &title, &body);
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -2290,14 +2497,13 @@ fn notify_on(shelf: Shelf, title: &str, body: &str) {
             notification.summary(&title).body(&body);
             // Clicking it opens the window: for someone busy elsewhere the
             // notification is all they get, and "open it to answer" has to
-            // lead somewhere. (Windows toasts take no action here yet.)
+            // lead somewhere.
             #[cfg(all(unix, not(target_os = "macos")))]
             notification.action("default", "Open Hi Day");
             #[cfg(windows)]
             {
                 let _ = shelf;
                 notification.app_id(hiday_core::win::APP_ID);
-                let _ = notification.show();
             }
             #[cfg(all(unix, not(target_os = "macos")))]
             {
@@ -2315,10 +2521,22 @@ fn notify_on(shelf: Shelf, title: &str, body: &str) {
                     // Blocks this thread (its own) until clicked or closed.
                     handle.wait_for_action(|action| {
                         if action == "default" {
-                            let _ = slint::invoke_from_event_loop(show_window);
+                            let _ = slint::invoke_from_event_loop(reopen_window);
                         }
                     });
                 }
+            }
+            // The toast itself is what's clicked: no button to add.
+            #[cfg(windows)]
+            match notification.show() {
+                Ok(handle) => {
+                    let _ = handle.wait_for_response(|response: &notify_rust::NotificationResponse| {
+                        if matches!(response, notify_rust::NotificationResponse::Default) {
+                            let _ = slint::invoke_from_event_loop(reopen_window);
+                        }
+                    });
+                }
+                Err(e) => eprintln!("notification: {e}"),
             }
         }
     });
@@ -2333,7 +2551,9 @@ fn withdraw(shelf: Shelf) {
             hiday_core::os::close_notification(id);
         }
     });
-    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    #[cfg(target_os = "macos")]
+    mac_notify::withdraw(shelf.id());
+    #[cfg(windows)]
     let _ = shelf;
 }
 
@@ -2430,9 +2650,7 @@ fn watch_signals() {
     std::thread::spawn(move || {
         for signal in signals.forever() {
             match signal {
-                #[cfg(target_os = "linux")]
                 SIGUSR1 => on_power_event(hiday_core::os::PowerEvent::Sleeping),
-                #[cfg(target_os = "linux")]
                 SIGUSR2 => on_power_event(hiday_core::os::PowerEvent::Woke),
                 _ => {
                     let _ = slint::invoke_from_event_loop(|| quit_for(QuitKind::SessionEnding));
@@ -2534,6 +2752,9 @@ fn main() -> Result<(), slint::PlatformError> {
     .ok()
     .flatten();
 
+    // The web's "Open desktop app", left to Electron wherever it's installed.
+    std::thread::spawn(hiday_core::links::sync_at_start);
+
     let data_dir = hiday_core::data_dir();
     let _ = CORE.set(Core {
         store: SessionStore::new(&data_dir),
@@ -2582,6 +2803,12 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     main_window.on_recovery_end(|| answer_recovery(false));
     main_window.on_update_clicked(update_action);
+    main_window.on_update_dismiss(|| {
+        window().set_update_message("".into());
+        with_state(|s| s.update_dismissed = hiday_core::updater::banner(&update_state()).key);
+    });
+    main_window.on_switch_clicked(take_switch_offer);
+    main_window.on_ask_answer(answer_ask);
     main_window.on_reminder_dismiss(|| window().set_reminder("".into()));
     main_window.on_reminder_keep(|| {
         window().set_reminder("".into());
@@ -2734,11 +2961,8 @@ fn main() -> Result<(), slint::PlatformError> {
                     select_project(id);
                 }
             }
-            TrayCommand::SignOut => {
-                // The window shows what signing out would leave behind.
-                show_window();
-                sign_out();
-            }
+            TrayCommand::SignOut => ask_to_sign_out(),
+            TrayCommand::CheckForUpdates => check_for_updates(),
             TrayCommand::OpenWeb(path) => open_web(path),
             TrayCommand::TogglePinSmall => {
                 let data_dir = &core().data_dir;
@@ -2818,8 +3042,18 @@ fn main() -> Result<(), slint::PlatformError> {
     #[cfg(not(target_os = "linux"))]
     continue_to_session();
 
-    #[cfg(unix)]
     start_updater();
+
+    // Clicking a notification, the Dock icon or a hiday:// link brings the
+    // window back (elsewhere those start a second copy, which asks for it).
+    #[cfg(target_os = "macos")]
+    {
+        let show = || {
+            let _ = slint::invoke_from_event_loop(reopen_window);
+        };
+        mac_notify::on_click(show);
+        let _ = slint::invoke_from_event_loop(move || hiday_core::mac::watch_reopen(show));
+    }
 
     main_window.show()?;
     let ran = slint::run_event_loop_until_quit();
@@ -2829,7 +3063,6 @@ fn main() -> Result<(), slint::PlatformError> {
     // An update waiting goes in now, so the next launch is the new version;
     // "Restart to update" then starts it — after the single-instance lock
     // is let go, or the new copy would find this one still holding it.
-    #[cfg(unix)]
     if let hiday_core::updater::Installation::AppImage(appimage) = hiday_core::updater::installation() {
         match hiday_core::updater::install_pending(&appimage) {
             Ok(true) => eprintln!("update installed; it runs from the next launch"),
@@ -2837,7 +3070,6 @@ fn main() -> Result<(), slint::PlatformError> {
             Err(e) => eprintln!("could not install the update: {e}"),
         }
         if RESTART_AFTER_QUIT.load(Ordering::SeqCst) {
-            #[cfg(unix)]
             drop(_instance_lock);
             if let Err(e) = std::process::Command::new(&appimage).spawn() {
                 eprintln!("could not restart: {e}");
@@ -2871,75 +3103,141 @@ fn explain_crash_loop() -> Result<(), slint::PlatformError> {
 /// Set by "Restart to update": start the new version once this one is done.
 static RESTART_AFTER_QUIT: AtomicBool = AtomicBool::new(false);
 
+/// Where the current update has got to, for the banner and the tray's check.
+static UPDATE: Mutex<hiday_core::updater::State> = Mutex::new(hiday_core::updater::State::Idle);
+
+fn update_state() -> hiday_core::updater::State {
+    UPDATE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn set_update_state(state: hiday_core::updater::State) {
+    *UPDATE.lock().unwrap_or_else(|e| e.into_inner()) = state;
+    let _ = slint::invoke_from_event_loop(render_update);
+}
+
 /// Looks for updates a minute after start and every four hours, when this
 /// copy is installed and there is a channel and key to update with (there
 /// aren't yet: see `hiday_core::updater`).
-#[cfg(unix)]
 fn start_updater() {
     use hiday_core::updater::{self, Installation};
-    let Some(config) = updater::config() else { return };
-    let installation = updater::installation();
-    if installation == Installation::Development {
+    if updater::config().is_none() || updater::installation() == Installation::Development {
         return;
     }
     let first_wait = hiday_core::dev_env("HIDAY_UPDATE_FIRST_CHECK_MS").and_then(|v| v.parse().ok()).map_or(Duration::from_secs(60), Duration::from_millis);
     std::thread::spawn(move || {
         std::thread::sleep(first_wait);
-        let mut announced: Option<String> = None;
         loop {
-            match updater::check(&config, APP_VERSION) {
-                Ok(Some(manifest)) if announced.as_deref() != Some(manifest.version.as_str()) => {
-                    let version = manifest.version.clone();
-                    let ready = match &installation {
-                        Installation::AppImage(appimage) => match updater::download(&config, &manifest, appimage) {
-                            Ok(_) => true,
-                            Err(e) => {
-                                eprintln!("update {version}: {e}");
-                                false
-                            }
-                        },
-                        _ => false,
-                    };
-                    let link = manifest.release_notes_url.clone().or(manifest.deb.as_ref().map(|d| d.url.clone()));
-                    let show = ready || installation == Installation::Package;
-                    if show {
-                        announced = Some(version.clone());
-                        let _ = slint::invoke_from_event_loop(move || show_update(&version, ready, link));
-                    }
-                }
-                Ok(_) => {}
-                Err(e) => eprintln!("update check: {e}"),
-            }
+            look_for_update();
             std::thread::sleep(updater::CHECK_INTERVAL);
         }
     });
 }
 
-/// "Version X is ready — restart to apply" (an AppImage, already verified
-/// and waiting), or "Version X is available" with where to get it (a
-/// package). Announced like Electron's: a notification for someone busy,
-/// the window otherwise.
-#[cfg(unix)]
-fn show_update(version: &str, ready: bool, link: Option<String>) {
-    let w = window();
-    let message = if ready {
-        format!("Version {version} is ready — restart to apply.")
-    } else {
-        format!("Version {version} is available.")
+/// One look at the channel, from the timer or the tray. A newer AppImage
+/// starts downloading, on its own thread; one that can't be installed from
+/// here is announced with where to get it.
+fn look_for_update() -> hiday_core::updater::Found {
+    use hiday_core::updater::{self, Found, Installation, State};
+    // One at a time: two finding the same version would download it twice.
+    static LOOKING: Mutex<()> = Mutex::new(());
+    let _guard = LOOKING.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(config) = updater::config() else { return Found::NotSetUp };
+    let now = update_state();
+    if matches!(now, State::Downloading { .. }) {
+        return Found::State(now);
+    }
+    let manifest = match updater::check(&config, APP_VERSION) {
+        Ok(Some(manifest)) => manifest,
+        Ok(None) => return Found::State(now),
+        Err(e) => {
+            eprintln!("update check: {e}");
+            // One already downloaded is still a restart away.
+            return if now == State::Idle { Found::Failed } else { Found::State(now) };
+        }
     };
-    w.set_update_message(message.clone().into());
-    w.set_update_action(if ready { "Restart" } else if link.is_some() { "Download" } else { "" }.into());
-    with_state(|s| s.update_link = link);
-    get_attention("Hi Day", &message);
+    let version = manifest.version.clone();
+    if now == (State::Ready { version: version.clone() }) {
+        return Found::State(now);
+    }
+    let by_hand = State::Available { version: version.clone(), link: manifest.link() };
+    let Installation::AppImage(appimage) = updater::installation() else {
+        set_update_state(by_hand.clone());
+        announce_update(&version, "is available.");
+        return Found::State(by_hand);
+    };
+    let downloading = State::Downloading { version: version.clone(), percent: None };
+    set_update_state(downloading.clone());
+    std::thread::spawn(move || {
+        let progress = {
+            let version = version.clone();
+            move |percent| set_update_state(State::Downloading { version: version.clone(), percent: Some(percent) })
+        };
+        match updater::download(&config, &manifest, &appimage, progress) {
+            Ok(_) => {
+                set_update_state(State::Ready { version: version.clone() });
+                announce_update(&version, "is ready — restart to apply.");
+            }
+            Err(e) => {
+                eprintln!("update {version}: {e}");
+                // Nothing to fetch it from by hand: quiet, and tried again
+                // at the next look.
+                set_update_state(if by_hand == (State::Available { version, link: None }) { State::Idle } else { by_hand });
+            }
+        }
+    });
+    Found::State(downloading)
 }
 
-fn update_action() {
-    if window().get_update_action() == "Restart" {
-        RESTART_AFTER_QUIT.store(true, Ordering::SeqCst);
-        quit();
-    } else if let Some(link) = with_state(|s| s.update_link.clone()) {
+/// Said once per version: a notification for someone busy, the window
+/// otherwise, where the banner says the same.
+fn announce_update(version: &str, what: &str) {
+    static ANNOUNCED: Mutex<String> = Mutex::new(String::new());
+    if std::mem::replace(&mut *ANNOUNCED.lock().unwrap_or_else(|e| e.into_inner()), version.to_owned()) == version {
+        return;
+    }
+    let message = format!("Version {version} {what}");
+    let _ = slint::invoke_from_event_loop(move || get_attention("Update available", &message));
+}
+
+fn render_update() {
+    let banner = hiday_core::updater::banner(&update_state());
+    let dismissed = with_state(|s| s.update_dismissed == banner.key);
+    let w = window();
+    w.set_update_message(if dismissed { String::new() } else { banner.message }.into());
+    w.set_update_action(banner.action.into());
+}
+
+/// The tray's "Check for updates…": always answers, even with "nothing
+/// found": a click that shows nothing reads as broken.
+fn check_for_updates() {
+    use hiday_core::updater::{dialog, Found, State};
+    background(look_for_update, |found| {
+        let shown = dialog(&found, APP_VERSION);
+        let what = match &found {
+            Found::State(State::Ready { .. }) => Ask::RestartToUpdate,
+            Found::State(State::Available { link: Some(_), .. }) => Ask::OpenUpdateLink,
+            _ => Ask::Nothing,
+        };
+        ask(what, &shown.title, &shown.detail, shown.yes, shown.no);
+    });
+}
+
+fn restart_to_update() {
+    RESTART_AFTER_QUIT.store(true, Ordering::SeqCst);
+    quit();
+}
+
+fn open_update_link() {
+    if let hiday_core::updater::State::Available { link: Some(link), .. } = update_state() {
         if let Err(e) = open::that_detached(link) {
             show_error(format!("Could not open your browser: {e}"));
         }
+    }
+}
+
+fn update_action() {
+    match update_state() {
+        hiday_core::updater::State::Ready { .. } => restart_to_update(),
+        _ => open_update_link(),
     }
 }

@@ -211,7 +211,9 @@ pub enum ApiError {
     /// The device session is missing, expired or revoked: sign out locally.
     Unauthorized(String),
     /// The server answered with an error.
-    Http { status: u16, message: String },
+    /// `already_running`: it named the timer in the way (`runningEntry`),
+    /// one it has open for this device that a switch would end.
+    Http { status: u16, message: String, already_running: bool },
 }
 
 impl ApiError {
@@ -654,6 +656,7 @@ fn parse_device_response<T: DeserializeOwned>(status: u16, body: &str) -> ApiRes
         return serde_json::from_str(body).map_err(|err| ApiError::Http {
             status,
             message: format!("Unexpected response from the server: {err}"),
+            already_running: false,
         });
     }
     let message = error_message(body)
@@ -663,7 +666,8 @@ fn parse_device_response<T: DeserializeOwned>(status: u16, body: &str) -> ApiRes
     if status == 401 {
         Err(ApiError::Unauthorized(message))
     } else {
-        Err(ApiError::Http { status, message })
+        let named = serde_json::from_str::<serde_json::Value>(body).is_ok_and(|v| v.get("runningEntry").is_some_and(|e| !e.is_null()));
+        Err(ApiError::Http { status, message, already_running: named })
     }
 }
 
@@ -726,7 +730,11 @@ mod tests {
         let r: ApiResult<ProjectsSetting> = parse_device_response(401, r#"{"message":"Device session revoked"}"#);
         assert_eq!(r, Err(ApiError::Unauthorized("Device session revoked".into())));
         let r: ApiResult<ProjectsSetting> = parse_device_response(400, r#"{"message":["taskId must be a UUID"]}"#);
-        assert_eq!(r, Err(ApiError::Http { status: 400, message: "taskId must be a UUID".into() }));
+        assert_eq!(r, Err(ApiError::Http { status: 400, message: "taskId must be a UUID".into(), already_running: false }));
+        // A start refused for a timer this device already has.
+        let r: ApiResult<ProjectsSetting> =
+            parse_device_response(409, r#"{"message":"A timer is already running on this device.","runningEntry":{"id":"e1"}}"#);
+        assert!(matches!(r, Err(ApiError::Http { status: 409, already_running: true, .. })));
         let r: ApiResult<ProjectsSetting> = parse_device_response(500, "<html>");
         assert_eq!(r.unwrap_err().message(), "Something went wrong. Please try again.");
     }

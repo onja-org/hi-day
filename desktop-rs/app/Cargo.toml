@@ -42,12 +42,17 @@ notify-rust = "4"
 objc2 = "0.6"
 block2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSString", "NSBundle", "NSError", "block2"] }
-objc2-user-notifications = { version = "0.3", features = ["UNNotificationContent", "UNNotificationRequest", "UNNotificationTrigger", "UNUserNotificationCenter", "block2"] }
+objc2-user-notifications = { version = "0.3", features = ["UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationTrigger", "UNUserNotificationCenter", "block2"] }
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 # The system tray on Windows and macOS (on Linux it would need GTK: ksni instead).
-tray-icon = "0.21"
+# The version whose `muda` is the one Slint uses: two copies define the same
+# Objective-C class, and the release build (LTO) then fails to link on macOS.
+tray-icon = "0.24"
 
 [build-dependencies]
 slint-build = "1"
 winresource = "0.1"
+
+[dev-dependencies]
+i-slint-backend-testing = "=1.18.1"

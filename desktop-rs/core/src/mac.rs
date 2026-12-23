@@ -81,6 +81,22 @@ pub fn accessibility_trusted() -> bool {
     unsafe { AXIsProcessTrusted() }
 }
 
+/// Asks for Accessibility: puts Hi Day in that list in System Settings
+/// (which otherwise doesn't show it) and says where to switch it on.
+pub fn request_accessibility() -> bool {
+    use objc2_core_foundation::{CFBoolean, CFDictionary, CFString};
+    #[link(name = "ApplicationServices", kind = "framework")]
+    unsafe extern "C" {
+        static kAXTrustedCheckOptionPrompt: &'static CFString;
+        fn AXIsProcessTrustedWithOptions(options: &CFDictionary<CFString, CFBoolean>) -> bool;
+    }
+    // SAFETY: a constant key, and a dictionary that outlives the call.
+    unsafe {
+        let options = CFDictionary::<CFString, CFBoolean>::from_slices(&[kAXTrustedCheckOptionPrompt], &[CFBoolean::new(true)]);
+        AXIsProcessTrustedWithOptions(&options)
+    }
+}
+
 /// System Settings → Privacy & Security, at a pane (Electron's SETTINGS_DEEP_LINKS).
 pub fn privacy_settings_url(pane: &str) -> String {
     let anchor = match pane {
@@ -89,6 +105,80 @@ pub fn privacy_settings_url(pane: &str) -> String {
         _ => "Privacy_ScreenCapture",
     };
     format!("x-apple.systempreferences:com.apple.preference.security?{anchor}")
+}
+
+// --- The Dock, and being opened again --------------------------------------------
+
+/// "●" on the Dock icon while tracking, as Electron's. Main thread only.
+pub fn set_dock_badge(tracking: bool) {
+    let Some(main) = objc2::MainThreadMarker::new() else { return };
+    let label = tracking.then(|| NSString::from_str("●"));
+    objc2_app_kit::NSApplication::sharedApplication(main).dockTile().setBadgeLabel(label.as_deref());
+}
+
+/// Calls `on_open` when macOS asks the running app to come back: a click on
+/// its Dock icon, opening it again, or a `hiday://` link. winit passes none
+/// of these on. Main thread, once the app has started: AppKit installs its
+/// own handlers as it does.
+pub fn watch_reopen(on_open: impl Fn() + Send + Sync + 'static) {
+    use objc2::{define_class, msg_send, rc::Retained, runtime::NSObject, sel, ClassType};
+    use std::sync::OnceLock;
+    static ON_OPEN: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+    define_class!(
+        // SAFETY: NSObject has no subclassing requirements; no ivars, no Drop.
+        #[unsafe(super(NSObject))]
+        #[name = "HiDayReopenHandler"]
+        struct ReopenHandler;
+        impl ReopenHandler {
+            #[unsafe(method(opened:reply:))]
+            fn opened(&self, _event: &AnyObject, _reply: &AnyObject) {
+                if let Some(on_open) = ON_OPEN.get() {
+                    on_open();
+                }
+            }
+        }
+    );
+    if ON_OPEN.set(Box::new(on_open)).is_err() {
+        return;
+    }
+    const fn code(c: &[u8; 4]) -> u32 {
+        u32::from_be_bytes(*c)
+    }
+    let Some(manager) = objc2::runtime::AnyClass::get(c"NSAppleEventManager") else { return };
+    // SAFETY: the documented signatures; the manager doesn't retain its
+    // handler, so it's leaked to live as long as the app.
+    unsafe {
+        let handler: Retained<ReopenHandler> = msg_send![ReopenHandler::class(), new];
+        let manager: Retained<AnyObject> = msg_send![manager, sharedAppleEventManager];
+        for (class, id) in [(b"aevt", b"rapp"), (b"GURL", b"GURL")] {
+            let _: () = msg_send![&*manager, setEventHandler: &*handler, andSelector: sel!(opened:reply:), forEventClass: code(class), andEventID: code(id)];
+        }
+        std::mem::forget(handler);
+    }
+}
+
+/// Leaves `scheme` links to `bundle_id` where that app is installed.
+pub fn leave_links_to(scheme: &str, bundle_id: &str) {
+    use objc2_core_foundation::{CFRetained, CFString};
+    #[link(name = "CoreServices", kind = "framework")]
+    unsafe extern "C" {
+        fn LSCopyDefaultHandlerForURLScheme(scheme: &CFString) -> Option<NonNull<CFString>>;
+        fn LSSetDefaultHandlerForURLScheme(scheme: &CFString, bundle_id: &CFString) -> i32;
+    }
+    if NSWorkspace::sharedWorkspace().URLForApplicationWithBundleIdentifier(&NSString::from_str(bundle_id)).is_none() {
+        return;
+    }
+    let (scheme_ref, wanted) = (CFString::from_str(scheme), CFString::from_str(bundle_id));
+    // SAFETY: a "Copy" function: the string is ours to release.
+    let current = unsafe { LSCopyDefaultHandlerForURLScheme(&scheme_ref).map(|p| CFRetained::from_raw(p)) };
+    if current.is_some_and(|c| c.to_string().eq_ignore_ascii_case(bundle_id)) {
+        return;
+    }
+    // SAFETY: two valid strings.
+    let status = unsafe { LSSetDefaultHandlerForURLScheme(&scheme_ref, &wanted) };
+    if status != 0 {
+        eprintln!("{scheme}:// links: could not leave them to {bundle_id} ({status})");
+    }
 }
 
 // --- The app in front -----------------------------------------------------------------
