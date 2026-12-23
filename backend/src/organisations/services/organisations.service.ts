@@ -774,6 +774,22 @@ export class OrganisationsService {
   }
 
   /**
+   * Whether this person is an admin of the organisation right now — read
+   * from their active Membership, never from a token (ADR-0005). Devices
+   * use it to offer admin-only links, such as deleting the account.
+   */
+  async isAdmin(organisationId: string, userId: string): Promise<boolean> {
+    return this.memberships.exists({
+      where: {
+        userId,
+        organisationId,
+        status: MembershipStatus.ACTIVE,
+        role: MembershipRole.ADMIN,
+      },
+    });
+  }
+
+  /**
    * The organisation-wide defaults Insights Performance reads once and then
    * resolves per member against each Membership's own overrides — so
    * averaging over a whole organisation costs one settings read, not one

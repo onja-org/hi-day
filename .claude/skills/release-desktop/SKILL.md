@@ -30,6 +30,12 @@ asking — except the shared-repo actions called out below.
   fails, run `npm install -g pnpm@11.1.3` once under that Node.
 - Windows also needs the .NET 8 SDK (`dotnet --version`), and Visual Studio Build Tools with
   "Desktop development with C++" if `better-sqlite3` has to compile.
+- Mac also needs the **Developer ID Application** certificate in the login keychain
+  (`security find-identity -v -p codesigning`) and the `hiday-notary` notarytool profile
+  (`xcrun notarytool history --keychain-profile hiday-notary`). If either is missing, stop and
+  point the user at RELEASING.md's "Mac signing and notarization": both need someone with
+  access to the Apple developer account. Never ask for, print or write the `.p8`/`.p12` or their
+  passwords; the user runs those setup commands themselves.
 - `gh auth status` must show an account with write access to `onja-org/hi-day-releases`.
 - Run everything from the repo root, on an up-to-date `main` (`git checkout main && git pull`),
   as `desktop/scripts/release.sh`. If the working tree has uncommitted changes, ask before
@@ -84,7 +90,7 @@ desktop/scripts/release.sh build <v> auto
 | Machine | `auto` builds |
 | --- | --- |
 | Linux | Linux. Plus Windows (in Docker) when the commit no longer uses `better-sqlite3`; otherwise it prints "builds Linux only" and Windows is the Windows PC's job. |
-| Mac | macOS, both chip types. |
+| Mac | macOS, both chip types, Developer ID signed and notarized (a few extra minutes waiting on Apple), then checked with `codesign`, `stapler` and `spctl` before upload. |
 | Windows | Windows, with the native `dist:win`. |
 
 - First check `status <v>`: if every file this machine would build is already uploaded, skip
@@ -148,6 +154,8 @@ current commit at the version in its `desktop/package.json`:
 | `better-sqlite3` / node-gyp / MSBuild errors (Windows) | Install Visual Studio Build Tools with "Desktop development with C++", then re-run. |
 | `Filename too long` (Windows) | `git config --global core.longpaths true`, remove the worktree, re-run `prepare`. |
 | `firefox-ax-helper is not universal` (Mac) | Update Xcode / command line tools, re-run `build <v> auto`. |
+| `No 'Developer ID Application' certificate` / `Can't notarize` (Mac) | Step 0's Mac setup; the user does it. Never fall back to `--adhoc` for a release (the script refuses anyway). |
+| `Not signed with Developer ID` / `without the hardened runtime` / `No notarization ticket` / `Gatekeeper doesn't accept` (Mac) | Don't upload. Show the user the failing file and the electron-builder log lines about signing/notarization (`skipped macOS ...` means a credential was missing). A notarization rejection: `xcrun notarytool log <submission id> --keychain-profile hiday-notary`. |
 | A published release is broken | Ask first, then `gh release edit desktop-v<v> --repo onja-org/hi-day-releases --draft=true` (the previous release becomes latest again); fix forward with a new version. |
 
 ## Never

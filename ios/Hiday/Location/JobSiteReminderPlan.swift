@@ -6,7 +6,7 @@ struct PlannedSiteReminder: Equatable {
     let site: JobSite
     /// Arriving (no timer running) or leaving (timer running).
     let onArrival: Bool
-    let title: String
+    /// Shown on its own, with no title line: the sentence says it all.
     let body: String
 }
 
@@ -26,12 +26,10 @@ enum JobSiteReminderPlan {
             timerRunning
                 ? PlannedSiteReminder(
                     id: "job-site-leave-\(site.id)", site: site, onArrival: false,
-                    title: "You left \(site.name)",
-                    body: "Your hiday timer is still running. Stop it if you've finished work.")
+                    body: "Your hi day timer is still running. Stop it if you've finished work.")
                 : PlannedSiteReminder(
                     id: "job-site-arrive-\(site.id)", site: site, onArrival: true,
-                    title: "You're at \(site.name)",
-                    body: "Start your hiday timer if you're working.")
+                    body: "Start your hi day timer if you're working.")
         }
     }
 

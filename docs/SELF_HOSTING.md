@@ -14,8 +14,9 @@ git clone https://github.com/onja-org/hi-day.git
 cd hi-day
 cp .env.docker.example .env
 # In .env, set:
-#   POSTGRES_PASSWORD   any strong string
-#   JWT_SECRET          openssl rand -base64 48
+#   POSTGRES_PASSWORD           any strong string
+#   JWT_SECRET                  openssl rand -base64 48
+#   TWO_FACTOR_ENCRYPTION_KEY   openssl rand -base64 32
 docker compose up --build
 ```
 
@@ -45,6 +46,7 @@ Required:
 |---|---|
 | `POSTGRES_PASSWORD` | Database password. Only used inside the Compose network. |
 | `JWT_SECRET` | Signs session tokens. Changing it signs everyone out. |
+| `TWO_FACTOR_ENCRYPTION_KEY` | Encrypts two-step login secrets. Generate it with `openssl rand -base64 32`. Losing or changing it means an admin has to reset two-step login for everyone who had it on. |
 | `APP_URL` | The address people use to reach hiday. Invitation and password links are built from it, so change it from `localhost` before anyone else uses the app. |
 
 Optional. Everything works without these:
@@ -215,13 +217,13 @@ docker compose exec -T postgres pg_dump -U hiday hiday | gzip > hiday-$(date +%F
 gunzip -c hiday-2026-01-01.sql.gz | docker compose exec -T postgres psql -U hiday hiday
 ```
 
-Keep `JWT_SECRET` with your backup. If you restore without it, everyone is signed out.
+Keep `JWT_SECRET` and `TWO_FACTOR_ENCRYPTION_KEY` with your backup. If you restore without `JWT_SECRET`, everyone is signed out. Without `TWO_FACTOR_ENCRYPTION_KEY`, an admin has to reset two-step login for everyone who had it on.
 
 ## Running without Docker
 
 ```bash
 pnpm install
-cp backend/.env.example backend/.env     # set DATABASE_URL, JWT_SECRET, FRONTEND_URL and CORS_ORIGIN
+cp backend/.env.example backend/.env     # set DATABASE_URL, JWT_SECRET, TWO_FACTOR_ENCRYPTION_KEY, FRONTEND_URL and CORS_ORIGIN
 cp frontend/.env.example frontend/.env   # set BACKEND_ORIGIN if the backend isn't on localhost:3001
 pnpm build
 pnpm --filter backend migration:run:prod

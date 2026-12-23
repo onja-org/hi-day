@@ -183,6 +183,7 @@ describe('MembershipsService', () => {
           expectedWorkDays: null,
           trackingDisabledDays: null,
           expectedWeeklyHours: null,
+          expectedDailyHours: null,
           weeklyLimitHours: null,
           dailyLimitHours: null,
           canDeleteScreenshots: null,

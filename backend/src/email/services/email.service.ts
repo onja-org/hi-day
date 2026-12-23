@@ -496,6 +496,27 @@ export class EmailService implements OnModuleInit {
     return { sent: true, error: null };
   }
 
+  /** The morning smart alert email to one admin or manager. */
+  async sendSmartAlertEmail(message: {
+    to: string;
+    subject: string;
+    html: string;
+  }): Promise<{ sent: boolean; error: string | null }> {
+    const { error } = await this.deliver({
+      // Same address as every other email, so the mail provider still
+      // accepts it; only the display name changes.
+      from: `Hiday Alerts <${senderAddress(this.emailSender)}>`,
+      to: message.to,
+      subject: message.subject,
+      html: message.html,
+    });
+    if (error) {
+      this.logger.error(`Failed to send smart alert email: ${error.message}`);
+      return { sent: false, error: error.message };
+    }
+    return { sent: true, error: null };
+  }
+
   /**
    * Emails a report file on behalf of a member. Unlike the account emails
    * above, the caller is waiting on this one, so it reports whether it went

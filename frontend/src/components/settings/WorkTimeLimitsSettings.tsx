@@ -13,8 +13,13 @@ import {
 } from "@/hooks/useCurrentOrganisation";
 import { updateMembership } from "@/lib/updateMembership";
 import { updateOrganisation } from "@/lib/updateOrganisation";
+import {
+  workTimeDefaultsInput,
+  workTimeDefaultsOf,
+  workTimeDefaultsProblem,
+} from "@/lib/workTimeDefaults";
 import type { ActiveMemberListItem } from "@/types/membership";
-import type { WorkTimeLimits } from "@/types/organisation";
+import type { WorkTimeDefaults, WorkTimeOverrides } from "@/types/organisation";
 import { ErrorMessage } from "@/components/ErrorMessage";
 import { Spinner } from "@/components/Spinner";
 import { TrackingRemindersPanel } from "./TrackingRemindersPanel";
@@ -30,7 +35,7 @@ export function WorkTimeLimitsSettings() {
   });
   const queryClient = useQueryClient();
 
-  const [draft, setDraft] = useState<WorkTimeLimits | null>(null);
+  const [draft, setDraft] = useState<WorkTimeDefaults | null>(null);
   const [savingMemberIds, setSavingMemberIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -39,12 +44,12 @@ export function WorkTimeLimitsSettings() {
   // Derived rather than seeded in an effect: `null` means "no edits", so
   // the stored values show through, Cancel is a reset to null, and a save
   // needs no second copy to stay in step with.
-  const stored = organisation?.workTimeLimits;
+  const stored = organisation ? workTimeDefaultsOf(organisation) : undefined;
   const current = draft ?? stored;
 
   const saveMutation = useMutation({
-    mutationFn: (next: WorkTimeLimits) =>
-      updateOrganisation(organisation!.id, next),
+    mutationFn: (next: WorkTimeDefaults) =>
+      updateOrganisation(organisation!.id, workTimeDefaultsInput(next)),
     onSuccess: (result) => {
       if (!result.ok) return;
       setDraft(null);
@@ -58,7 +63,7 @@ export function WorkTimeLimitsSettings() {
   const memberMutation = useMutation({
     mutationFn: async (input: {
       membershipId: string;
-      patch: Partial<WorkTimeLimits>;
+      patch: WorkTimeOverrides;
     }) => {
       const result = await updateMembership(
         organisationId,
@@ -107,6 +112,8 @@ export function WorkTimeLimitsSettings() {
   }
 
   const isDirty = draft !== null && JSON.stringify(draft) !== JSON.stringify(stored);
+  const problem = workTimeDefaultsProblem(current);
+  const canSave = isDirty && !problem && !saveMutation.isPending;
   const saveError =
     saveMutation.data && !saveMutation.data.ok ? saveMutation.data.message : null;
 
@@ -123,13 +130,12 @@ export function WorkTimeLimitsSettings() {
           </h2>
           <button
             type="button"
-            disabled={!isDirty || saveMutation.isPending}
+            disabled={!canSave}
             onClick={() => saveMutation.mutate(current)}
             className={clsx(
               "inline-flex h-11 cursor-pointer items-center rounded-brand-sm border-2 border-ink bg-primary px-4 font-bold text-white transition-colors duration-150",
-              isDirty && !saveMutation.isPending && "hover:bg-primary/90",
-              (!isDirty || saveMutation.isPending) &&
-                "cursor-not-allowed opacity-50",
+              canSave && "hover:bg-primary/90",
+              !canSave && "cursor-not-allowed opacity-50",
             )}
           >
             {saveMutation.isPending ? "Saving…" : "Save"}
@@ -146,6 +152,8 @@ export function WorkTimeLimitsSettings() {
             Cancel
           </button>
         </div>
+
+        {isDirty && problem && <p className="text-sm text-error">{problem}</p>}
 
         <WorkTimeLimitsDefaults draft={current} onChange={setDraft} />
       </section>
@@ -168,6 +176,7 @@ export function WorkTimeLimitsSettings() {
               <tr className="border-b-2 border-input-border bg-cream/40 text-xs tracking-wider text-slate-900/60 uppercase">
                 <th scope="col" className="px-4 py-3 font-semibold">Name</th>
                 <th scope="col" className="px-4 py-3 font-semibold">Weekly work days</th>
+                <th scope="col" className="px-4 py-3 font-semibold">Expected daily hours</th>
                 <th scope="col" className="px-4 py-3 font-semibold">Expected work hours</th>
                 <th scope="col" className="px-4 py-3 font-semibold">Weekly limit</th>
                 <th scope="col" className="px-4 py-3 font-semibold">Daily limit</th>
@@ -176,7 +185,7 @@ export function WorkTimeLimitsSettings() {
             <tbody className="divide-y divide-input-border">
               {membersQuery.isLoading && (
                 <tr>
-                  <td colSpan={5} className="px-4 py-6 text-slate-900/60">
+                  <td colSpan={6} className="px-4 py-6 text-slate-900/60">
                     Loading members…
                   </td>
                 </tr>

@@ -49,12 +49,17 @@ final class TimerHub {
 @MainActor
 enum TimerIntentHandler {
     static func stop(hub: TimerHub? = nil) async {
-        guard let model = (hub ?? .shared).signedInModel(), model.running != nil else { return }
+        guard let model = (hub ?? .shared).signedInModel(), let entry = model.running else { return }
+        let name = model.project(id: entry.projectId)?.name
         await model.stop(refreshAfter: false)
+        if model.running == nil { TimerNotices.post(started: false, projectName: name) }
     }
 
     static func resume(hub: TimerHub? = nil) async {
         guard let model = (hub ?? .shared).signedInModel(), model.running == nil, model.canResume else { return }
         await model.resume(refreshAfter: false)
+        if let entry = model.running {
+            TimerNotices.post(started: true, projectName: model.project(id: entry.projectId)?.name)
+        }
     }
 }

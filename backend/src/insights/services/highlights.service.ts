@@ -3,6 +3,7 @@ import { dateKeyInZone } from '../../common/calendar-week.util';
 import { addDaysToKey, startOfDayInZone } from '../../common/zoned-time.util';
 import type { Membership } from '../../database/entities/membership.entity';
 import { OrganisationsService } from '../../organisations/services/organisations.service';
+import { resolveExpectedDailyHours } from '../../organisations/working-hours-policy';
 import { TimeEntriesService } from '../../time-entries/services/time-entries.service';
 import {
   BehaviourChange,
@@ -206,7 +207,10 @@ export class HighlightsService {
         ),
         samples,
         expectedWorkDays: target.expectedWorkDays ?? defaults.expectedWorkDays,
-        hoursPerDay: defaults.hoursPerDay,
+        hoursPerDay: resolveExpectedDailyHours(
+          target.expectedDailyHours,
+          defaults.hoursPerDay,
+        ),
         todayKey,
       });
       const workTime = await this.insightsService.workTimeClassificationFor(

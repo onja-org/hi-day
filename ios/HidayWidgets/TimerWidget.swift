@@ -36,10 +36,12 @@ struct TimerWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "TimerWidget", provider: GlanceProvider()) { entry in
             TimerWidgetView(entry: entry)
-                .containerBackground(.background, for: .widget)
+                // Home screen: the app's ink timer card. Lock Screen
+                // families are tinted by iOS and ignore this.
+                .containerBackground(Brand.ink, for: .widget)
         }
         .configurationDisplayName("Timer")
-        .description("Your hiday timer and today's total, with Start and Stop.")
+        .description("Your hi day timer and today's total, with Start and Stop.")
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular, .accessoryInline])
     }
 }
@@ -60,8 +62,8 @@ struct TimerWidgetView: View {
             }
         } else {
             Text("Sign in to hiday to track time.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+                .font(.brand(13, .semibold, relativeTo: .footnote))
+                .foregroundStyle(family.isAccessory ? Color.secondary : Brand.inkSoft)
         }
     }
 
@@ -73,21 +75,25 @@ struct TimerWidgetView: View {
             Spacer(minLength: 0)
             if glance.state == .running, let since = glance.runningSince {
                 Text(since, style: .timer)
-                    .font(.system(.title, design: .rounded, weight: .semibold))
+                    .font(.brandData(26, relativeTo: .title))
                     .monospacedDigit()
+                    .foregroundStyle(Brand.sun)
+                    .minimumScaleFactor(0.7)
                 HStack(spacing: 4) {
                     Text("Today")
                     TodayTotal(glance: glance, date: entry.date).monospacedDigit()
                 }
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.brand(12, .semibold, relativeTo: .caption))
+                .foregroundStyle(Brand.inkSoft)
             } else {
                 TodayTotal(glance: glance, date: entry.date)
-                    .font(.system(.title, design: .rounded, weight: .semibold))
+                    .font(.brandData(26, relativeTo: .title))
                     .monospacedDigit()
+                    .foregroundStyle(Brand.inkSoft)
+                    .minimumScaleFactor(0.7)
                 Text("Today")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.brand(12, .semibold, relativeTo: .caption))
+                    .foregroundStyle(Brand.inkSoft)
             }
             Spacer(minLength: 0)
             action(glance)
@@ -101,14 +107,22 @@ struct TimerWidgetView: View {
         case .running:
             HStack(spacing: 6) {
                 ProjectDot(colour: glance.colour)
-                Text(glance.label ?? "Tracking").font(.headline).lineLimit(1)
+                Text(glance.label ?? "Tracking")
+                    .font(.brand(14, .bold, relativeTo: .headline))
+                    .foregroundStyle(Brand.chalk)
+                    .lineLimit(1)
             }
         case .elsewhere:
             Label("On another device", systemImage: "laptopcomputer")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.brand(12, .semibold, relativeTo: .caption))
+                .foregroundStyle(Brand.inkSoft)
         case .idle:
-            Text("hiday").font(.headline)
+            HStack(spacing: 6) {
+                BrandMark(size: 20, onSun: true)
+                Text("hi day")
+                    .font(.custom("BricolageGrotesque-ExtraBold", size: 15, relativeTo: .headline))
+                    .foregroundStyle(Brand.chalk)
+            }
         }
     }
 
@@ -117,20 +131,19 @@ struct TimerWidgetView: View {
         switch glance.state {
         case .running:
             Button(intent: StopTimerIntent()) {
-                Label("Stop", systemImage: "stop.fill").frame(maxWidth: .infinity)
+                Label("Stop", systemImage: "stop.fill")
             }
-            .tint(.red)
+            .buttonStyle(BrandButtonStyle(kind: .primary, height: 36))
         case .idle where glance.canResume:
             Button(intent: ResumeTimerIntent()) {
                 Label(glance.resumeLabel ?? "Start", systemImage: "play.fill")
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity)
             }
+            .buttonStyle(BrandButtonStyle(kind: .sun, height: 36))
         case .idle:
             // Choosing a Project happens in the app; tapping the widget opens it.
-            Text("Open hiday to start")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Text("Open hi day to start")
+                .font(.brand(12, .semibold, relativeTo: .caption))
+                .foregroundStyle(Brand.inkSoft)
         case .elsewhere:
             EmptyView()
         }
@@ -177,5 +190,14 @@ extension TimerGlance {
             todaySeconds: 3 * 3600 + 12 * 60, todayAsOf: now, todayTicking: true,
             dayEndsAt: now.addingTimeInterval(8 * 3600),
             resumeLabel: "Website", canResume: true)
+    }
+}
+
+private extension WidgetFamily {
+    var isAccessory: Bool {
+        switch self {
+        case .accessoryInline, .accessoryRectangular, .accessoryCircular: return true
+        default: return false
+        }
     }
 }

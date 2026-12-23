@@ -3,6 +3,7 @@
 import { List } from "@phosphor-icons/react";
 import { useCurrentOrganisation } from "@/hooks/useCurrentOrganisation";
 import { HeaderTimerWidget } from "./HeaderTimerWidget";
+import { NotificationBell } from "./NotificationBell";
 import { UserMenu } from "./UserMenu";
 
 type DashboardHeaderProps = {
@@ -32,6 +33,7 @@ export function DashboardHeader({ onOpenMenu }: DashboardHeaderProps) {
         {organisationQuery.data && (
           <HeaderTimerWidget organisationId={String(organisationQuery.data.id)} />
         )}
+        {organisationQuery.data && <NotificationBell organisationId={String(organisationQuery.data.id)} />}
         <UserMenu />
       </div>
     </header>

@@ -29,7 +29,7 @@ enum TimerReminders {
 
             let content = UNMutableNotificationContent()
             content.title = "Your timer is still running"
-            content.body = "\(label) has been running for \(hours) hours. Still working? Open hiday to stop it."
+            content.body = "\(label) has been running for \(hours) hours. Still working? Open hi day to stop it."
             content.sound = .default
 
             let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)

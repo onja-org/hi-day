@@ -27,7 +27,7 @@ final class JobSiteReminderPlanTests: XCTestCase {
 
         XCTAssertEqual(plan.count, 1)
         XCTAssertTrue(plan[0].onArrival)
-        XCTAssertEqual(plan[0].title, "You're at Site a")
+        XCTAssertEqual(plan[0].body, "Start your hi day timer if you're working.")
         XCTAssertEqual(plan[0].id, "job-site-arrive-a")
     }
 
@@ -35,7 +35,7 @@ final class JobSiteReminderPlanTests: XCTestCase {
         let plan = JobSiteReminderPlan.make(sites: [site("a", latitude: -18.9)], timerRunning: true, near: nil)
 
         XCTAssertFalse(plan[0].onArrival)
-        XCTAssertEqual(plan[0].title, "You left Site a")
+        XCTAssertEqual(plan[0].body, "Your hi day timer is still running. Stop it if you've finished work.")
         XCTAssertEqual(plan[0].id, "job-site-leave-a")
     }
 
