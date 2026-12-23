@@ -1750,6 +1750,8 @@ fn confirm_sign_out() {
 #[derive(Clone, Copy, PartialEq)]
 enum QuitKind {
     Person,
+    /// SIGTERM at logout. Windows says so as a power event instead.
+    #[cfg_attr(not(unix), allow(dead_code))]
     SessionEnding,
 }
 

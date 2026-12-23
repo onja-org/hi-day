@@ -26,12 +26,12 @@ pub mod queue;
 pub mod sqlite_file;
 pub mod recovery;
 pub mod reminder;
-#[cfg(target_os = "linux")]
 pub mod crash;
 pub mod screen;
 pub mod timer_log;
 pub mod sealer;
 pub mod setup_state;
+#[cfg(target_os = "linux")]
 pub mod screencast;
 pub mod screenshot;
 pub mod server;

@@ -513,6 +513,7 @@ impl Agent {
     /// could be had. Only ever settled from an explicit click.
     /// `setup` is `screen::current_setup_key()`, asked before the agent is
     /// locked: it waits on the desktop.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     pub fn screenshot_grant(&self, setup: &str) -> ScreenshotGrant {
         if !is_wayland() || !self.settings().is_some_and(|s| s.screenshots_enabled) {
             return ScreenshotGrant::NotNeeded;
