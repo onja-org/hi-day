@@ -12,21 +12,21 @@ Everything in group 0 was re-checked in the code, and so were the items marked �
 
 Sizes: **XS** under an hour · **S** half a day · **M** one to two days · **L** three days or more.
 
-## 0. Fix first: wrong data or privacy
+## 0. Fix first: wrong data or privacy — done
 
-These are bugs in what Rust already does, not missing features.
+These were bugs in what Rust already did, not missing features. All fixed on 2026-12-23. `scripts/e2e/group0.sh` proves 0.1–0.5 against a local backend. `drain`, `recovery`, `signout-warning`, `offline-idle` and `url-capture` were rerun as regressions. Unit tests cover 0.1, 0.2, 0.4 (the cache, not the `status()` branch below), 0.7 and 0.9. 0.3 and 0.5 are proven by e2e only. 0.6 and 0.8 were checked by reading the code and compiling. Not yet proven: 0.7 on a real Windows or Mac (built and unit-tested there only), and 0.8 against a real accessibility error.
 
-| # | Item | Size | Proven by |
-|---|---|---|---|
-| 0.1 | **Window titles are uploaded when the org turned them off.** Electron nulls the title when `windowTrackingEnabled` is off (`main.ts:1475`); Rust queues it anyway (`agent.rs:228`). The server drops it on arrival, but it is written to disk and sent. | XS | unit test on the payload; `capture.sh` with titles off |
-| 0.2 | **A remote sign-out (401) leaves the previous person's data.** It clears only the session (`main.rs:421`). The offline cache (running entry, totals, projects, capture settings), `last-stop.json` and the URL store stay. A device id is reused per machine, so the next person to pair can be offered crash recovery or "Keep" for someone else's timer. A 401 from URL sync doesn't sign out either. | S | unit test; `signout-warning.sh` variant revoking the device |
-| 0.3 | **Cached capture settings are never applied after a relaunch.** `on_settings` fires only when a poll differs from the cache. So on Wayland the "Allow screenshots" banner never comes back (no screenshots are taken), a cached mobile-only block isn't applied, and "screenshots enabled" has no baseline. | S | e2e: relaunch with screenshots on and no grant |
-| 0.4 | **Work finished offline drops out of today's totals** within 30 s, because it's only added in memory. Port `addWorkedSeconds` into the offline cache. | S | unit test; `offline-idle.sh` D checks the shown total |
-| 0.5 | **URL capture stays off after a cancelled sign-out** (`agent.rs:643`), and URL sessions aren't uploaded or counted in the quit drain (capture stops before the flush, `main.rs:1786` vs `:1838`). | S | `signout-warning.sh` and `drain.sh` with URL sessions |
-| 0.6 | Crash-recovery thresholds read the environment in release builds (`recovery.rs:17`). Gate them like the other overrides. | XS | unit test |
-| 0.7 | Unknown-URL sessions are labelled `atspi` on Windows and macOS (`url/capture.rs:109`). | XS | unit test |
-| 0.8 | Address-bar "has focus" check fails open on an error (`url/sidecar.rs:219`); Electron fails closed. | XS | unit test |
-| 0.9 | Keep or Assign after idle doesn't remember the project (`tracker.rs:1078`), so play and the tray's Recent projects pick the old one. A sleep with no cached policy doesn't record the last stop (`tracker.rs:926`). | XS | unit tests |
+| # | Was | Now |
+|---|---|---|
+| 0.1 | Window titles were queued and sent when the org had "Window titles" off. The server dropped them on arrival. | Blanked before they're queued, as Electron does. Why one is missing still goes. e2e: titles on gave 3 of 3 queued samples a title; titles off, 0 of 2. |
+| 0.2 | A remote sign-out (401) cleared only the session. The offline cache, `last-stop.json` and the idle hold were left for the next person on the machine (the device id is shared), and another person's uploaded website history stayed on disk. | `Tracker::forget_session` clears the cache, last stop and idle hold on both kinds of sign-out, and deletes the website sessions already uploaded. When the agent starts, every website session that isn't the new person's is deleted, sent or not, even with website tracking off (Electron's `discardOtherOwners`). e2e: after the device is revoked, the login screen shows, the cache is gone, and the uploaded sessions go (3 down to the 1 unsent). **Left as it was:** unsent captures and website sessions stay for the same person and are dropped if someone else signs in. Electron deletes them on any sign-out (decision 4.7). A 401 from URL sync isn't acted on itself, because the status refresh meets the same 401 within 30 s and signs out. |
+| 0.3 | Cached capture settings weren't applied after a relaunch, so the Wayland screenshot banner and a mobile-only block didn't come back. | They're applied once when the agent starts (`SettingsSource::Cached`), as Electron's gate is primed. A cached block shows again without recording a second stop or alerting. e2e: the notice and the banner both reappear on relaunch, and `last-stop.json` isn't rewritten. |
+| 0.4 | Work finished offline dropped out of today's total. | Every queued stop path (stop, switch, quit, sleep) adds the stretch to the cached day totals (`add_worked_offline`, Electron's `addWorkedSeconds`). Cached totals stand while timer changes are queued (that branch of `status()` has no test), and a stop backdated to an earlier day leaves today's alone. e2e: 5:38 holds through an offline refresh, an offline relaunch and the replay. |
+| 0.5 | URL capture stayed off after a cancelled sign-out, and the open website session wasn't uploaded at quit. | The URL thread compares the capture's own timer state each second, so it recovers after a sign-out's upload. Stopping the agent closes the open session at once and leaves the capture for the quit drain. e2e: website readings resume after "Stay signed in", and quit leaves 0 unsent. URL capture now reads idle as the timer does (`idle_seconds`), so the same test hook drives both. |
+| 0.6 | Crash-recovery thresholds were read from the environment in release builds. | They're developer overrides (`dev_env`). |
+| 0.7 | Unreadable browser windows were labelled `atspi` on every OS. | `apple-events` on macOS, `uia` on Windows. |
+| 0.8 | The address bar's focus check failed open on an error. | It fails closed (`[atspi-error]`), as in Electron. |
+| 0.9 | Keep or Assign after idle didn't remember the project, and a sleep with no idle policy cached recorded no stop. | Both fixed, with unit tests. |
 
 ## 1. Finish here: provable on Linux
 
@@ -120,7 +120,7 @@ These are bugs in what Rust already does, not missing features.
 | 4.4 | Slint licence. | Required to ship. |
 | 4.5 | macOS input counts: ask for another permission or not. | 2.4 |
 | 4.6 | At switchover: launch at login and timer auto-start on by default, as in Electron (both opt-in in the preview). | Behaviour change for everyone. |
-| 4.7 | Unsent captures at sign-out: Rust keeps them for the same person's next sign-in; Electron deletes them. | Data handling. |
+| 4.7 | Unsent captures (screenshots, activity, app events, website sessions) at sign-out, including the server revoking the session: Rust keeps them for the same person's next sign-in and drops them if anyone else signs in; Electron deletes them, calling leftovers on a shared machine "a disclosure". | Data handling. |
 | 4.9 | **Hand over the session from the last Electron release**, so people don't pair again (5.6). | Without it, everyone signs in again at switchover. |
 | 4.8 | Names: package `hiday` vs `hiday-rs`, artifact names (the landing page links `hiday-*`), and dropping "(Rust preview)". | Download links and replacing Electron. |
 
@@ -147,7 +147,7 @@ These came up in the audit. They're kept as they are unless someone objects:
 
 ## Order
 
-1. **Group 0**, all of it. It's small and fixes wrong or leaked data.
+1. ~~**Group 0**~~, done 2026-12-23.
 2. **1.1–1.3** (getting noticed), then **1.27** `hiday://`.
 3. **1B, 1C and 1D.** Most items are independent.
 4. **1E**, then **group 2**, as decisions 4.2–4.5 land.

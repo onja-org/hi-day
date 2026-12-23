@@ -216,8 +216,12 @@ mod linux {
             Ok(None) => return fail("[no-address-bar] The focused window exposes no address bar."),
             Err(()) => return fail("[atspi-timeout] The window's accessibility tree took too long to search."),
         };
-        if atspi::state_has(bus, &window.bus, &bar, atspi::STATE_FOCUSED) == Some(true) {
-            return fail("[address-bar-focused] The address bar has keyboard focus.");
+        // Unknown counts as focused, as in Electron: what's half-typed into
+        // the bar is not a page anyone is on.
+        match atspi::state_has(bus, &window.bus, &bar, atspi::STATE_FOCUSED) {
+            Some(false) => {}
+            Some(true) => return fail("[address-bar-focused] The address bar has keyboard focus."),
+            None => return fail("[atspi-error] Whether the address bar has keyboard focus could not be read."),
         }
         let Some(url) = atspi::text(bus, &window.bus, &bar) else {
             return fail("[atspi-error] The address bar's text could not be read.");

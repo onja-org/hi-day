@@ -170,10 +170,12 @@ pub fn linux_sample(x11: Option<&Focus>, wayland: bool, atspi: Option<&Focus>, s
 }
 
 /// `POST /device/app-events` item. A sample with no app isn't worth a row.
-pub fn app_event_payload(sample: &WindowSample) -> Option<serde_json::Value> {
+/// With "Window titles" off the title never leaves the machine, not even
+/// into the queue; why one is missing still does.
+pub fn app_event_payload(sample: &WindowSample, keep_titles: bool) -> Option<serde_json::Value> {
     let app = sample.app_name.as_ref()?;
     let mut event = serde_json::json!({ "appName": app, "sampledAt": sample.sampled_at });
-    if let Some(title) = &sample.title {
+    if let Some(title) = sample.title.as_ref().filter(|_| keep_titles) {
         event["title"] = title.clone().into();
     }
     if let Some(reason) = sample.title_unavailable {
@@ -395,16 +397,26 @@ mod tests {
         assert_eq!(s.app_name.as_deref(), Some("Firefox"));
         let s = linux_sample(None, true, None, AT);
         assert_eq!(s.title_unavailable, Some(TitleUnavailableReason::NotExposed));
-        assert_eq!(app_event_payload(&s), None, "nothing to report, no row");
+        assert_eq!(app_event_payload(&s, true), None, "nothing to report, no row");
     }
 
     #[test]
     fn payload_matches_the_backend_dto() {
         let s = linux_sample(Some(&focus("KeePassXC", "")), false, None, AT);
         assert_eq!(
-            app_event_payload(&s).unwrap(),
+            app_event_payload(&s, true).unwrap(),
             serde_json::json!({ "appName": "KeePassXC", "sampledAt": AT, "titleUnavailableReason": "hidden-by-app" })
         );
+    }
+
+    #[test]
+    fn titles_off_keeps_the_title_off_the_wire() {
+        let s = linux_sample(Some(&focus("Firefox", "Payroll — Hi Day")), false, None, AT);
+        assert_eq!(app_event_payload(&s, true).unwrap()["title"], "Payroll — Hi Day");
+        assert_eq!(app_event_payload(&s, false).unwrap(), serde_json::json!({ "appName": "Firefox", "sampledAt": AT }));
+        // Why a title is missing is not the title: it still goes.
+        let hidden = linux_sample(Some(&focus("KeePassXC", "")), false, None, AT);
+        assert_eq!(app_event_payload(&hidden, false).unwrap()["titleUnavailableReason"], "hidden-by-app");
     }
 
     #[test]

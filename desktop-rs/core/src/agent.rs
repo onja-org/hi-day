@@ -65,8 +65,18 @@ pub enum ScreenshotGrant {
     Noisy,
 }
 
-/// What the shell is told when settings change.
-pub type SettingsListener = Box<dyn Fn(&CaptureSettings) + Send + Sync>;
+/// What the shell is told: the cached settings once at start, then each change.
+pub type SettingsListener = Box<dyn Fn(&CaptureSettings, SettingsSource) + Send + Sync>;
+
+/// Where settings handed to the listener came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsSource {
+    /// What an earlier run cached, applied once at start: it's not news, so
+    /// nothing it says is announced again (that already happened).
+    Cached,
+    /// The server, differing from what was applied before.
+    Server,
+}
 
 pub struct Agent {
     stopped: Arc<AtomicBool>,
@@ -120,6 +130,11 @@ impl Agent {
         queue.register(Arc::new(AppEventSender { api: api.clone(), token: token.clone(), owner: owner.clone() }));
         queue.register(Arc::new(ScreenshotSender { api: api.clone(), token: token.clone(), owner: owner.clone() }));
         queue.register(Arc::new(ActivitySender { api: api.clone(), token: token.clone(), owner: owner.clone() }));
+        // Nobody else's browsing stays here, whatever this organisation records.
+        let foreign = crate::url::store::forget_other_owners_at(data_dir, &owner, &tracker.session().device_id);
+        if foreign > 0 {
+            eprintln!("url capture: dropped {foreign} session(s) recorded under another account");
+        }
         // What this session last heard, else what an earlier one cached —
         // so capture carries on offline, within the trust window.
         let settings = Arc::new(Mutex::new(tracker.cached_capture_settings()));
@@ -158,6 +173,13 @@ impl Agent {
             // What this session's poll last said about Record activity: the
             // cache and the first answer are never mistaken for a change.
             let mut last_recording: Option<bool> = None;
+            // Primed from the cache, as Electron's gate is: the poll only
+            // reports changes, so settings the server still agrees with
+            // would otherwise never reach the shell after a relaunch.
+            let cached = settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(cached) = cached {
+                on_settings(&cached, SettingsSource::Cached);
+            }
             std::thread::spawn(move || loop {
                 let fetched = api.capture_settings(&token);
                 if std::env::var_os("HIDAY_DEBUG_SETTINGS").is_some() {
@@ -169,7 +191,7 @@ impl Agent {
                         tracker.remember_capture_settings(&fresh);
                         *settings.lock().unwrap_or_else(|e| e.into_inner()) = Some(fresh.clone());
                         if changed {
-                            on_settings(&fresh);
+                            on_settings(&fresh, SettingsSource::Server);
                         }
                         let recording = fresh.activity_tracking_enabled;
                         if last_recording.is_some_and(|was| was != recording) && tracker.is_tracking() {
@@ -203,7 +225,11 @@ impl Agent {
             std::thread::spawn(move || {
                 let mut was_sampling = false;
                 loop {
-                    let allowed = settings.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.tracks_apps());
+                    let (allowed, keep_titles) = settings
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .as_ref()
+                        .map_or((false, false), |s| (s.tracks_apps(), s.window_tracking_enabled));
                     let sampling = allowed && tracker.is_tracking() && tracker.capture_trusted();
                     if sampling {
                         #[cfg(target_os = "linux")]
@@ -225,7 +251,7 @@ impl Agent {
                             if std::env::var_os("HIDAY_DEBUG_FOCUS").is_some() {
                                 eprintln!("sample: {:?} — {:?} ({:?})", sample.app_name, sample.title, sample.title_unavailable);
                             }
-                            if let Some(event) = capture::app_event_payload(&sample) {
+                            if let Some(event) = capture::app_event_payload(&sample, keep_titles) {
                                 queue.enqueue(APP_EVENT_KIND, &capture::owned(event, &owner), None);
                             }
                         }
@@ -376,7 +402,6 @@ impl Agent {
             let device_id = tracker.session().device_id.clone();
             let owner = owner.clone();
             std::thread::spawn(move || {
-                let mut was_tracking = None;
                 let mut last_sync = Instant::now();
                 // A capture that couldn't start (its database won't open, no
                 // reader to run) stays off until the next sign-in, rather
@@ -395,7 +420,6 @@ impl Agent {
                             if unavailable {
                                 eprintln!("url capture could not start; off until the next sign-in");
                             }
-                            was_tracking = Some(tracking);
                         }
                         (false, Some(capture)) => {
                             capture.stop();
@@ -408,9 +432,13 @@ impl Agent {
                     let current_capture = slot.clone();
                     drop(slot);
                     if let Some(capture) = current_capture {
-                        if was_tracking != Some(tracking) {
+                        // Compared with the capture itself, not with what this
+                        // loop last told it: a sign-out's upload closes the
+                        // open session, and if the sign-out is cancelled the
+                        // capture is put right here within a second. Never
+                        // once stopping: quit and sign-out close it for good.
+                        if capture.timer_running() != tracking && !stopped.load(Ordering::Relaxed) {
                             capture.set_timer_running(tracking);
-                            was_tracking = Some(tracking);
                         }
                         if last_sync.elapsed() >= URL_SYNC_INTERVAL {
                             last_sync = Instant::now();
@@ -419,7 +447,10 @@ impl Agent {
                         }
                     }
                     if !sleep_unless_stopped(&stopped, Duration::from_secs(1)) {
-                        if let Some(capture) = url.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                        // Stopped, but left in place: quit and sign-out stop
+                        // capture first and then upload, and what it closed
+                        // here is part of that (and of the count shown).
+                        if let Some(capture) = url.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                             capture.stop();
                         }
                         return;
@@ -637,6 +668,7 @@ impl Agent {
     }
 
     /// Closes the open URL session and syncs everything ended (sign-out).
+    /// If the sign-out is then cancelled, the URL thread reopens it.
     fn sync_urls_now(&self) {
         let capture = self.url.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(capture) = capture {
@@ -652,6 +684,12 @@ impl Agent {
 
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Relaxed);
+        // The open website session ends now, not when the URL thread next
+        // wakes: quit counts and uploads what's ended straight after this.
+        // The thread stops the reader itself (that waits on a process).
+        if let Some(capture) = self.url.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            capture.set_timer_running(false);
+        }
     }
 
     /// Sign-out: stop capturing, then try to upload what's queued while the

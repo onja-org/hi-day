@@ -15,10 +15,11 @@ pub const FLOOR_MS: i64 = 2 * 60 * 1000;
 pub const WINDOW_MS: i64 = 60 * 60 * 1000;
 
 fn env_ms(name: &str, default: i64) -> i64 {
-    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+    crate::dev_env(name).and_then(|v| v.parse().ok()).unwrap_or(default)
 }
 
-/// Electron's WM_CRASH_RECOVERY_* test hooks.
+/// Electron's WM_CRASH_RECOVERY_* test hooks: development builds only, as
+/// they decide whose hours a crash keeps.
 pub fn floor_ms() -> i64 {
     env_ms("HIDAY_CRASH_RECOVERY_FLOOR_MS", FLOOR_MS)
 }

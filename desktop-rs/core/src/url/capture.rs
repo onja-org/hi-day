@@ -106,7 +106,7 @@ impl UrlCapture {
             timer_running: AtomicBool::new(timer_running),
             health: Mutex::new(Health { state: Lifecycle::Starting, caps: None, last_error_detail: None }),
             stopped: AtomicBool::new(false),
-            platform_source: Source::Atspi,
+            platform_source: platform_source(),
             this: Mutex::new(std::sync::Weak::new()),
         });
         *capture.this.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&capture);
@@ -144,7 +144,9 @@ impl UrlCapture {
                 if capture.stopped.load(Ordering::SeqCst) {
                     return;
                 }
-                let now_idle = crate::os::system_idle().is_some_and(|d| d >= IDLE_THRESHOLD);
+                // Through `idle_seconds`, as the timer reads it (and so the
+                // same test hook drives both).
+                let now_idle = crate::os::idle_seconds().is_some_and(|s| s >= IDLE_THRESHOLD.as_secs());
                 if now_idle != idle {
                     idle = now_idle;
                     capture.report(Event::IdleChanged(idle));
@@ -195,6 +197,10 @@ impl UrlCapture {
                 );
             }
         }
+    }
+
+    pub fn timer_running(&self) -> bool {
+        self.timer_running.load(Ordering::SeqCst)
     }
 
     pub fn set_timer_running(&self, running: bool) {
@@ -355,6 +361,18 @@ impl UrlCapture {
     }
 }
 
+/// What an unreadable browser window is put down to, per platform — the
+/// reader that would have read it (Electron's `unreadableBrowserOptions`).
+fn platform_source() -> Source {
+    if cfg!(target_os = "macos") {
+        Source::AppleEvents
+    } else if cfg!(windows) {
+        Source::Uia
+    } else {
+        Source::Atspi
+    }
+}
+
 /// "Chrome and Firefox are running without website tracking, …" — as
 /// `url-capture-health.ts` words it.
 pub fn blind_detail(names: &[String]) -> String {
@@ -376,6 +394,12 @@ pub fn blind_detail(names: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unreadable_window_is_put_down_to_this_platforms_reader() {
+        let expected = if cfg!(target_os = "macos") { Source::AppleEvents } else if cfg!(windows) { Source::Uia } else { Source::Atspi };
+        assert_eq!(platform_source(), expected);
+    }
 
     #[test]
     fn blind_browsers_are_named_in_the_devices_page_detail() {

@@ -64,7 +64,9 @@ pub const DEV_OVERRIDES: bool = cfg!(any(debug_assertions, feature = "dev-overri
 
 /// Every override `dev_env` reads. The logging switches (`HIDAY_DEBUG_*`)
 /// aren't among them: they change nothing that's sent.
-pub const DEV_OVERRIDE_NAMES: [&str; 17] = [
+pub const DEV_OVERRIDE_NAMES: [&str; 19] = [
+    "HIDAY_CRASH_RECOVERY_FLOOR_MS",
+    "HIDAY_CRASH_RECOVERY_WINDOW_MS",
     "HIDAY_PLAIN_QUEUE",
     "HIDAY_DEBUG_PANIC_IN_QUIT",
     "DESKTOP_API_URL",

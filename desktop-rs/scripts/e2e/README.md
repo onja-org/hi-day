@@ -35,6 +35,19 @@ scripts/e2e/cleanup.sh        # delete the rows the run created (local dev DB on
 
 Signs in, then quits and queues a start 40 days back, past the 30 days a device may reach, so the server really refuses it. On relaunch the dialog names the start with its date and the server's reason, says the timer is stopped, and offers **Resume timer**, which starts one now. Same env as `e2e.sh`.
 
+## Group 0 of the completion plan: `group0.sh`
+
+Covers the bugs fixed first (`docs/completion-plan.md`, group 0). The URL reader is Electron's scripted mock, as in `url-capture.sh`, and idle is read from a file holding 0. Prints counts and hosts only, never titles.
+
+- **A.** Window titles on, then off: what's queued on disk carries no title once they're off.
+- **B.** A cancelled sign-out (offline, "Stay signed in"): website readings carry on.
+- **C.** A stop made offline stays on today's total across an offline refresh, an offline relaunch and the replay.
+- **D.** Relaunch with a cached mobile-only block, then with screenshots on and no grant: the notice and the "Allow screenshots" banner are back at once, and the stop isn't recorded twice.
+- **E.** Quit with a website open: it's uploaded in the drain.
+- **F.** The server revokes the session: the login screen shows, the offline cache is gone, and so are the website sessions already sent. The last stop and idle hold are cleared too, but nothing has made them by then, so only the unit test (`a_revoked_session_leaves_nothing_for_the_next_person`) proves those.
+
+From a fresh HOME the first launch writes the browser launchers and shows "One quick step". Its Continue restarts the browsers running on the desktop, so the script never presses it; it relaunches instead.
+
 ## Idle, sleep, offline and quit: `offline-idle.sh`
 
 ```bash

@@ -178,18 +178,44 @@ impl UrlStore {
         let _ = self.conn().execute("DELETE FROM url_sessions", []);
     }
 
-    /// Deletes unsynced sessions that aren't `owner`'s: they can never be
-    /// uploaded safely. Untagged rows count as `owner`'s only when they're
-    /// from this same device (written before owners were recorded).
+    /// Deletes every session that isn't `owner`'s, sent or not: nobody
+    /// else's browsing stays on the machine (Electron's
+    /// `discardOtherOwners`), and what's unsent can never be uploaded
+    /// safely. Untagged rows count as `owner`'s only when they're from
+    /// this same device (written before owners were recorded).
     pub fn drop_foreign(&self, owner: &str, device_id: &str) -> usize {
         self.conn()
             .execute(
-                "DELETE FROM url_sessions WHERE synced_at IS NULL
-                   AND NOT (owner IS ?1 OR (owner IS NULL AND device_id IS ?2))",
+                "DELETE FROM url_sessions WHERE NOT (owner IS ?1 OR (owner IS NULL AND device_id IS ?2))",
                 params![owner, device_id],
             )
             .unwrap_or(0)
     }
+
+    /// Deletes the sessions already uploaded: at sign-out nothing is left
+    /// to do with them. What's unsent stays for the same person's next
+    /// sign-in (and goes if anyone else signs in first).
+    pub fn forget_synced(&self) -> usize {
+        self.conn().execute("DELETE FROM url_sessions WHERE synced_at IS NOT NULL", []).unwrap_or(0)
+    }
+}
+
+/// The store at `data_dir`, if there is one: capture may be off, with no
+/// store open to ask.
+fn existing(data_dir: &Path) -> Option<UrlStore> {
+    let path = data_dir.join(DB_FILE);
+    path.exists().then(|| UrlStore::open(&path).ok()).flatten()
+}
+
+/// As someone signs in: anybody else's sessions go, whether or not this
+/// person's organisation records websites.
+pub fn forget_other_owners_at(data_dir: &Path, owner: &str, device_id: &str) -> usize {
+    existing(data_dir).map_or(0, |store| store.drop_foreign(owner, device_id))
+}
+
+/// As someone signs out, here or by the server revoking the session.
+pub fn forget_synced_at(data_dir: &Path) -> usize {
+    existing(data_dir).map_or(0, |store| store.forget_synced())
 }
 
 /// What one upload attempt said.
@@ -291,6 +317,31 @@ mod tests {
             source: Source::Atspi,
             confidence: Confidence::Displayed,
         }
+    }
+
+    #[test]
+    fn signing_in_drops_everyone_elses_sessions_sent_or_not_and_signing_out_the_sent_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = UrlStore::open(&dir.path().join(DB_FILE)).unwrap();
+        store.upsert_owned(&session("ada-sent", Some(2)), Some("ada")).unwrap();
+        store.upsert_owned(&session("ada-unsent", Some(2)), Some("ada")).unwrap();
+        store.upsert_owned(&session("bob-sent", Some(2)), Some("bob")).unwrap();
+        store.upsert_owned(&session("bob-unsent", Some(2)), Some("bob")).unwrap();
+        store.upsert(&session("untagged", Some(2))).unwrap(); // device "d", before owners
+        store.mark_synced(&["ada-sent".into(), "bob-sent".into()], 5);
+        let ids = |s: &UrlStore| {
+            let mut ids: Vec<String> = s.conn().prepare("SELECT id FROM url_sessions").unwrap()
+                .query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(forget_other_owners_at(dir.path(), "ada", "d"), 2);
+        assert_eq!(ids(&store), ["ada-sent", "ada-unsent", "untagged"]);
+        assert_eq!(forget_synced_at(dir.path()), 1);
+        assert_eq!(ids(&store), ["ada-unsent", "untagged"]);
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(forget_other_owners_at(empty.path(), "ada", "d"), 0);
+        assert!(!empty.path().join(DB_FILE).exists(), "no store is made just to be emptied");
     }
 
     #[test]

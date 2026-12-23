@@ -289,6 +289,9 @@ impl RunningEntryStore for CountedRunning<'_> {
         let now = idle::iso_from_ms(local_now_ms() + self.server_offset_ms.load(Ordering::Relaxed));
         self.cache.remember_running(entry, &now);
     }
+    fn finished_offline(&self, entry: &TimeEntry) {
+        self.cache.add_worked_offline(entry);
+    }
 }
 
 /// Now on this machine's clock, in ms — what the power/quit paths capture
@@ -452,7 +455,17 @@ impl Tracker {
         let sleep_unsettled = self.holds.load().is_some_and(|h| h.timer_running);
         let raced = self.generation.load(Ordering::SeqCst) != generation || pending.has_pending() || sleep_unsettled;
         match fetched {
-            Ok(Fetched { projects_enabled, projects, current, idle_policy, day_start_ms, totals, clock_offset_ms }) => {
+            Ok(Fetched { projects_enabled, projects, current, idle_policy, day_start_ms, mut totals, clock_offset_ms }) => {
+                // Timer changes still queued aren't in the server's figures
+                // yet; the cached totals have them (`add_worked_offline`),
+                // so they stand for the same day until the queue is sent.
+                if pending.has_pending() {
+                    let zone = zone_of(idle_policy.as_ref().or(self.cache.read().idle_policy.as_ref())).map(str::to_owned);
+                    let day = day::day_key(day_start_ms, zone.as_deref());
+                    if let Some(cached) = self.cache.read().today.filter(|t| t.day == day) {
+                        totals = Some(cached.totals);
+                    }
+                }
                 if let Some(offset) = clock_offset_ms {
                     self.server_offset_ms.store(offset, Ordering::Relaxed);
                 }
@@ -925,11 +938,15 @@ impl Tracker {
         };
         let Some(policy) = self.cache.read().idle_policy else {
             let _guard = self.act();
+            let at = idle::iso_from_ms(at_local_ms + offset);
+            // Recorded as every other stop is, for the reminder and the
+            // "stopped at … when the computer went to sleep" line.
+            self.remember_stop(StopReason::Sleep, &at, Some(&running), None);
             let pending = self.pending_at(at_local_ms);
             if let Err(e) = pending.pause_durably(self.token(), &self.parting_api, None, Some(StopReason::Sleep)) {
                 eprintln!("pause on suspend failed: {}", e.message());
             }
-            return SleepOutcome::Paused { at: idle::iso_from_ms(at_local_ms + offset) };
+            return SleepOutcome::Paused { at };
         };
         let held_from_ms = match policy.handling {
             IdleHandling::Off => at_local_ms,
@@ -1084,10 +1101,13 @@ impl Tracker {
             &self.api,
             Some(started_at),
             idle_seconds,
-        )?;
-        self.holds.clear();
-        self.forget_stop();
-        Ok(settled)
+        );
+        if settled.is_ok() {
+            self.holds.clear();
+        }
+        // Play and the tray's Recent projects pick up where Keep or Assign left off.
+        self.started(&settled);
+        settled
     }
 
     // --- Sign out ----------------------------------------------------------
@@ -1103,12 +1123,28 @@ impl Tracker {
             }
         }
         self.api.logout(self.token());
-        self.cache.clear();
-        self.holds.clear();
-        // The signed-out reminder is about logging back in, not any stop.
-        self.forget_stop();
+        self.forget_session();
         // Queued timer changes stay: they're this person's hours, stamped
         // with them, and replay at their next sign-in here.
+    }
+
+    /// The session is over, whoever ended it — this person here, or the
+    /// server revoking it (a 401). Projects, totals, settings and the
+    /// running entry belong to it, not to this machine: the device id is
+    /// shared by everyone who signs in here, so left behind they would
+    /// greet the next person as their own ("Keep" for someone else's
+    /// timer). The signed-out reminder is about signing back in, not any
+    /// stop. An idle hold names no owner either: left, the next person
+    /// would be asked about someone else's idle time, and a sleep hold's
+    /// settle could pause their own timer. No network: the token may
+    /// already be dead.
+    /// Website sessions already uploaded go too: nothing is left to do
+    /// with them (what's unsent stays for this person, decision 4.7).
+    pub fn forget_session(&self) {
+        self.cache.clear();
+        self.holds.clear();
+        self.forget_stop();
+        crate::url::store::forget_synced_at(&self.data_dir);
     }
 }
 
@@ -1148,6 +1184,38 @@ mod sleep_tests {
     }
 
     const MINUTE: i64 = 60_000;
+
+    #[test]
+    fn assigning_idle_time_makes_that_project_the_one_play_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = offline_tracker(dir.path(), Some(IdleHandling::Flag));
+        t.cache.update(|c| c.running_entry = None);
+        t.holds.save(&IdleHold {
+            project_id: Some("p1".into()),
+            task_id: None,
+            idle_started_at: idle::iso_from_ms(local_now_ms() - 20 * MINUTE),
+            returned_at: Some(crate::now_iso()),
+            reason: HoldReason::Timeout,
+            timer_running: false,
+        });
+        assert!(t.assign_hold("p2").is_ok_and(|s| s.queued));
+        assert_eq!(t.hold(), None);
+        assert_eq!(t.last_project(), Some(("p2".into(), None)));
+    }
+
+    #[test]
+    fn a_revoked_session_leaves_nothing_for_the_next_person() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = offline_tracker(dir.path(), Some(IdleHandling::Flag));
+        t.remember_stop(StopReason::DailyLimit, &crate::now_iso(), t.cache.read().running_entry.as_ref(), None);
+        assert_eq!(t.hold_for_sleep(local_now_ms()), SleepOutcome::Held);
+        assert!(t.last_stop().is_some() && t.hold().is_some());
+        t.forget_session();
+        let cache = t.cache.read();
+        assert!(cache.running_entry.is_none() && cache.idle_policy.is_none());
+        assert!(t.last_stop().is_none(), "no crash recovery or Keep for the next person");
+        assert!(t.hold().is_none(), "no idle question about someone else's time");
+    }
 
     #[test]
     fn going_to_sleep_stops_nothing_and_sends_nothing() {
@@ -1294,6 +1362,10 @@ mod sleep_tests {
         assert!(matches!(t.hold_for_sleep(local_now_ms()), SleepOutcome::Paused { .. }));
         assert_eq!(t.hold(), None);
         assert!(matches!(t.pending().load().as_slice(), [PendingOp::Stop { reason: Some(r), .. }] if r == "sleep"));
+        assert_eq!(t.last_stop().map(|s| (s.reason, s.project_id)), Some((StopReason::Sleep, Some("p1".into()))));
+        // Ended offline: on today's cached totals, so a restart still shows it.
+        let worked = t.cache.read().today.map_or(0, |d| d.totals.worked_seconds);
+        assert!((7190..=7210).contains(&worked), "{worked}");
     }
 
     #[test]

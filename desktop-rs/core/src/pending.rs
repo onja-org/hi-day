@@ -256,6 +256,9 @@ impl TimerApi for ApiClient {
 pub trait RunningEntryStore {
     fn read(&self) -> Option<TimeEntry>;
     fn write(&self, entry: Option<TimeEntry>);
+    /// `entry` ended here but only reached the queue: no server figure
+    /// counts it yet.
+    fn finished_offline(&self, _entry: &TimeEntry) {}
 }
 
 /// When replay may next be tried. Lives with the session, not the
@@ -777,6 +780,9 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
         // so a lone pause call would close the wrong entry.
         if !waiting.is_empty() {
             let settled = self.flush(token, api).settled;
+            if !settled {
+                self.running.finished_offline(&ended);
+            }
             return Ok(Settled { entry: ended, queued: !settled });
         }
 
@@ -794,7 +800,10 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
                 self.save(&rest);
                 Ok(Settled { entry, queued: false })
             }
-            Err(_) => Ok(Settled { entry: ended, queued: true }),
+            Err(_) => {
+                self.running.finished_offline(&ended);
+                Ok(Settled { entry: ended, queued: true })
+            }
         }
     }
 
@@ -818,7 +827,9 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
         ops.push(self.stamp(stop_of(&current, at, op_id, reason)));
         self.save(&ops);
         self.running.write(None);
-        Ok(Settled { entry: TimeEntry { ended_at: Some(at.to_owned()), ..current }, queued: true })
+        let ended = TimeEntry { ended_at: Some(at.to_owned()), ..current };
+        self.running.finished_offline(&ended);
+        Ok(Settled { entry: ended, queued: true })
     }
 
     /// `idle_seconds`: the stretch an idle Keep folds back in, reported
@@ -889,6 +900,7 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
         ops.push(self.stamp(start_op(project_id, task_id, at, start_op_id, None, &entry.id)));
         self.save(&ops);
         self.running.write(Some(entry.clone()));
+        self.running.finished_offline(&TimeEntry { ended_at: Some(at.to_owned()), ..current });
         Settled { entry, queued: true }
     }
 

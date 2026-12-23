@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use hiday_core::agent::Agent;
+use hiday_core::agent::{Agent, SettingsSource};
 use hiday_core::api::{ApiClient, ApiError, CompletedTotals, CurrentTimer, IdlePolicy, PairingPoll, Project, StopReason, Task, TimeEntry};
 use hiday_core::capture::{self, CaptureSettings};
 use hiday_core::idle::{self, IdleAction, IdleDetector, IdleHold};
@@ -400,9 +400,9 @@ fn show_main(session: Session) {
         &core().data_dir,
         tracker,
         APP_VERSION,
-        Box::new(|settings| {
+        Box::new(|settings, source| {
             let settings = settings.clone();
-            let _ = slint::invoke_from_event_loop(move || apply_capture_settings(&settings));
+            let _ = slint::invoke_from_event_loop(move || apply_capture_settings(&settings, source));
         }),
     )));
     with_state(|s| {
@@ -421,8 +421,14 @@ fn show_main(session: Session) {
 fn handle_api_error(err: ApiError) {
     match err {
         ApiError::Unauthorized(_) => {
+            let ended = tracker();
             background(
-                || core().store.clear(),
+                move || {
+                    if let Some(t) = ended {
+                        t.forget_session();
+                    }
+                    core().store.clear();
+                },
                 |_| show_login("You've been signed out on this device. Sign in again to keep tracking."),
             );
         }
@@ -453,7 +459,7 @@ fn refresh_screenshot_grant() {
 
 /// Settings changed. `mobile_only` leaves this agent nothing to track:
 /// the server has already ended the entry, and starting is refused.
-fn apply_capture_settings(settings: &CaptureSettings) {
+fn apply_capture_settings(settings: &CaptureSettings, source: SettingsSource) {
     // For the reminder that reaches someone after they've signed out.
     hiday_core::reminder::cache(&core().data_dir, &settings.reminders);
     if let Some(url) = &settings.web_app_url {
@@ -476,7 +482,9 @@ fn apply_capture_settings(settings: &CaptureSettings) {
     let was = with_state(|s| std::mem::replace(&mut s.blocked, notice));
     if was != notice {
         clear_error();
-        if notice.is_some() {
+        // A block cached from an earlier run shows again, but its stop was
+        // recorded and announced back then.
+        if notice.is_some() && source == SettingsSource::Server {
             // The server ended the timer: the next reminder says so.
             with_tracker(|t| t.remember_server_stop(StopReason::AppNotAllowed), |_| {});
             get_attention("Time tracking stopped", notice.unwrap_or_default());

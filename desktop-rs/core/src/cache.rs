@@ -109,6 +109,42 @@ impl OfflineCache {
     pub fn clear(&self) {
         let _ = fs::remove_file(&self.path);
     }
+
+    /// An entry that ended offline is only in the queue: no server figure
+    /// has it yet, so the day's cached totals take it on here, or a restart
+    /// shows the day as though the work never happened (Electron's
+    /// `addWorkedSeconds`). The server's next totals replace these whole.
+    /// A stretch ending on a new day starts that day's totals; the old
+    /// day's are left alone.
+    pub fn add_worked_offline(&self, entry: &TimeEntry) {
+        let (Some(start), Some(end)) = (crate::idle::ms_from_iso(&entry.started_at), entry.ended_at.as_deref().and_then(crate::idle::ms_from_iso)) else {
+            return;
+        };
+        let seconds = (end - start) / 1000 - entry.paused_seconds.max(0);
+        if seconds <= 0 {
+            return;
+        }
+        let seconds = seconds as u64;
+        self.update(|s| {
+            let day = crate::day::day_key(end, s.idle_policy.as_ref().and_then(|p| p.timezone.as_deref()));
+            // Ended on a day before the one cached (a stop backdated to a
+            // sleep or a crash): that day is gone from view, and today's
+            // figures aren't its to replace.
+            if s.today.as_ref().is_some_and(|t| t.day > day) {
+                return;
+            }
+            let today = s.today.take().filter(|t| t.day == day).unwrap_or_else(|| TodayTotals { day, totals: CompletedTotals::default() });
+            let mut totals = today.totals;
+            totals.worked_seconds += seconds;
+            if let Some(id) = &entry.project_id {
+                match totals.projects.iter_mut().find(|p| p.project_id.as_ref() == Some(id)) {
+                    Some(p) => p.seconds += seconds,
+                    None => totals.projects.push(crate::api::ProjectSeconds { project_id: Some(id.clone()), seconds }),
+                }
+            }
+            s.today = Some(TodayTotals { day: today.day, totals });
+        });
+    }
 }
 
 impl RunningEntryStore for &OfflineCache {
@@ -117,6 +153,9 @@ impl RunningEntryStore for &OfflineCache {
     }
     fn write(&self, entry: Option<TimeEntry>) {
         self.remember_running(entry, &crate::now_iso());
+    }
+    fn finished_offline(&self, entry: &TimeEntry) {
+        self.add_worked_offline(entry);
     }
 }
 
@@ -129,6 +168,69 @@ pub fn set_running(state: &mut CacheState, entry: Option<TimeEntry>, now: &str) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ended(project: Option<&str>, start: &str, end: &str, paused_seconds: i64) -> TimeEntry {
+        TimeEntry {
+            id: "e".into(),
+            project_id: project.map(str::to_owned),
+            task_id: None,
+            started_at: start.into(),
+            ended_at: Some(end.into()),
+            paused_at: None,
+            paused_seconds,
+        }
+    }
+
+    #[test]
+    fn work_finished_offline_joins_the_days_totals() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = OfflineCache::new(dir.path(), "d");
+        cache.update(|s| {
+            s.idle_policy = Some(IdlePolicy { handling: crate::api::IdleHandling::Flag, threshold_minutes: 5, timezone: Some("UTC".into()) });
+            s.today = Some(TodayTotals {
+                day: "2026-12-23".into(),
+                totals: CompletedTotals {
+                    worked_seconds: 600,
+                    projects: vec![crate::api::ProjectSeconds { project_id: Some("p1".into()), seconds: 600 }],
+                },
+            });
+        });
+        cache.add_worked_offline(&ended(Some("p1"), "2026-12-23T09:00:00.000Z", "2026-12-23T10:00:00.000Z", 0));
+        cache.add_worked_offline(&ended(Some("p2"), "2026-12-23T10:00:00.000Z", "2026-12-23T10:30:00.000Z", 300));
+        cache.add_worked_offline(&ended(None, "2026-12-23T11:00:00.000Z", "2026-12-23T11:01:00.000Z", 0));
+        let today = cache.read().today.unwrap();
+        assert_eq!(today.day, "2026-12-23");
+        assert_eq!(today.totals.worked_seconds, 600 + 3600 + 1500 + 60, "paused time isn't work");
+        let p = |id: &str| today.totals.projects.iter().find(|p| p.project_id.as_deref() == Some(id)).unwrap().seconds;
+        assert_eq!((p("p1"), p("p2")), (4200, 1500));
+    }
+
+    #[test]
+    fn work_finished_on_a_new_day_starts_that_days_totals() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = OfflineCache::new(dir.path(), "d");
+        cache.update(|s| {
+            s.today = Some(TodayTotals { day: "2026-12-22".into(), totals: CompletedTotals { worked_seconds: 9999, projects: vec![] } })
+        });
+        // No zone cached: the machine's own calendar, so stay clear of midnight.
+        cache.add_worked_offline(&ended(Some("p1"), "2026-12-23T11:00:00.000Z", "2026-12-23T12:00:00.000Z", 0));
+        let today = cache.read().today.unwrap();
+        assert_eq!(today.day, crate::day::day_key(crate::idle::ms_from_iso("2026-12-23T12:00:00.000Z").unwrap(), None));
+        assert_eq!(today.totals.worked_seconds, 3600);
+    }
+
+    #[test]
+    fn work_ending_on_an_earlier_day_leaves_todays_totals_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = OfflineCache::new(dir.path(), "d");
+        let today = TodayTotals { day: "2026-12-23".into(), totals: CompletedTotals { worked_seconds: 600, projects: vec![] } };
+        cache.update(|s| {
+            s.idle_policy = Some(IdlePolicy { handling: crate::api::IdleHandling::Flag, threshold_minutes: 5, timezone: Some("UTC".into()) });
+            s.today = Some(today.clone());
+        });
+        cache.add_worked_offline(&ended(Some("p1"), "2026-12-22T20:00:00.000Z", "2026-12-22T22:00:00.000Z", 0));
+        assert_eq!(cache.read().today, Some(today));
+    }
 
     #[test]
     fn another_devices_cache_reads_as_empty() {
