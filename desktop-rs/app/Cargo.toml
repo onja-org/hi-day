@@ -12,6 +12,8 @@ dev-overrides = ["hiday-core/dev-overrides"]
 
 [dependencies]
 hiday-core = { path = "../core" }
+# The timer log's fields.
+serde_json = "1"
 # Software renderer only, no OpenGL. With the GL renderer, a window hidden
 # behind others blocked the event loop ~600ms on every repaint (the buffer
 # swap waits on a compositor that has stopped pacing it), delaying clicks,

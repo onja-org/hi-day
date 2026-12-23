@@ -29,6 +29,7 @@ pub mod reminder;
 #[cfg(target_os = "linux")]
 pub mod crash;
 pub mod screen;
+pub mod timer_log;
 pub mod sealer;
 pub mod setup_state;
 pub mod screencast;

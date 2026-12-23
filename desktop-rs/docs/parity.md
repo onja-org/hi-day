@@ -49,7 +49,7 @@ Each row names Electron's spec files. Port their cases as Rust unit tests along 
 | (Rust-only) | **Failed deletes:** a failed DELETE or `mark_synced` must stop draining. | **done**: the drain and the URL sync stop. |
 | 121f6e51, 397087d9 | **Crash relaunch:** relaunch on a crash, at most 3 in 60 s, then the "Hi Day keeps closing unexpectedly" dialog. | **done** (`crash`): any panic, on any thread, relaunches once per process, using Electron's `crash-relaunch-history.json` and `$APPIMAGE` when set. The new copy waits up to 10 s for the lock. A fourth crash in a minute starts a `--crash-loop` copy that shows Electron's dialog, where "Try again" clears the history. Panics caught on purpose (the launcher sweep) are left alone. |
 | 32348699 | **X11 connection loss:** a lost X11 connection marks the window source down. | **done**: BadWindow (one request's error) is still just "nothing read". A broken connection marks the X11 source Down, logs once and stops reading, and health reads the state on each tick. Checked against a real Xvfb that the test kills (`os::tests::x11_connection_loss_marks_the_source_down`). |
-| 349d021d | **Timer log:** `logs/timer.log` with JSON lines, rotated at 1 MB. | todo (diagnostics). |
+| 349d021d | **Timer log:** `logs/timer.log` with JSON lines, rotated at 1 MB. | **done** (`timer_log`): `logs/timer.log` holds JSON lines with ids and times only, rotated to `.1` at 1 MB. It records launch, relaunch, quit, sleep, wake, shutdown, settled holds, auto-start, and queued, sent, named and dropped ops. An undecided send that repeats is logged once. |
 
 ## Website (URL) capture
 

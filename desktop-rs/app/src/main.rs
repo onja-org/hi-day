@@ -692,6 +692,9 @@ fn auto_start_if_due() {
             // and a question may have come up meanwhile.
             let w = window();
             let busy = with_state(|s| s.running.is_some() || s.hold.is_some()) || w.get_idle_prompt() || w.get_task_panel() || w.get_sign_out_warning() != "";
+            if due {
+                hiday_core::timer_log::write("auto-start", serde_json::json!({ "started": !busy }));
+            }
             if due && !busy {
                 toggle_timer(Origin::Auto);
             }
@@ -711,6 +714,14 @@ fn recover_interrupted_timer() {
         show_stopped_notice(hiday_core::app_stop::message(notice.reason, &hiday_core::last_stop::time_label(&notice.at, hiday_core::localtime::now())));
     }
     let Some((action, recovered)) = t.take_recovery() else { return };
+    hiday_core::timer_log::write(
+        "relaunch",
+        serde_json::json!({
+            "appStop": t.went_away().map(|w| format!("{w:?}").to_lowercase()),
+            "recovery": format!("{action:?}").to_lowercase(),
+            "silentForMs": recovered.silent_for_ms,
+        }),
+    );
     if std::env::var_os("HIDAY_DEBUG_TIMER").is_some() {
         eprintln!("{} recovered timer: {action:?} after {} s", unix_now(), recovered.silent_for_ms / 1000);
     }
@@ -1229,6 +1240,12 @@ fn settle_hold() {
 }
 
 fn show_hold_outcome(outcome: Option<HoldOutcome>, now_ms: i64) {
+    if let Some(outcome) = &outcome {
+        // The kind only: a hold's times are already in the queue's lines.
+        let kind = format!("{outcome:?}");
+        let kind = kind.split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default().to_owned();
+        hiday_core::timer_log::write("hold-settled", serde_json::json!({ "outcome": kind }));
+    }
     match outcome {
         None => {}
         Some(HoldOutcome::CarriedOn) => hide_hold(),
@@ -1769,6 +1786,13 @@ fn quit_for(kind: QuitKind) {
             // An update restart keeps the entry open: the new version's
             // crash recovery carries it on after the short gap.
             let kept_open = restarting && t.prepare_update_restart();
+            hiday_core::timer_log::write(
+                "quit",
+                serde_json::json!({
+                    "reason": match kind { QuitKind::SessionEnding => "shutdown", QuitKind::Person if restarting => "update", QuitKind::Person => "person" },
+                    "keptOpen": kept_open,
+                }),
+            );
             let reason = match kind {
                 QuitKind::SessionEnding => StopReason::Shutdown,
                 QuitKind::Person if restarting => StopReason::AppUpdate,
@@ -2135,6 +2159,7 @@ fn on_power_event(event: hiday_core::os::PowerEvent) {
                 agent.set_awake(false);
             }
             let outcome = t.hold_for_sleep(at);
+            hiday_core::timer_log::write("sleep", serde_json::json!({ "outcome": format!("{outcome:?}") }));
             if let Some(agent) = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                 agent.close_activity();
             }
@@ -2157,6 +2182,7 @@ fn on_power_event(event: hiday_core::os::PowerEvent) {
             }
         }
         PowerEvent::ShuttingDown => {
+            hiday_core::timer_log::write("shutdown", serde_json::json!({}));
             stop_capture();
             t.note_shutdown();
             if let Err(e) = t.pause_durably(at, StopReason::Shutdown) {
@@ -2174,6 +2200,7 @@ fn on_power_event(event: hiday_core::os::PowerEvent) {
                 agent.set_awake(true);
             }
             t.mark_woke();
+            hiday_core::timer_log::write("wake", serde_json::json!({}));
             let paused_at = STOPPED_FOR_SLEEP_AT.lock().unwrap_or_else(|e| e.into_inner()).take();
             let _ = slint::invoke_from_event_loop(move || {
                 with_state(|s| s.auto_start_check = true);
@@ -2264,6 +2291,8 @@ fn main() -> Result<(), slint::PlatformError> {
     };
     // From here on a panic, on any thread, relaunches the app.
     hiday_core::crash::install(hiday_core::data_dir());
+    hiday_core::timer_log::init(&hiday_core::data_dir());
+    hiday_core::timer_log::write("launch", serde_json::json!({ "version": APP_VERSION }));
     // The offline timer queue is sealed with a key from the OS keyring.
     // Asked now, off the UI thread: a keyring can take a moment to answer.
     // Its key is asked for once someone is signed in (`warm_queue_key`).

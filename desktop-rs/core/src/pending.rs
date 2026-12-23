@@ -87,6 +87,18 @@ impl PendingOp {
         }
     }
 
+    /// What the timer log says of it: ids and times only.
+    fn log_fields(&self) -> serde_json::Value {
+        match self {
+            PendingOp::Stop { at, op_id, entry_id, local_entry_id, .. } => {
+                serde_json::json!({ "type": "stop", "opAt": at, "opId": op_id, "entryId": entry_id, "localEntryId": local_entry_id })
+            }
+            PendingOp::Start { at, op_id, local_entry_id, .. } => {
+                serde_json::json!({ "type": "start", "opAt": at, "opId": op_id, "localEntryId": local_entry_id })
+            }
+        }
+    }
+
     fn owner(&self) -> Option<&str> {
         match self {
             PendingOp::Stop { owner, .. } | PendingOp::Start { owner, .. } => owner.as_deref(),
@@ -506,6 +518,7 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
     }
 
     fn stamp(&self, op: PendingOp) -> PendingOp {
+        crate::timer_log::write("queued", op.log_fields());
         op.with_owner(self.owner.as_deref())
     }
 
@@ -574,6 +587,9 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
             // there's no entry for this to end, and sent bare it would end
             // whatever else runs on this device, or be refused.
             if matches!(&op, PendingOp::Stop { local_entry_id: Some(_), entry_id: None, .. }) {
+                let mut fields = op.log_fields();
+                fields["reason"] = "its start never reached the server".into();
+                crate::timer_log::write("dropped", fields);
                 ops.remove(0);
                 self.save(&ops);
                 continue;
@@ -593,6 +609,21 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
                     *idle_seconds,
                 ),
             };
+            let mut sent = op.log_fields();
+            sent["verdict"] = format!("{:?}", verdict(&result)).to_lowercase().into();
+            if let Err(e) = &result {
+                sent["status"] = match e {
+                    ApiError::Http { status, .. } => (*status).into(),
+                    _ => serde_json::Value::Null,
+                };
+                sent["message"] = e.message().into();
+            }
+            match (verdict(&result), &result) {
+                (Verdict::Undecided, Err(e)) => {
+                    crate::timer_log::write_unless_repeated(&format!("{:?}|{}", op.op_id(), e.message()), "sent", sent)
+                }
+                _ => crate::timer_log::write("sent", sent),
+            }
             match verdict(&result) {
                 // Not this session's to send any more, but still this
                 // person's: their next sign-in replays it.
@@ -631,8 +662,14 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
             match (&op, &result) {
                 // Its stops can name the entry now. A refused start never
                 // made one, so they go with it rather than end another entry.
-                (PendingOp::Start { local_entry_id: Some(local), .. }, Ok(entry)) => name_entry(&mut ops, local, &entry.id),
+                (PendingOp::Start { local_entry_id: Some(local), .. }, Ok(entry)) => {
+                    crate::timer_log::write("named", serde_json::json!({ "localEntryId": local, "entryId": entry.id }));
+                    name_entry(&mut ops, local, &entry.id)
+                }
                 (PendingOp::Start { local_entry_id: Some(local), .. }, Err(_)) => {
+                    for stop in ops.iter().filter(|o| matches!(o, PendingOp::Stop { local_entry_id: Some(l), .. } if l == local)) {
+                        crate::timer_log::write("dropped", serde_json::json!({ "opId": stop.op_id(), "reason": "its start was refused" }));
+                    }
                     ops.retain(|o| !matches!(o, PendingOp::Stop { local_entry_id: Some(l), .. } if l == local));
                 }
                 // Queued before starts carried a local id: its stop is the next op.
