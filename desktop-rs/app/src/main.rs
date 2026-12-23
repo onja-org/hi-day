@@ -713,15 +713,18 @@ fn recover_interrupted_timer() {
     if let Some(notice) = t.take_launch_notice() {
         show_stopped_notice(hiday_core::app_stop::message(notice.reason, &hiday_core::last_stop::time_label(&notice.at, hiday_core::localtime::now())));
     }
-    let Some((action, recovered)) = t.take_recovery() else { return };
+    let recovery = t.take_recovery();
+    // Why the last process went and what became of its timer, whether or
+    // not there was one to recover.
     hiday_core::timer_log::write(
         "relaunch",
         serde_json::json!({
             "appStop": t.went_away().map(|w| format!("{w:?}").to_lowercase()),
-            "recovery": format!("{action:?}").to_lowercase(),
-            "silentForMs": recovered.silent_for_ms,
+            "recovery": recovery.as_ref().map(|(action, _)| format!("{action:?}").to_lowercase()),
+            "silentForMs": recovery.as_ref().map(|(_, r)| r.silent_for_ms),
         }),
     );
+    let Some((action, recovered)) = recovery else { return };
     if std::env::var_os("HIDAY_DEBUG_TIMER").is_some() {
         eprintln!("{} recovered timer: {action:?} after {} s", unix_now(), recovered.silent_for_ms / 1000);
     }
@@ -1786,6 +1789,9 @@ fn quit_for(kind: QuitKind) {
             // An update restart keeps the entry open: the new version's
             // crash recovery carries it on after the short gap.
             let kept_open = restarting && t.prepare_update_restart();
+            if hiday_core::dev_env("HIDAY_DEBUG_PANIC_IN_QUIT").is_some() {
+                panic!("HIDAY_DEBUG_PANIC_IN_QUIT");
+            }
             hiday_core::timer_log::write(
                 "quit",
                 serde_json::json!({

@@ -99,6 +99,10 @@ pub fn remember_executable() {
 /// back the person just closed.
 static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// How long a quit that met a panic gets to finish: the drain's 5 s, and
+/// then some.
+const QUIT_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
+
 pub fn set_quitting() {
     QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
 }
@@ -136,9 +140,17 @@ pub fn install(data_dir: PathBuf) {
         if PANIC_EXPECTED.with(|p| p.get()) || HANDLING.swap(true, Ordering::SeqCst) {
             return;
         }
-        // Left to end as it would have: the quit carries on.
+        // Left to end as it would have: an unrelated panic mustn't cut the
+        // pause short. But one in the quit's own work leaves it waiting for
+        // an answer that never comes, the window refusing to close and the
+        // lock held: past the drain's limit and some, it ends.
         if QUITTING.load(Ordering::SeqCst) {
             eprintln!("[fatal] while quitting: not relaunching");
+            std::thread::spawn(|| {
+                std::thread::sleep(QUIT_GRACE);
+                eprintln!("[fatal] the quit never finished: exiting");
+                std::process::exit(1);
+            });
             return;
         }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
