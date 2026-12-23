@@ -9,6 +9,8 @@ import { SmartAlertCheck } from '../../database/entities/smart-alert-check.entit
 import { SmartAlertEmailFlag } from '../../database/entities/smart-alert-email-flag.entity';
 import { SmartAlertEmail } from '../../database/entities/smart-alert-email.entity';
 import { SmartAlertFlag } from '../../database/entities/smart-alert-flag.entity';
+import { SmartAlertNotificationFlag } from '../../database/entities/smart-alert-notification-flag.entity';
+import { SmartAlertNotification } from '../../database/entities/smart-alert-notification.entity';
 import { SmartAlertSettingsVersion } from '../../database/entities/smart-alert-settings.entity';
 import { Team } from '../../database/entities/team.entity';
 import { EmailModule } from '../../email/modules/email.module';
@@ -17,11 +19,13 @@ import { TimeEntriesModule } from '../../time-entries/modules/time-entries.modul
 import { WorkClassificationModule } from '../../work-classification/modules/work-classification.module';
 import { AlertEmailPreferencesController } from '../controllers/alert-email-preferences.controller';
 import { AlertEmailUnsubscribeController } from '../controllers/alert-email-unsubscribe.controller';
+import { SmartAlertNotificationsController } from '../controllers/smart-alert-notifications.controller';
 import { SmartAlertsController } from '../controllers/smart-alerts.controller';
 import { AlertEmailPreferencesService } from '../services/alert-email-preferences.service';
 import { AlertEmailsService } from '../services/alert-emails.service';
 import { HoursCheckService } from '../services/hours-check.service';
 import { NonWorkCheckService } from '../services/non-work-check.service';
+import { SmartAlertNotificationsService } from '../services/smart-alert-notifications.service';
 import { SmartAlertsService } from '../services/smart-alerts.service';
 
 @Module({
@@ -32,6 +36,8 @@ import { SmartAlertsService } from '../services/smart-alerts.service';
       SmartAlertCheck,
       SmartAlertEmail,
       SmartAlertEmailFlag,
+      SmartAlertNotification,
+      SmartAlertNotificationFlag,
       Organisation,
       Team,
       Membership,
@@ -47,6 +53,7 @@ import { SmartAlertsService } from '../services/smart-alerts.service';
     SmartAlertsController,
     AlertEmailPreferencesController,
     AlertEmailUnsubscribeController,
+    SmartAlertNotificationsController,
   ],
   providers: [
     SmartAlertsService,
@@ -54,6 +61,7 @@ import { SmartAlertsService } from '../services/smart-alerts.service';
     NonWorkCheckService,
     AlertEmailsService,
     AlertEmailPreferencesService,
+    SmartAlertNotificationsService,
     RoleGuard,
   ],
   exports: [SmartAlertsService, HoursCheckService, NonWorkCheckService],

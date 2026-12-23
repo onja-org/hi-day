@@ -17,7 +17,8 @@ import { ExcludedMembersSection } from "./ExcludedMembersSection";
 import { HoursAlertSection } from "./HoursAlertSection";
 import { NonWorkAlertSection } from "./NonWorkAlertSection";
 
-/** Settings → Smart notifications: which alerts the morning email carries. */
+/** Settings → Notifications → Smart notifications: which alerts the morning
+ * email carries. */
 export function SmartAlertsSettings() {
   const organisationQuery = useCurrentOrganisation();
   const organisationId = organisationQuery.data ? String(organisationQuery.data.id) : "";
@@ -66,7 +67,7 @@ export function SmartAlertsSettings() {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="flex flex-col gap-6 py-6">
+    <form onSubmit={handleSubmit} className="flex flex-col gap-6">
       <div className="flex flex-col gap-1">
         <h2 className="text-lg font-semibold text-primary-dark">Smart notifications</h2>
         <p className="text-sm text-slate-900">

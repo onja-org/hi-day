@@ -22,10 +22,11 @@ import {
   type AlertEmailLine,
 } from '../alert-email-content.util';
 import { createAlertEmailUnsubscribeToken } from '../alert-email-unsubscribe-token.util';
-import { nonWorkReportPath } from '../non-work-check.util';
+import { flagActivityPath } from '../flag-activity-path.util';
 import { receivesAlertEmails } from './alert-email-preferences.service';
 import { HoursCheckService } from './hours-check.service';
 import { NonWorkCheckService } from './non-work-check.service';
+import { SmartAlertNotificationsService } from './smart-alert-notifications.service';
 
 const DEFAULT_TIMEZONE = 'UTC';
 /** Keeps a big morning under the mail provider's rate limit, as summary
@@ -67,6 +68,7 @@ export class AlertEmailsService {
     private readonly nonWorkCheckService: NonWorkCheckService,
     private readonly membershipsService: MembershipsService,
     private readonly emailService: EmailService,
+    private readonly notificationsService: SmartAlertNotificationsService,
     configService: ConfigService,
   ) {
     this.frontendUrl = configService.getOrThrow<string>('FRONTEND_URL');
@@ -122,12 +124,13 @@ export class AlertEmailsService {
     const week =
       due.find((period) => period.period === 'weekly')?.range ?? null;
 
+    // Everyone who oversees somebody gets the bell notification; the email
+    // only those who haven't stopped it.
     const recipients = (
       await this.memberships.find({
         where: {
           organisationId: organisation.id,
           status: MembershipStatus.ACTIVE,
-          smartAlertEmailsOff: false,
         },
         relations: { user: true, teamMemberships: true },
       })
@@ -135,7 +138,7 @@ export class AlertEmailsService {
     if (recipients.length === 0) return [];
 
     // Most ticks after the first find everyone already done.
-    const done = new Set(
+    const emailed = new Set(
       (
         await this.emails.find({
           where: {
@@ -146,7 +149,15 @@ export class AlertEmailsService {
         })
       ).map((email) => email.membershipId),
     );
-    const waiting = recipients.filter((recipient) => !done.has(recipient.id));
+    const notified = await this.notificationsService.notifiedFor(
+      organisation.id,
+      day.fromKey,
+    );
+    const wantsEmail = (recipient: Membership) =>
+      !recipient.smartAlertEmailsOff && !emailed.has(recipient.id);
+    const waiting = recipients.filter(
+      (recipient) => wantsEmail(recipient) || !notified.has(recipient.id),
+    );
     if (waiting.length === 0) return [];
 
     // Normally done an hour ago; makes sure, so a late check can't leave
@@ -160,9 +171,41 @@ export class AlertEmailsService {
 
     const outcomes: AlertEmailOutcome[] = [];
     for (const recipient of waiting) {
-      outcomes.push(
-        await this.sendOne(organisation, recipient, day, week, flags, lines),
+      // Admins hear about everyone; managers about the people they can see
+      // elsewhere in hiday, scoped exactly as the member list is.
+      const visible = await this.visibleTo(organisation.id, recipient);
+      const theirs = flags.filter(
+        (flag) => visible === 'everyone' || visible.has(flag.membershipId),
       );
+      // Nobody they can see was flagged: no email, no notification, and no
+      // row, so nothing stands in the way if they gain a team later the
+      // same morning.
+      if (theirs.length === 0) {
+        if (wantsEmail(recipient)) outcomes.push('skipped');
+        continue;
+      }
+      const notificationId =
+        notified.get(recipient.id) ??
+        (await this.notificationsService.create(
+          organisation.id,
+          recipient.id,
+          day.fromKey,
+          theirs.map((flag) => flag.id),
+        ));
+      if (wantsEmail(recipient)) {
+        outcomes.push(
+          await this.sendOne(
+            organisation,
+            recipient,
+            day,
+            week,
+            theirs,
+            lines,
+            visible === 'everyone' ? 'admin' : 'manager',
+            `${this.frontendUrl}/organisations/${organisation.publicId}/notifications/${notificationId}`,
+          ),
+        );
+      }
     }
     return outcomes;
   }
@@ -172,19 +215,11 @@ export class AlertEmailsService {
     recipient: Membership,
     day: DayRange,
     week: DayRange | null,
-    flags: SmartAlertFlag[],
+    theirs: SmartAlertFlag[],
     lines: Map<string, AlertEmailLine>,
+    readerRole: 'admin' | 'manager',
+    viewUrl: string,
   ): Promise<AlertEmailOutcome> {
-    // Admins hear about everyone; managers about the people they can see
-    // elsewhere in hiday, scoped exactly as the member list is.
-    const visible = await this.visibleTo(organisation.id, recipient);
-    const theirs = flags.filter(
-      (flag) => visible === 'everyone' || visible.has(flag.membershipId),
-    );
-    // Nobody they can see was flagged: no email, and no row, so nothing
-    // stands in the way if they gain a team later the same morning.
-    if (theirs.length === 0) return 'skipped';
-
     // Claim first: only the run whose insert lands sends it.
     const claim = await this.emails
       .createQueryBuilder()
@@ -214,7 +249,8 @@ export class AlertEmailsService {
         day,
         week,
         lines: theirs.map((flag) => lines.get(flag.id)!),
-        readerRole: visible === 'everyone' ? 'admin' : 'manager',
+        readerRole,
+        viewUrl,
         unsubscribeUrl: `${this.frontendUrl}/unsubscribe/alerts?token=${encodeURIComponent(token)}`,
         settingsUrl: `${this.frontendUrl}/account/edit`,
       });
@@ -297,21 +333,13 @@ export class AlertEmailsService {
     return new Map(
       flags.map((flag) => {
         const user = people.get(flag.membershipId)?.user;
-        const path =
-          flag.alert === 'non_work'
-            ? nonWorkReportPath(
-                organisation.publicId,
-                flag.membershipId,
-                flag.periodStart,
-              )
-            : `/organisations/${organisation.publicId}/time_entries?${new URLSearchParams(
-                { member: flag.membershipId, date: flag.periodStart },
-              ).toString()}`;
+        const path = flagActivityPath(organisation.publicId, flag);
         return [
           flag.id,
           {
             alert: flag.alert,
             period: flag.period,
+            membershipId: flag.membershipId,
             name: user?.name ?? user?.email ?? 'Someone',
             expectedSeconds: flag.expectedSeconds,
             workedSeconds: flag.workedSeconds,
