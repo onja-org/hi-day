@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { AccountEditForm } from "@/components/AccountEditForm";
+import { AlertEmailSection } from "@/components/AlertEmailSection";
 import { SignOutEverywhereButton } from "@/components/SignOutEverywhereButton";
 import { SummaryEmailsSection } from "@/components/SummaryEmailsSection";
 import { TwoFactorSection } from "@/components/TwoFactorSection";
@@ -19,6 +20,7 @@ export default function AccountEditPage() {
         <AccountEditForm />
         <TwoFactorSection />
         <SummaryEmailsSection />
+        <AlertEmailSection />
         <SignOutEverywhereButton />
       </div>
     </main>

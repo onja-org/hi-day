@@ -26,6 +26,8 @@ import { TwoFactorTrustedBrowser } from './entities/two-factor-trusted-browser.e
 import { SavedReport } from './entities/saved-report.entity';
 import { SummaryEmailSend } from './entities/summary-email-send.entity';
 import { SmartAlertCheck } from './entities/smart-alert-check.entity';
+import { SmartAlertEmailFlag } from './entities/smart-alert-email-flag.entity';
+import { SmartAlertEmail } from './entities/smart-alert-email.entity';
 import { SmartAlertFlag } from './entities/smart-alert-flag.entity';
 import { SmartAlertSettingsVersion } from './entities/smart-alert-settings.entity';
 import { Screenshot } from './entities/screenshot.entity';
@@ -88,6 +90,8 @@ import { User } from './entities/user.entity';
           SmartAlertSettingsVersion,
           SmartAlertFlag,
           SmartAlertCheck,
+          SmartAlertEmail,
+          SmartAlertEmailFlag,
           Subscription,
         ],
         synchronize: false,
