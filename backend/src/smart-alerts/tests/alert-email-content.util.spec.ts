@@ -13,6 +13,8 @@ const HOUR = 3600;
 const line = (overrides: Partial<AlertEmailLine>): AlertEmailLine => ({
   alert: 'under_hours',
   period: 'daily',
+  // One person per name, unless a test says otherwise.
+  membershipId: overrides.name ?? 'User 1',
   name: 'User 1',
   expectedSeconds: 8 * HOUR,
   workedSeconds: 5 * HOUR + 10 * MIN,
@@ -46,6 +48,7 @@ const input = (
   week: { fromKey: '2026-12-14', toKey: '2026-12-20' },
   lines,
   readerRole: 'admin',
+  viewUrl: 'https://app.test/organisations/7/notifications/n1',
   unsubscribeUrl: 'https://app.test/unsubscribe/alerts?token=t',
   settingsUrl: 'https://app.test/account/edit',
   ...overrides,
@@ -84,6 +87,24 @@ describe('shortWeek', () => {
     expect(shortWeek({ fromKey: '2026-11-30', toKey: '2026-12-06' })).toBe(
       'Nov 30 – Dec 6',
     );
+  });
+});
+
+describe('counting people', () => {
+  it('counts two people who share a name as two', () => {
+    const { subject } = buildAlertEmail(
+      input([
+        line({ name: 'Same Name', membershipId: 'm-1' }),
+        line({ name: 'Same Name', membershipId: 'm-2' }),
+      ]),
+    );
+    expect(subject).toContain('2 people need a look');
+    expect(
+      countByAlert([
+        line({ name: 'Same Name', membershipId: 'm-1' }),
+        line({ name: 'Same Name', membershipId: 'm-2' }),
+      ])[0].people,
+    ).toBe(2);
   });
 });
 
@@ -195,16 +216,44 @@ describe('buildAlertEmail', () => {
     expect(html).toContain('href="https://app.test/?a=1&amp;b=2"');
   });
 
-  it('stays well under Gmail’s clipping size with 200 people', () => {
-    const lines = Array.from({ length: 200 }, (_, index) =>
-      line({
-        name: `Member number ${index}`,
-        url: `https://app.example.com/organisations/100000/time_entries?member=10605885-ebf1-4729-8c94-608d653421c${index % 10}&date=2026-12-21`,
-        workedSeconds: index * MIN,
-      }),
+  it('shows the five furthest off per section, and links to the rest', () => {
+    const lines = Array.from({ length: 8 }, (_, index) =>
+      line({ name: `Member ${index}`, workedSeconds: index * HOUR }),
     );
     const { html } = buildAlertEmail(input(lines));
-    expect(Buffer.byteLength(html)).toBeLessThan(90_000);
+
+    for (const shown of [0, 1, 2, 3, 4]) {
+      expect(html).toContain(`>Member ${shown}</a>`);
+    }
+    for (const hidden of [5, 6, 7]) {
+      expect(html).not.toContain(`>Member ${hidden}</a>`);
+    }
+    // The section still counts everyone.
+    expect(html).toContain('<span style="font-weight:400">(8)</span>');
+    expect(html).toContain(
+      '<a href="https://app.test/organisations/7/notifications/n1" style="font-size:13px;font-weight:600;color:#3d5afe;text-decoration:none">+ 3 more on Hi Day</a>',
+    );
+  });
+
+  it('says nothing about more when everyone fits', () => {
+    const { html } = buildAlertEmail(input([line({})]));
+    expect(html).not.toContain('more on Hi Day');
+  });
+
+  it('ends with a button to everyone in Hi Day', () => {
+    const { html } = buildAlertEmail(input([line({})]));
+    expect(html).toContain(
+      'href="https://app.test/organisations/7/notifications/n1"',
+    );
+    expect(html).toContain('View all on Hi Day');
+  });
+
+  it('stays small however many people are flagged', () => {
+    const lines = Array.from({ length: 300 }, (_, index) =>
+      line({ name: `Member number ${index}`, workedSeconds: index * 60 }),
+    );
+    const { html } = buildAlertEmail(input(lines));
+    expect(Buffer.byteLength(html)).toBeLessThan(20_000);
   });
 });
 

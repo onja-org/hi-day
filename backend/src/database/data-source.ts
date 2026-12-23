@@ -27,6 +27,8 @@ import { SmartAlertCheck } from './entities/smart-alert-check.entity';
 import { SmartAlertEmailFlag } from './entities/smart-alert-email-flag.entity';
 import { SmartAlertEmail } from './entities/smart-alert-email.entity';
 import { SmartAlertFlag } from './entities/smart-alert-flag.entity';
+import { SmartAlertNotificationFlag } from './entities/smart-alert-notification-flag.entity';
+import { SmartAlertNotification } from './entities/smart-alert-notification.entity';
 import { SmartAlertSettingsVersion } from './entities/smart-alert-settings.entity';
 import { Screenshot } from './entities/screenshot.entity';
 import { Subscription } from './entities/subscription.entity';
@@ -85,6 +87,8 @@ export default new DataSource({
     SmartAlertCheck,
     SmartAlertEmail,
     SmartAlertEmailFlag,
+    SmartAlertNotification,
+    SmartAlertNotificationFlag,
     Subscription,
   ],
   // Both extensions, so the one data source serves the TypeScript CLI in

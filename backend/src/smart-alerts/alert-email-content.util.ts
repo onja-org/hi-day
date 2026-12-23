@@ -1,4 +1,5 @@
 import { escapeHtml } from '../common/escape-html.util';
+import { emailButton } from '../email/services/email.service';
 import {
   describeRange,
   formatSummaryDuration,
@@ -11,6 +12,8 @@ import type { NonWorkFlagDetails } from './non-work-check.util';
 export interface AlertEmailLine {
   alert: SmartAlertKind;
   period: CheckPeriod;
+  /** Who it is — what people are counted by, since two can share a name. */
+  membershipId: string;
   name: string;
   expectedSeconds: number | null;
   workedSeconds: number | null;
@@ -30,6 +33,8 @@ export interface AlertEmailInput {
   /** Admins hear about everyone; managers about their teams — the footer
    * says which. */
   readerRole: 'admin' | 'manager';
+  /** This morning's notification in Hi Day, where everyone is listed. */
+  viewUrl: string;
   unsubscribeUrl: string;
   settingsUrl: string;
 }
@@ -39,8 +44,11 @@ export interface AlertEmailContent {
   html: string;
 }
 
+/** People shown per section; the rest are a click away in Hi Day. */
+export const EMAIL_LINES_PER_SECTION = 5;
+
 const INK = '#121117';
-/** Each person's line: short, since a long morning has hundreds. */
+/** The line under each person. */
 const ROW_LINE = 'border-bottom:1px solid #eee';
 const MUTED = '#4a4852';
 
@@ -145,7 +153,7 @@ export function countByAlert(
     people: new Set(
       lines
         .filter((line) => line.alert === section.alert)
-        .map((line) => line.name),
+        .map((line) => line.membershipId),
     ).size,
   })).filter((entry) => entry.people > 0);
 }
@@ -162,8 +170,7 @@ export function whyYouGetThis(
 }
 
 /** One person: blue name linking to their activity, grey detail, and how
- * far off they were on the right. Styles kept short — a long morning has
- * hundreds of these, and Gmail clips an email past about 100 KB. */
+ * far off they were on the right. */
 function row(line: AlertEmailLine): string {
   const { detail, figure } = describeLine(line);
   return `<tr><td style="${ROW_LINE}"><a href="${escapeHtml(line.url)}" style="font:600 14px Arial,sans-serif;color:#3d5afe;text-decoration:none">${escapeHtml(line.name)}</a> · ${escapeHtml(detail)}</td><td align="right" nowrap style="${ROW_LINE};font:700 14px Arial,sans-serif;color:${INK}">${figure}</td></tr>`;
@@ -171,12 +178,13 @@ function row(line: AlertEmailLine): string {
 
 /**
  * The morning email: coloured tags counting each alert, then one section
- * per alert — yesterday, then last week — with one line per person, the
- * furthest off first. Names and app names are escaped: they're user input.
+ * per alert — yesterday, then last week — with the five furthest off in
+ * each and a link to everyone else in Hi Day. Names and app names are
+ * escaped: they're user input.
  */
 export function buildAlertEmail(input: AlertEmailInput): AlertEmailContent {
   const organisation = escapeHtml(input.organisationName);
-  const count = new Set(input.lines.map((line) => line.name)).size;
+  const count = new Set(input.lines.map((line) => line.membershipId)).size;
   const people = `${count} ${count === 1 ? 'person needs' : 'people need'} a look`;
 
   const tags = countByAlert(input.lines)
@@ -199,13 +207,18 @@ export function buildAlertEmail(input: AlertEmailInput): AlertEmailContent {
         period === 'daily'
           ? 'yesterday'
           : `last week${input.week ? ` (${shortWeek(input.week)})` : ''}`;
+      const hidden = lines.length - EMAIL_LINES_PER_SECTION;
+      const more =
+        hidden > 0
+          ? `<tr><td colspan="2" style="padding-top:8px"><a href="${escapeHtml(input.viewUrl)}" style="font-size:13px;font-weight:600;color:#3d5afe;text-decoration:none">+ ${hidden} more on Hi Day</a></td></tr>`
+          : '';
       sections.push(
-        `<div style="margin:24px 0 4px;padding:8px 10px;background:${section.tint};border-left:4px solid ${section.stripe};border-radius:4px;font-size:13px;font-weight:700;letter-spacing:0.04em;text-transform:uppercase">${section.title} · ${when} <span style="font-weight:400">(${lines.length})</span></div><table role="presentation" width="100%" cellpadding="5" cellspacing="0" style="border-collapse:collapse;font-size:12px;color:${MUTED}">${lines.map(row).join('')}</table>`,
+        `<div style="margin:24px 0 4px;padding:8px 10px;background:${section.tint};border-left:4px solid ${section.stripe};border-radius:4px;font-size:13px;font-weight:700;letter-spacing:0.04em;text-transform:uppercase">${section.title} · ${when} <span style="font-weight:400">(${lines.length})</span></div><table role="presentation" width="100%" cellpadding="5" cellspacing="0" style="border-collapse:collapse;font-size:12px;color:${MUTED}">${lines.slice(0, EMAIL_LINES_PER_SECTION).map(row).join('')}${more}</table>`,
       );
     }
   }
 
-  const html = `<div style="max-width:560px;font-family:Arial,Helvetica,sans-serif;color:${INK};line-height:1.4;"><h2 style="margin:0 0 4px;font-size:20px;">Smart alerts for ${organisation}</h2><p style="margin:0;color:${MUTED};">${describeRange(input.day)} · ${people}</p><p style="margin:12px 0 0">${tags}</p>${sections.join('')}<p style="margin-top:32px;font-size:12px;color:${MUTED};">Tap a name to see their activity. ${whyYouGetThis(input.readerRole, organisation)} <a href="${input.unsubscribeUrl}">Stop these alerts</a> · <a href="${input.settingsUrl}">Manage emails</a></p></div>`;
+  const html = `<div style="max-width:560px;font-family:Arial,Helvetica,sans-serif;color:${INK};line-height:1.4;"><h2 style="margin:0 0 4px;font-size:20px;">Smart alerts for ${organisation}</h2><p style="margin:0;color:${MUTED};">${describeRange(input.day)} · ${people}</p><p style="margin:12px 0 0">${tags}</p>${sections.join('')}<div style="margin-top:24px">${emailButton(escapeHtml(input.viewUrl), 'View all on Hi Day')}</div><p style="margin-top:24px;font-size:12px;color:${MUTED};">Tap a name to see their activity. ${whyYouGetThis(input.readerRole, organisation)} <a href="${input.unsubscribeUrl}">Stop these alerts</a> · <a href="${input.settingsUrl}">Manage emails</a></p></div>`;
 
   return {
     subject: `Smart alerts: ${people} (${describeRange(input.day)})`,

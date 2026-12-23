@@ -11,6 +11,7 @@ import type { MembershipsService } from '../../../members/services/memberships.s
 import { AlertEmailsService } from '../alert-emails.service';
 import type { HoursCheckService } from '../hours-check.service';
 import type { NonWorkCheckService } from '../non-work-check.service';
+import type { SmartAlertNotificationsService } from '../smart-alert-notifications.service';
 
 const HOUR = 3600;
 // Tuesday 2026-12-22, 07:30 UTC: the summary hour has passed.
@@ -54,6 +55,7 @@ function makeService({
   flags = [flag('f1', 'p1'), flag('f2', 'p2')],
   managerSees = ['p1'],
   alreadySent = [] as string[],
+  alreadyNotified = [] as string[],
   sendResult = { sent: true, error: null as string | null },
 } = {}) {
   const claimed: unknown[] = [];
@@ -93,6 +95,11 @@ function makeService({
     >()
     .mockResolvedValue(sendResult);
   const hoursRun = jest.fn().mockResolvedValue([]);
+  const notify = jest
+    .fn<Promise<string>, [string, string, string, string[]]>()
+    .mockImplementation((_org, membershipId) =>
+      Promise.resolve(`notification-${membershipId}`),
+    );
   const nonWorkRun = jest.fn().mockResolvedValue([]);
 
   const flagsFind = jest
@@ -116,6 +123,14 @@ function makeService({
       isDelivering: false,
     } as unknown as EmailService,
     {
+      notifiedFor: jest
+        .fn()
+        .mockResolvedValue(
+          new Map(alreadyNotified.map((id) => [id, `existing-${id}`])),
+        ),
+      create: notify,
+    } as unknown as SmartAlertNotificationsService,
+    {
       getOrThrow: (key: string) =>
         key === 'FRONTEND_URL' ? 'https://app.test' : 'secret',
     } as unknown as ConfigService,
@@ -137,6 +152,7 @@ function makeService({
     hoursRun,
     nonWorkRun,
     flagsFind,
+    notify,
   };
 }
 
@@ -220,6 +236,7 @@ describe('AlertEmailsService', () => {
   it('never sends twice: skips anyone already sent this morning', async () => {
     const { service, organisation, sendSmartAlertEmail } = makeService({
       alreadySent: ['admin', 'manager'],
+      alreadyNotified: ['admin', 'manager'],
     });
 
     expect(await service.runOrganisation(organisation, NOW)).toEqual([]);
@@ -319,5 +336,71 @@ describe('AlertEmailsService', () => {
         { organisationId: 'org-1', period: 'daily', periodStart: '2026-12-21' },
       ],
     });
+  });
+
+  it('adds a bell notification for each reader, scoped like the email', async () => {
+    const { service, organisation, notify } = makeService();
+
+    await service.runOrganisation(organisation, NOW);
+
+    expect(notify.mock.calls).toEqual([
+      ['org-1', 'admin', '2026-12-21', ['f1', 'f2']],
+      ['org-1', 'manager', '2026-12-21', ['f1']],
+    ]);
+  });
+
+  it('still adds the bell notification when the email was stopped', async () => {
+    const { service, organisation, notify, sendSmartAlertEmail } = makeService({
+      recipients: [
+        person('admin', {
+          role: MembershipRole.ADMIN,
+          smartAlertEmailsOff: true,
+        }),
+      ],
+    });
+
+    expect(await service.runOrganisation(organisation, NOW)).toEqual([]);
+    expect(sendSmartAlertEmail).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledWith('org-1', 'admin', '2026-12-21', [
+      'f1',
+      'f2',
+    ]);
+  });
+
+  it('does not add a second notification the same morning', async () => {
+    const { service, organisation, notify, sendSmartAlertEmail } = makeService({
+      recipients: [admin],
+      alreadyNotified: ['admin'],
+    });
+
+    await service.runOrganisation(organisation, NOW);
+
+    expect(notify).not.toHaveBeenCalled();
+    expect(sendSmartAlertEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it("links the email to the reader's notification in Hi Day", async () => {
+    const { service, organisation, sendSmartAlertEmail } = makeService({
+      recipients: [admin],
+    });
+
+    await service.runOrganisation(organisation, NOW);
+
+    expect(sendSmartAlertEmail.mock.calls[0][0].html).toContain(
+      'href="https://app.test/organisations/7/notifications/notification-admin"',
+    );
+  });
+
+  it('reuses the notification already made this morning for the link', async () => {
+    const { service, organisation, sendSmartAlertEmail } = makeService({
+      recipients: [admin],
+      alreadyNotified: ['admin'],
+    });
+
+    await service.runOrganisation(organisation, NOW);
+
+    expect(sendSmartAlertEmail.mock.calls[0][0].html).toContain(
+      '/notifications/existing-admin"',
+    );
   });
 });
