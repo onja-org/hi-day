@@ -15,6 +15,7 @@ pub mod capture;
 pub mod day;
 pub mod device;
 pub mod idle;
+pub mod input;
 pub mod localtime;
 pub mod instance;
 pub mod last_stop;

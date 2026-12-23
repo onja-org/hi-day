@@ -139,7 +139,16 @@ impl Agent {
             .and_then(|v| v.parse().ok())
             .map(Duration::from_millis)
             .unwrap_or(crate::activity::SEGMENT);
-        let activity = Arc::new(Mutex::new(ActivitySampler::new(segment)));
+        // Keystrokes, clicks and travel ride along on each period where a
+        // global input hook can run (X11); elsewhere periods carry none and
+        // the percentage is untouched.
+        let input = Arc::new(Mutex::new(crate::input::InputCounter::for_this_platform()));
+        let activity = {
+            let input = input.clone();
+            Arc::new(Mutex::new(
+                ActivitySampler::new(segment).with_input_counts(move || input.lock().unwrap_or_else(|e| e.into_inner()).take()),
+            ))
+        };
 
         // Settings poll.
         {
@@ -312,11 +321,27 @@ impl Agent {
         {
             let (stopped, settings, tracker, queue, owner, activity) =
                 (stopped.clone(), settings.clone(), tracker.clone(), queue.clone(), owner.clone(), activity.clone());
+            let counting = move |on: bool| {
+                let mut input = input.lock().unwrap_or_else(|e| e.into_inner());
+                if on {
+                    input.start();
+                    if let Some(why) = input.unavailable() {
+                        eprintln!("input counts: not available ({why:?})");
+                    }
+                } else {
+                    input.stop();
+                }
+            };
             std::thread::spawn(move || {
                 let mut was_tracking = false;
                 loop {
                     let recording = settings.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_none_or(|s| s.activity_tracking_enabled);
                     let tracking = recording && tracker.is_tracking();
+                    // Counting follows Record activity exactly: nothing is
+                    // counted unless a timer runs with it on.
+                    if tracking && !was_tracking {
+                        counting(true);
+                    }
                     if tracking {
                         // Read before taking the lock: the idle read is a
                         // D-Bus call, and sleep and quit take this lock.
@@ -327,12 +352,14 @@ impl Agent {
                         // Emit the part-finished period rather than lose the
                         // minutes measured, and push it out with the rest.
                         close_activity(&activity, &queue, &owner);
+                        counting(false);
                         let queue = queue.clone();
                         std::thread::spawn(move || queue.flush_kind(ACTIVITY_SAMPLE_KIND));
                     }
                     was_tracking = tracking;
                     if !sleep_unless_stopped(&stopped, segment) {
                         close_activity(&activity, &queue, &owner);
+                        counting(false);
                         return;
                     }
                 }
@@ -642,7 +669,10 @@ impl Agent {
 fn enqueue_activity(queue: &OfflineQueue, owner: &str, sample: Option<crate::activity::ActivitySample>) {
     let Some(sample) = sample else { return };
     if std::env::var_os("HIDAY_DEBUG_ACTIVITY").is_some() {
-        eprintln!("activity {}% {} → {}", sample.active_percentage, sample.period_start, sample.period_end);
+        eprintln!(
+            "activity {}% {} → {} input {:?}/{:?}/{:?}",
+            sample.active_percentage, sample.period_start, sample.period_end, sample.keystrokes, sample.mouse_clicks, sample.mouse_movement
+        );
     }
     let payload = serde_json::to_value(&sample).expect("an activity sample serializes");
     queue.enqueue(ACTIVITY_SAMPLE_KIND, &capture::owned(payload, owner), None);

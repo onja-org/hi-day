@@ -14,6 +14,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::api::{ApiClient, ApiError};
+use crate::input::InputCounts;
 use crate::queue::{QueueSender, QueuedItem, SendOutcome};
 
 pub const ACTIVITY_SAMPLE_KIND: &str = "activity-sample";
@@ -29,11 +30,22 @@ pub struct ActivitySample {
     pub active_percentage: u8,
     pub period_start: String,
     pub period_end: String,
+    /// Left out when the period wasn't counted (see `input`): the server
+    /// reads a missing count as "not available", and an older server
+    /// never sees the fields.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keystrokes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mouse_clicks: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mouse_movement: Option<u64>,
 }
+
+/// The server's limit on each count.
+const MAX_COUNT: u64 = 2_000_000_000;
 
 /// Fed one idle reading per segment while a timer runs. Nothing comes out
 /// until a period closes: there is no meaningful partial answer.
-#[derive(Debug)]
 pub struct ActivitySampler {
     segment_ms: i64,
     period_start_ms: Option<i64>,
@@ -43,11 +55,30 @@ pub struct ActivitySampler {
     last_segment_end_ms: i64,
     active: u32,
     seen: u32,
+    /// This period's input counts as each period closes, starting the next.
+    take_counts: Option<Box<dyn FnMut() -> Option<InputCounts> + Send>>,
+}
+
+impl std::fmt::Debug for ActivitySampler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActivitySampler")
+            .field("period_start_ms", &self.period_start_ms)
+            .field("active", &self.active)
+            .field("seen", &self.seen)
+            .field("counting", &self.take_counts.is_some())
+            .finish()
+    }
 }
 
 impl ActivitySampler {
     pub fn new(segment: Duration) -> Self {
-        Self { segment_ms: segment.as_millis() as i64, period_start_ms: None, last_segment_end_ms: 0, active: 0, seen: 0 }
+        Self { segment_ms: segment.as_millis() as i64, period_start_ms: None, last_segment_end_ms: 0, active: 0, seen: 0, take_counts: None }
+    }
+
+    /// Each period closed carries what `take` gives for it.
+    pub fn with_input_counts(mut self, take: impl FnMut() -> Option<InputCounts> + Send + 'static) -> Self {
+        self.take_counts = Some(Box::new(take));
+        self
     }
 
     /// One segment, read at `at_ms`. `idle_seconds` is `None` when no idle
@@ -87,6 +118,9 @@ impl ActivitySampler {
         let (active, seen) = (self.active, self.seen);
         self.active = 0;
         self.seen = 0;
+        // Taken whether or not the period is reported: the next one starts
+        // from nothing either way.
+        let counts = self.take_counts.as_mut().and_then(|take| take());
         if seen == 0 {
             return None;
         }
@@ -98,6 +132,9 @@ impl ActivitySampler {
             active_percentage,
             period_start: crate::idle::iso_from_ms(start),
             period_end: crate::idle::iso_from_ms(end_ms),
+            keystrokes: counts.map(|c| c.keystrokes.min(MAX_COUNT)),
+            mouse_clicks: counts.map(|c| c.mouse_clicks.min(MAX_COUNT)),
+            mouse_movement: counts.map(|c| c.mouse_movement.min(MAX_COUNT)),
         })
     }
 }
@@ -125,7 +162,13 @@ impl QueueSender for ActivitySender {
         if samples.is_empty() {
             return SendOutcome::Discard;
         }
-        match self.api.post_activity_samples(&self.token, &samples) {
+        let mut result = self.api.post_activity_samples(&self.token, &samples);
+        // A server from before input counts refuses fields it doesn't know
+        // (forbidNonWhitelisted): the percentages still go.
+        if matches!(result, Err(ApiError::Http { status: 400, .. })) && samples.iter().any(has_counts) {
+            result = self.api.post_activity_samples(&self.token, &without_counts(&samples));
+        }
+        match result {
             Ok(()) => SendOutcome::Accepted,
             // Permanently refused: retrying would fail forever while samples pile up.
             Err(ApiError::Http { status: 403, .. }) => SendOutcome::Discard,
@@ -135,6 +178,27 @@ impl QueueSender for ActivitySender {
             }
         }
     }
+}
+
+const COUNT_FIELDS: [&str; 3] = ["keystrokes", "mouseClicks", "mouseMovement"];
+
+fn has_counts(sample: &serde_json::Value) -> bool {
+    COUNT_FIELDS.iter().any(|f| sample.get(f).is_some())
+}
+
+fn without_counts(samples: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    samples
+        .iter()
+        .map(|s| {
+            let mut s = s.clone();
+            if let Some(o) = s.as_object_mut() {
+                for f in COUNT_FIELDS {
+                    o.remove(f);
+                }
+            }
+            s
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -235,9 +299,125 @@ mod tests {
         assert_eq!(samples[0].active_percentage, 2);
     }
 
+    /// A server that logs each body. `old` refuses the count fields as a
+    /// backend from before them does (forbidNonWhitelisted); `refuse_all`
+    /// refuses every batch.
+    fn samples_server(old: bool, refuse_all: bool) -> (String, Arc<std::sync::Mutex<Vec<serde_json::Value>>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = log.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0; length];
+                let _ = reader.read_exact(&mut body);
+                let body: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                let counted = body["samples"].as_array().is_some_and(|s| s.iter().any(has_counts));
+                seen.lock().unwrap().push(body);
+                let (status, json) = if refuse_all {
+                    ("400 Bad Request", r#"{"message":["samples.0.periodEnd must be a date"]}"#)
+                } else if old && counted {
+                    ("400 Bad Request", r#"{"message":["samples.0.property keystrokes should not exist"]}"#)
+                } else {
+                    ("201 Created", "{}")
+                };
+                let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}", json.len());
+            }
+        });
+        (base, log)
+    }
+
+    fn queued(sample: &ActivitySample) -> QueuedItem {
+        QueuedItem { id: 1, payload: crate::capture::owned(serde_json::to_value(sample).unwrap(), "me"), blob: None, attempts: 0 }
+    }
+
+    fn sample(counts: Option<u64>) -> ActivitySample {
+        ActivitySample {
+            active_percentage: 50,
+            period_start: "2026-12-22T09:00:00.000Z".into(),
+            period_end: "2026-12-22T09:10:00.000Z".into(),
+            keystrokes: counts,
+            mouse_clicks: counts,
+            mouse_movement: counts,
+        }
+    }
+
+    fn sender(base: &str) -> ActivitySender {
+        ActivitySender { api: Arc::new(ApiClient::new(base)), token: "t".into(), owner: "me".into() }
+    }
+
+    #[test]
+    fn an_older_server_still_gets_the_percentages_without_the_counts() {
+        let (base, log) = samples_server(true, false);
+        assert_eq!(sender(&base).send(&[queued(&sample(Some(7))), queued(&sample(None))]), SendOutcome::Accepted);
+        let log = log.lock().unwrap();
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[0]["samples"][0]["keystrokes"], 7);
+        assert!(!log[1]["samples"].as_array().unwrap().iter().any(has_counts));
+        assert_eq!(log[1]["samples"][0]["activePercentage"], 50);
+    }
+
+    #[test]
+    fn a_current_server_gets_the_counts_in_one_request() {
+        let (base, log) = samples_server(false, false);
+        assert_eq!(sender(&base).send(&[queued(&sample(Some(7)))]), SendOutcome::Accepted);
+        let log = log.lock().unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0]["samples"][0]["mouseMovement"], 7);
+    }
+
+    #[test]
+    fn a_batch_with_no_counts_is_not_sent_twice_and_a_refusal_keeps_it() {
+        let (base, log) = samples_server(false, true);
+        assert_eq!(sender(&base).send(&[queued(&sample(None))]), SendOutcome::Retry);
+        assert_eq!(log.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn each_period_carries_its_own_counts() {
+        let taken = Arc::new(std::sync::Mutex::new(vec![
+            None,
+            Some(InputCounts { keystrokes: 3, mouse_clicks: 1, mouse_movement: 3_000_000_000 }),
+        ]));
+        let t = taken.clone();
+        let mut sampler = ActivitySampler::new(Duration::from_millis(SEG as u64)).with_input_counts(move || t.lock().unwrap().pop().flatten());
+        let mut samples = Vec::new();
+        for i in 0..(2 * N as i64) {
+            samples.extend(sampler.tick(START + i * SEG, Some(0)));
+        }
+        assert_eq!(samples.len(), 2);
+        assert_eq!((samples[0].keystrokes, samples[0].mouse_clicks), (Some(3), Some(1)));
+        assert_eq!(samples[0].mouse_movement, Some(MAX_COUNT), "held to the server's limit");
+        assert_eq!((samples[1].keystrokes, samples[1].mouse_movement), (None, None));
+    }
+
     #[test]
     fn serializes_as_the_backend_expects() {
-        let s = ActivitySample { active_percentage: 42, period_start: "a".into(), period_end: "b".into() };
+        let s = ActivitySample {
+            active_percentage: 42,
+            period_start: "a".into(),
+            period_end: "b".into(),
+            keystrokes: None,
+            mouse_clicks: None,
+            mouse_movement: None,
+        };
         assert_eq!(serde_json::to_value(&s).unwrap(), serde_json::json!({"activePercentage": 42, "periodStart": "a", "periodEnd": "b"}));
+        let s = ActivitySample { keystrokes: Some(1), mouse_clicks: Some(2), mouse_movement: Some(3), ..s };
+        assert_eq!(
+            serde_json::to_value(&s).unwrap(),
+            serde_json::json!({"activePercentage": 42, "periodStart": "a", "periodEnd": "b", "keystrokes": 1, "mouseClicks": 2, "mouseMovement": 3})
+        );
     }
 }
