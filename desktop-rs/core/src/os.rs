@@ -36,6 +36,20 @@ mod linux {
         BUS.get_or_init(|| zbus::blocking::Connection::session().ok()).as_ref()
     }
 
+    /// Takes a notification back off the desktop's list (the spec's
+    /// `CloseNotification`). Gone already is fine.
+    pub fn close_notification(id: u32) {
+        if let Some(bus) = session_bus() {
+            let _ = bus.call_method(
+                Some("org.freedesktop.Notifications"),
+                "/org/freedesktop/Notifications",
+                Some("org.freedesktop.Notifications"),
+                "CloseNotification",
+                &(id,),
+            );
+        }
+    }
+
     /// GNOME's idle monitor: right on both X11 and Wayland.
     fn mutter_idle() -> Option<Duration> {
         let reply = session_bus()?

@@ -34,9 +34,9 @@ These were bugs in what Rust already did, not missing features. All fixed on 202
 
 | # | Item | Size | Depends on | Proven by |
 |---|---|---|---|---|
-| 1.1 ✓ | **The window doesn't reliably come forward.** There's no focus, raise or urgency call anywhere: `show_window` only calls `show()`. So idle questions, limit stops and reminders can sit behind other windows. The vendored winit layer has `bring_to_front` (un-minimise, then `focus_window`), reachable through Slint's winit accessor. Add it, plus urgency on X11 and an activation token on Wayland; unproven until run. | M | — | e2e on X11 and Wayland: window behind another, a prompt fires |
-| 1.2 | **A banner saying why the window came forward** (Electron's `surface-banner`), and a status re-read on reopen (`window:reopened`), so a waiting idle hold settles. | S | 1.1 | e2e |
-| 1.3 | **Notifications replace instead of stacking** (one per kind), and "tracking" alerts are withdrawn once read. | S | — | Linux; Windows and macOS in 2.5 |
+| 1.1 ✓ | **Done 2026-12-23: the window comes forward.** `show_window` raises 150 ms after the map (winit drops a focus request for a window still mapping): an always-on-top pass, then the focus request. A prompt that came forward without getting focus asks for attention (the urgency hint on X11), cleared on focus. Only prompts ask for attention (`get_attention`, the alert reminder), not the tray or a notification click. Before, a covered or minimised window stayed where it was (`surface.sh` A, B on the previous build). | M | — | `surface.sh` A–E on Xvfb with openbox. Not proven on GNOME (mutter may answer with "Hi Day is ready" instead) or Wayland |
+| 1.2 | **Done 2026-12-23:** the banner saying why the window came forward, for screenshots switched on (the update notice has its own banner, so it isn't repeated). Opening from the tray or a second launch, from hidden, settles a waiting idle hold and re-reads the day (`reopen_window`): an hour added on the web shows 0.24 s after reopening. | S | 1.1 | `surface.sh` F, G |
+| 1.3 | **Done 2026-12-23 on Linux:** three notification kinds as Electron's (attention, the not-tracking reminder, the timer's own line); each closes its last one before showing the next. The reminder's is withdrawn once an alert-style reminder has raised the window and it's focused after a 5 s dwell, or when a mobile-only block lifts (that path is unproven end to end). Windows and macOS still stack. | S | — | `surface.sh` H, I on Linux; Windows and macOS in 2.5 |
 
 ### 1B. Prompts and dialogs
 
@@ -147,7 +147,7 @@ These came up in the audit. They're kept as they are unless someone objects:
 ## Order
 
 1. ~~**Group 0**~~, done 2026-12-23.
-2. **1.1–1.3** (getting noticed), then **1.27** `hiday://`.
+2. ~~**1.1–1.3**~~ (getting noticed), done 2026-12-23 on Linux. Then **1.27** `hiday://`.
 3. **1B, 1C and 1D.** Most items are independent.
 4. **1E**, then **group 2**, as decisions 4.2–4.5 land.
 5. **Group 5**, once the identity and feed decisions are made, ending with a real-machine pass (**group 3**) before anyone is moved over.

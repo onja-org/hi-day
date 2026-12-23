@@ -934,6 +934,7 @@ export component AppWindow inherits Window {
     in property <string> backlog;
     /// A new version: ready to restart into, or available to download.
     in property <string> update-message;
+    in-out property <string> surface-message;
     in property <string> update-action;
     callback update-clicked();
     /// Closing the window: minimise to the tray, or quit?
@@ -1064,7 +1065,21 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // On every view: an update; a macOS permission missing.
+            // On every view: why the window came forward by itself; an
+            // update; a macOS permission missing.
+            if root.surface-message != "": Inset {
+                Banner {
+                    text: root.surface-message;
+                    BannerActions {
+                        Button {
+                            text: "Dismiss";
+                            kind: "ghost";
+                            small: true;
+                            clicked => { root.surface-message = ""; }
+                        }
+                    }
+                }
+            }
             if root.update-message != "": Inset {
                 Banner {
                     text: root.update-message;

@@ -48,6 +48,21 @@ Covers the bugs fixed first (`docs/completion-plan.md`, group 0). The URL reader
 
 From a fresh HOME the first launch writes the browser launchers and shows "One quick step". Its Continue restarts the browsers running on the desktop, so the script never presses it; it relaunches instead.
 
+## The window coming forward: `surface.sh`
+
+Plan items 1.1–1.3, on a virtual X display with its own window manager, never the real screen: `docker build -t hiday-rs-wm -f docker/wm.Dockerfile docker` (Xvfb, openbox, xdotool). The script starts it on `:99` (`HIDAY_WM_DISPLAY` to change), and prints for each check whether the window is viewable, on top of the stacking order, the active window, and urgent. `SIGNED_OUT=1` runs A–C only, with no backend; `ONLY="G H"` runs those.
+
+- **A, B.** Covered by another window, then minimised: a second launch brings it forward. On the build before 1.1 both stay where they were.
+- **C.** Closed to the tray: "Open Hi Day" brings it forward.
+- **D.** The idle question, someone away (idle 75 s), covered: raised and active.
+- **E.** The same with no window manager, so nothing grants focus: the urgency hint is set, and cleared when the window is focused. (The root's stacking and active lists aren't kept then, so only viewable and urgent are printed.)
+- **F.** Screenshots switched on mid-session: raised, with the banner saying why.
+- **G.** An hour added on the web while the window is in the tray: reopening shows it at once, not at the next 30 s poll.
+- **H.** Tray Stop then Start: each notification closes the last one first (read off the session bus).
+- **I.** A "Not tracking time" notification, then an alert-style reminder that raises the window: the notification is closed only once the window is focused after the 5 s dwell, not by the raise's own focus.
+
+Notifications go to the session's real notification server, and the tray to its real panel, as in the other scripts.
+
 ## Idle, sleep, offline and quit: `offline-idle.sh`
 
 ```bash

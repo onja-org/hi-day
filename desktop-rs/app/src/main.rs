@@ -204,6 +204,8 @@ struct State {
     /// Minimised from the title bar's –: Wayland can't un-minimise a
     /// window, so bringing it back maps it afresh (see show_window).
     minimised: bool,
+    /// When an alert-style reminder raised the window (`raise_insistently`).
+    tracking_alert_raised: Option<Instant>,
     /// When the server last answered a status refresh: the status bar's "Synced …".
     last_synced: Option<Instant>,
     /// When the task panel last opened: its rows appear right over the task
@@ -495,6 +497,8 @@ fn apply_capture_settings(settings: &CaptureSettings, source: SettingsSource) {
             with_tracker(|t| t.remember_server_stop(StopReason::AppNotAllowed), |_| {});
             get_attention("Time tracking stopped", notice.unwrap_or_default());
             refresh_status();
+        } else if notice.is_none() {
+            dismiss_tracking_alert();
         }
     }
 }
@@ -595,7 +599,8 @@ fn reminder_tick() {
         // Why the timer stopped, when Hi Day stopped it: said first.
         let last_stop = if signed_out { None } else { tracker().and_then(|t| t.last_stop()) };
         match settings.delivery {
-            hiday_core::reminder::Delivery::Notification => notify_titled(
+            hiday_core::reminder::Delivery::Notification => notify_on(
+                Shelf::Tracking,
                 "Not tracking time",
                 &if signed_out { "Open Hi Day and log in to start tracking.".to_owned() } else { hiday_core::last_stop::notification_body(last_stop.as_ref()) },
             ),
@@ -618,7 +623,7 @@ fn reminder_tick() {
                 w.set_reminder(text.into());
                 w.set_reminder_can_start(!signed_out);
                 w.set_reminder_can_keep(last_stop.as_ref().is_some_and(hiday_core::last_stop::offers_keep));
-                show_window();
+                raise_insistently();
             }
         }
     });
@@ -2018,6 +2023,17 @@ fn a_dialog_is_open() -> bool {
 /// the window brought forward too only if there's been no input for a
 /// minute. What it's about must already be in the window.
 fn get_attention(title: &str, body: &str) {
+    attend(title, body, false);
+}
+
+/// As `get_attention`, for a caller with nothing of its own in the window:
+/// raised, the window says why in a banner, so it never just appears
+/// (Electron's `announceInWindow`).
+fn get_attention_announcing(title: &str, body: &str) {
+    attend(title, body, true);
+}
+
+fn attend(title: &str, body: &str, announce: bool) {
     let w = window();
     let in_front = w.window().is_visible() && !with_state(|s| s.minimised) && window_has_focus();
     if in_front {
@@ -2025,11 +2041,69 @@ fn get_attention(title: &str, body: &str) {
     }
     let (title, body) = (title.to_owned(), body.to_owned());
     background(hiday_core::os::idle_seconds, move |idle| {
-        notify_titled(&title, &body);
+        notify_on(Shelf::Surface, &title, &body);
         if !idle.is_some_and(|s| s < SURFACE_ACTIVE_SECONDS) {
             show_window();
+            if announce {
+                window().set_surface_message(body.into());
+            }
+            request_attention();
         }
     });
+}
+
+/// Electron's `raiseWindowInsistently`, for an alert-style reminder: up
+/// and asking for attention, and once it's been looked at — after a dwell,
+/// since raising it fires a focus of its own — the not-tracking
+/// notification is withdrawn.
+fn raise_insistently() {
+    show_window();
+    request_attention();
+    with_state(|s| s.tracking_alert_raised = Some(Instant::now()));
+}
+
+/// The OS's own sign that Hi Day wants looking at, for a window that came
+/// forward without getting focus: the urgency hint on X11, a flashing
+/// taskbar entry on Windows, the Dock on macOS. Asked once the raise has
+/// had time to land (focus arrives asynchronously), and cleared when the
+/// window is focused (`on_window_event`).
+fn request_attention() {
+    use slint::winit_030::{winit::window::UserAttentionType, WinitWindowAccessor};
+    slint::Timer::single_shot(ATTENTION_AFTER, || {
+        window().window().with_winit_window(|w| {
+            if !w.has_focus() {
+                w.request_user_attention(Some(UserAttentionType::Informational));
+            }
+        });
+    });
+}
+
+/// How long the raise gets before attention is asked for instead.
+const ATTENTION_AFTER: Duration = Duration::from_millis(600);
+/// Electron's `TRACKING_ALERT_DWELL_MS`.
+const TRACKING_ALERT_DWELL: Duration = Duration::from_secs(5);
+
+/// The window was focused: whatever attention was asked for is answered,
+/// and a reminder that raised it has been read.
+fn window_focused() {
+    use slint::winit_030::WinitWindowAccessor;
+    window().window().with_winit_window(|w| w.request_user_attention(None));
+    let read = with_state(|s| match s.tracking_alert_raised {
+        Some(at) if at.elapsed() >= TRACKING_ALERT_DWELL => s.tracking_alert_raised.take().is_some(),
+        _ => false,
+    });
+    if read {
+        withdraw(Shelf::Tracking);
+    }
+}
+
+/// Electron's `dismissTrackingAlert`: what the reminder put on the shelf
+/// (and in the taskbar) comes back off it.
+fn dismiss_tracking_alert() {
+    use slint::winit_030::WinitWindowAccessor;
+    with_state(|s| s.tracking_alert_raised = None);
+    window().window().with_winit_window(|w| w.request_user_attention(None));
+    withdraw(Shelf::Tracking);
 }
 
 fn window_has_focus() -> bool {
@@ -2040,7 +2114,7 @@ fn window_has_focus() -> bool {
 /// "Screenshot capture has been enabled by your admin": its grant card is
 /// in the window.
 fn surface_screenshots_enabled() {
-    get_attention("Hi Day", "Screenshot capture has been enabled by your admin.");
+    get_attention_announcing("Screenshot capture enabled", "Screenshot capture has been enabled by your admin.");
 }
 
 /// Brings the window back from the tray, or from minimised — in full:
@@ -2056,7 +2130,48 @@ fn show_window() {
     }
     let _ = w.show();
     w.window().set_minimized(false);
+    raise_soon();
 }
+
+/// Opening Hi Day again, from the tray or a second launch. Closing only
+/// hides the window, so nothing reruns: a window that was hidden reads
+/// the day afresh, settling a waiting idle hold first (a wake the OS
+/// never reported leaves its question on disk, and this is what they do
+/// next) — Electron's `window:reopened`.
+fn reopen_window() {
+    let was_hidden = !window().window().is_visible();
+    eprintln!("window: reopened{}", if was_hidden { " from hidden: reading the day afresh" } else { "" });
+    show_window();
+    if was_hidden {
+        settle_hold();
+    }
+}
+
+/// `show()` alone leaves the window restored but behind everything when
+/// another app has the foreground. Electron's `forceToFront`: an
+/// always-on-top pass, which is what actually raises it where a focus
+/// request is refused, then the focus request. After a moment, because
+/// winit drops a focus request for a window still being mapped, and a
+/// hidden window has no native window until it is. (Wayland raises
+/// nothing on an app's say-so: there the notification is the way back.)
+fn raise_soon() {
+    use slint::winit_030::{winit::window::WindowLevel, WinitWindowAccessor};
+    slint::Timer::single_shot(RAISE_AFTER, || {
+        // Only ever full here (`show_window`), so never a pinned bar whose
+        // pin the pass would undo.
+        let raised = window().window().with_winit_window(|w| {
+            w.set_window_level(WindowLevel::AlwaysOnTop);
+            w.set_window_level(WindowLevel::Normal);
+            w.focus_window();
+        });
+        if raised.is_none() {
+            eprintln!("window: not raised, it has no native window yet");
+        }
+    });
+}
+
+/// Long enough for the map to land (the X11 map round trip is a few ms).
+const RAISE_AFTER: Duration = Duration::from_millis(150);
 
 /// Closing the window: with no tray, quitting; otherwise the remembered
 /// choice, or the prompt asking for one.
@@ -2127,16 +2242,38 @@ fn show_about() {
     let _ = about.show();
 }
 
-fn notify(body: &str) {
-    notify_titled("Hi Day", body);
+/// Electron's three notifications. Each replaces its own last one instead
+/// of stacking — two of a kind say the same thing — and the reminder's can
+/// be withdrawn once read.
+#[derive(Clone, Copy)]
+enum Shelf {
+    /// Whatever asked for attention (`surfaceNotification`).
+    Surface,
+    /// The not-tracking reminder (`trackingNotification`).
+    Tracking,
+    /// The timer's own start/stop line (`timerNotification`).
+    Timer,
 }
 
-fn notify_titled(title: &str, body: &str) {
+/// The desktop's id for each shelf's last notification. Held across the
+/// close-show-store, so two quick ones, or a withdrawal mid-show, can't
+/// leave one behind. (Windows and macOS stack for now: plan item 2.5.)
+#[cfg(all(unix, not(target_os = "macos")))]
+static SHELF_IDS: Mutex<[Option<u32>; 3]> = Mutex::new([None; 3]);
+
+fn notify(body: &str) {
+    notify_on(Shelf::Timer, "Hi Day", body);
+}
+
+fn notify_on(shelf: Shelf, title: &str, body: &str) {
     let (title, body) = (title.to_owned(), body.to_owned());
     // D-Bus round trip: keep it off the UI thread.
     std::thread::spawn(move || {
         #[cfg(target_os = "macos")]
-        mac_notify::show(&title, &body);
+        {
+            let _ = shelf;
+            mac_notify::show(&title, &body);
+        }
         #[cfg(not(target_os = "macos"))]
         {
             let mut notification = notify_rust::Notification::new();
@@ -2147,20 +2284,47 @@ fn notify_titled(title: &str, body: &str) {
             #[cfg(all(unix, not(target_os = "macos")))]
             notification.action("default", "Open Hi Day");
             #[cfg(windows)]
-            notification.app_id(hiday_core::win::APP_ID);
-            #[cfg(all(unix, not(target_os = "macos")))]
-            if let Ok(handle) = notification.show() {
-                // Blocks this thread (its own) until clicked or closed.
-                handle.wait_for_action(|action| {
-                    if action == "default" {
-                        let _ = slint::invoke_from_event_loop(show_window);
-                    }
-                });
+            {
+                let _ = shelf;
+                notification.app_id(hiday_core::win::APP_ID);
+                let _ = notification.show();
             }
-            #[cfg(windows)]
-            let _ = notification.show();
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                let handle = {
+                    let mut ids = SHELF_IDS.lock().unwrap_or_else(|e| e.into_inner());
+                    // Closing the last one also ends the thread waiting on it.
+                    if let Some(id) = ids[shelf as usize].take() {
+                        hiday_core::os::close_notification(id);
+                    }
+                    let handle = notification.show().ok();
+                    ids[shelf as usize] = handle.as_ref().map(|h| h.id());
+                    handle
+                };
+                if let Some(handle) = handle {
+                    // Blocks this thread (its own) until clicked or closed.
+                    handle.wait_for_action(|action| {
+                        if action == "default" {
+                            let _ = slint::invoke_from_event_loop(show_window);
+                        }
+                    });
+                }
+            }
         }
     });
+}
+
+/// Takes a shelf's notification back off the desktop's list.
+fn withdraw(shelf: Shelf) {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    std::thread::spawn(move || {
+        let mut ids = SHELF_IDS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(id) = ids[shelf as usize].take() {
+            hiday_core::os::close_notification(id);
+        }
+    });
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    let _ = shelf;
 }
 
 /// Sleep and shutdown, from logind or Windows. Runs on the watcher's thread
@@ -2436,6 +2600,15 @@ fn main() -> Result<(), slint::PlatformError> {
         with_state(|s| s.project_query = query.to_string());
         render_projects();
     });
+    {
+        use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
+        main_window.window().on_winit_window_event(|_, event| {
+            if let WindowEvent::Focused(true) = event {
+                window_focused();
+            }
+            EventResult::Propagate
+        });
+    }
     main_window.on_minimise(|| {
         with_state(|s| s.minimised = true);
         window().window().set_minimized(true);
@@ -2531,7 +2704,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let _instance_lock = instance.map(|(lock, listener)| {
         if let Some(listener) = listener {
             hiday_core::instance::listen(listener, |_| {
-                let _ = slint::invoke_from_event_loop(show_window);
+                let _ = slint::invoke_from_event_loop(reopen_window);
             });
         }
         lock
@@ -2539,7 +2712,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let tray = tray::spawn(|command| {
         let _ = slint::invoke_from_event_loop(move || match command {
-            TrayCommand::Show => show_window(),
+            TrayCommand::Show => reopen_window(),
             TrayCommand::ToggleTimer => toggle_timer(Origin::Tray),
             TrayCommand::TrackProject(id) => {
                 // Nothing to do for the one already running, or a project
