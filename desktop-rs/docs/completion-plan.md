@@ -34,8 +34,8 @@ These were bugs in what Rust already did, not missing features. All fixed on 202
 
 | # | Item | Size | Depends on | Proven by |
 |---|---|---|---|---|
-| 1.1 ✓ | **Done 2026-12-23: the window comes forward.** `show_window` raises 150 ms after the map (winit drops a focus request for a window still mapping): an always-on-top pass, then the focus request. A prompt that came forward without getting focus asks for attention (the urgency hint on X11), cleared on focus. Only prompts ask for attention (`get_attention`, the alert reminder), not the tray or a notification click. Before, a covered or minimised window stayed where it was (`surface.sh` A, B on the previous build). | M | — | `surface.sh` A–E on Xvfb with openbox. Not proven on GNOME (mutter may answer with "Hi Day is ready" instead) or Wayland |
-| 1.2 | **Done 2026-12-23:** the banner saying why the window came forward, for screenshots switched on (the update notice has its own banner, so it isn't repeated). Opening from the tray or a second launch, from hidden, settles a waiting idle hold and re-reads the day (`reopen_window`): an hour added on the web shows 0.24 s after reopening. | S | 1.1 | `surface.sh` F, G |
+| 1.1 ✓ | **Done on X11 2026-12-23; Wayland open.** The window comes forward. `show_window` raises 150 ms after the map (winit drops a focus request for a window still mapping): an always-on-top pass, then the focus request. A prompt that came forward without getting focus asks for attention (the urgency hint on X11), cleared on focus. Only prompts ask for attention (`get_attention`, the alert reminder), not the tray or a notification click. Before, a covered or minimised window stayed where it was (`surface.sh` A, B on the previous build). **Left on Wayland:** winit's `focus_window` does nothing there, so a covered window stays covered, even after a notification click. The click's activation token has to reach the window (the notification server's `ActivationToken` signal, then xdg-activation); winit 0.30 only takes a token when it creates a window. Attention isn't requested on a Wayland window, since GNOME would show it as a second "Hi Day is ready" notification. | M | — | `surface.sh` A–F on Xvfb with openbox. Not proven under GNOME's mutter on X11, nor on Wayland |
+| 1.2 | **Done 2026-12-23:** the banner saying why the window came forward, for screenshots switched on (the update notice has its own banner, so it isn't repeated). Opening from the tray or a second launch, from hidden, settles a waiting idle hold and re-reads the day (`reopen_window`): an hour added on the web shows 0.24 s after reopening. Settling a waiting idle hold on reopen isn't tested end to end. | S | 1.1 | `surface.sh` F, G |
 | 1.3 | **Done 2026-12-23 on Linux:** three notification kinds as Electron's (attention, the not-tracking reminder, the timer's own line); each closes its last one before showing the next. The reminder's is withdrawn once an alert-style reminder has raised the window and it's focused after a 5 s dwell, or when a mobile-only block lifts (that path is unproven end to end). Windows and macOS still stack. | S | — | `surface.sh` H, I on Linux; Windows and macOS in 2.5 |
 
 ### 1B. Prompts and dialogs
@@ -147,7 +147,7 @@ These came up in the audit. They're kept as they are unless someone objects:
 ## Order
 
 1. ~~**Group 0**~~, done 2026-12-23.
-2. ~~**1.1–1.3**~~ (getting noticed), done 2026-12-23 on Linux. Then **1.27** `hiday://`.
+2. ~~**1.1–1.3**~~ (getting noticed), done 2026-12-23 on X11; Wayland's raise is still open (1.1). Then **1.27** `hiday://`.
 3. **1B, 1C and 1D.** Most items are independent.
 4. **1E**, then **group 2**, as decisions 4.2–4.5 land.
 5. **Group 5**, once the identity and feed decisions are made, ending with a real-machine pass (**group 3**) before anyone is moved over.

@@ -57,7 +57,11 @@ ui click "Not now" >/dev/null 2>&1  # a reminder may have come up meanwhile
 
 step "C. Delivery by notification"
 org '{"reminderDelivery": "notification"}'; : > "$OUT/notify.log"; wait_s 95
-echo "   'Not tracking time' notifications: $(grep -c 'Not tracking time' "$OUT/notify.log"); card shown: $(card | wc -l)"
+# The app's own Notify calls (the shell relays each onwards; emptying the
+# log under dbus-monitor leaves NULs ahead of them), and the
+# alert by its Not now (the window's own Start timer is always there).
+sent=$(awk '/^method call/ { ours = /destination=org.freedesktop.Notifications/ } ours && /string "Not tracking time"/ { n++ } END { print n + 0 }' <(tr -d '\000' < "$OUT/notify.log"))
+echo "   'Not tracking time' notifications: $sent; alert shown: $(ui dump | grep -c "push button: 'Not now'")"
 
 step "D. Signed out, the last settings heard still remind"
 org '{"reminderDelivery": "alert"}'; wait_s 20

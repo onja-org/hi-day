@@ -11,7 +11,9 @@
 #   D. The idle question while covered, someone away: raised and active.
 #   E. The same with no window manager, so nothing grants focus: the
 #      urgency hint is set, and cleared once the window is focused.
-#   F. Screenshots switched on mid-session: the banner says why.
+#   F. Screenshots switched on mid-session, someone active: a
+#      notification only, the window left where it is; then someone
+#      away: raised, and the banner says why.
 #   G. Reopened from the tray after a web start: the window shows it at
 #      once, not at the next 30 s poll (1.2).
 #   H. Tray Stop then Start: the second notification replaces the first
@@ -154,13 +156,18 @@ answer; wm_on
 
 fi
 if want F; then
-step "F. Screenshots switched on mid-session: the banner says why"
+step "F. Screenshots switched on mid-session: left alone while active elsewhere; raised with the banner when away"
 # Away a minute (so the window is raised, not just notified), without that
 # minute being an idle stretch to ask about.
 q "update organisations set settings = settings || '{\"idleThresholdMinutes\":10}' where id='$ORG_ID'" >/dev/null
-wait_s 16; cover; echo 75 > "$IDLE"
+wait_s 16; cover; echo 0 > "$IDLE"
+banner(){ ui dump | grep -c "label: 'Screenshot capture has been enabled by your admin.'"; }
 q "update organisations set settings = settings || '{\"screenshotsEnabled\":true}' where id='$ORG_ID'" >/dev/null
-wait_s 18; where "surfaced"
+wait_s 18; where "active elsewhere"; echo "   banner: $(banner)"
+q "update organisations set settings = settings || '{\"screenshotsEnabled\":false}' where id='$ORG_ID'" >/dev/null
+wait_s 18; echo 75 > "$IDLE"
+q "update organisations set settings = settings || '{\"screenshotsEnabled\":true}' where id='$ORG_ID'" >/dev/null
+wait_s 18; where "away"
 ui dump | grep -oE "label: 'Screenshot capture has been enabled by your admin.'" | sed 's/^/   ui: /'
 echo 0 > "$IDLE"
 q "update organisations set settings = settings || '{\"screenshotsEnabled\":false}' where id='$ORG_ID'" >/dev/null

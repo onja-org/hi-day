@@ -2069,8 +2069,16 @@ fn raise_insistently() {
 /// window is focused (`on_window_event`).
 fn request_attention() {
     use slint::winit_030::{winit::window::UserAttentionType, WinitWindowAccessor};
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     slint::Timer::single_shot(ATTENTION_AFTER, || {
         window().window().with_winit_window(|w| {
+            // A Wayland window (not the session: an X11 window under
+            // XWayland gets the hint): winit asks through xdg-activation,
+            // which GNOME shows as a second "Hi Day is ready" notification
+            // beside ours.
+            if matches!(w.window_handle().map(|h| h.as_raw()), Ok(RawWindowHandle::Wayland(_))) {
+                return;
+            }
             if !w.has_focus() {
                 w.request_user_attention(Some(UserAttentionType::Informational));
             }
@@ -2152,8 +2160,10 @@ fn reopen_window() {
 /// always-on-top pass, which is what actually raises it where a focus
 /// request is refused, then the focus request. After a moment, because
 /// winit drops a focus request for a window still being mapped, and a
-/// hidden window has no native window until it is. (Wayland raises
-/// nothing on an app's say-so: there the notification is the way back.)
+/// hidden window has no native window until it is. On Wayland none of
+/// this does anything: the focus request is empty in winit, and a window
+/// only comes forward with an activation token, such as the one a
+/// notification click carries — not passed on yet (plan 1.1).
 fn raise_soon() {
     use slint::winit_030::{winit::window::WindowLevel, WinitWindowAccessor};
     slint::Timer::single_shot(RAISE_AFTER, || {
