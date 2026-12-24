@@ -61,8 +61,9 @@ export const ACTIVE_IDLE_THRESHOLD_SECONDS = 60;
 export type SurfaceAction =
   /** Already being looked at — say nothing twice. */
   | 'nothing'
-  /** A notification that opens the window when clicked; focus is left alone. */
-  | 'notify'
+  /** On top of the other windows with a notification, but without the
+   * keyboard focus — their typing carries on in the app they are in. */
+  | 'present'
   /** Restore, resize and come forward, notification included. */
   | 'raise';
 
@@ -73,8 +74,8 @@ export interface SurfaceWindowState {
   minimized: boolean;
 }
 
-/** Taking the foreground mid-keystroke is the failure to avoid, so being
- * active anywhere downgrades to a notification. */
+/** Taking the keyboard focus mid-keystroke is the failure to avoid, so
+ * being active anywhere still brings the window forward, but unfocused. */
 export function decideSurface(
   window: SurfaceWindowState,
   idleSeconds: number,
@@ -83,7 +84,7 @@ export function decideSurface(
   const onScreen =
     window.exists && window.visible && !window.minimized && window.focused;
   if (onScreen) return 'nothing';
-  return idleSeconds < activeThresholdSeconds ? 'notify' : 'raise';
+  return idleSeconds < activeThresholdSeconds ? 'present' : 'raise';
 }
 
 /** Which events have already been surfaced in this run. */

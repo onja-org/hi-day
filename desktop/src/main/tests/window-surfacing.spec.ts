@@ -97,8 +97,8 @@ describe('decideSurface', () => {
     ).toBe('nothing');
   });
 
-  it('notifies rather than stealing focus from someone mid-keystroke', () => {
-    expect(decideSurface(hidden, atKeyboard)).toBe('notify');
+  it('comes forward without taking focus from someone mid-keystroke', () => {
+    expect(decideSurface(hidden, atKeyboard)).toBe('present');
   });
 
   it('raises when they have stepped away, so it is waiting on their return', () => {
@@ -123,13 +123,13 @@ describe('decideSurface', () => {
     ).toBe('raise');
   });
 
-  it('a visible but unfocused window is behind something — notify', () => {
+  it('a visible but unfocused window is behind something — present', () => {
     expect(
       decideSurface(
         { exists: true, visible: true, focused: false, minimized: false },
         atKeyboard,
       ),
-    ).toBe('notify');
+    ).toBe('present');
   });
 });
 
