@@ -1,7 +1,9 @@
 import type { ReactNode } from "react";
 import { redirect } from "next/navigation";
+import { IosAppSessionProvider } from "@/components/IosAppSessionProvider";
 import { hasSessionCookie } from "@/lib/hasSessionCookie";
 import { isAuthenticated } from "@/lib/isAuthenticated";
+import { isOpenedFromIosApp } from "@/lib/isOpenedFromIosApp";
 
 export default async function ProtectedLayout({
   children,
@@ -14,5 +16,9 @@ export default async function ProtectedLayout({
     redirect((await hasSessionCookie()) ? "/login?reason=session-ended" : "/");
   }
 
-  return children;
+  return (
+    <IosAppSessionProvider openedFromIosApp={await isOpenedFromIosApp()}>
+      {children}
+    </IosAppSessionProvider>
+  );
 }

@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { BACKEND_ORIGIN } from "@/lib/backendOrigin";
+import {
+  APP_SOURCE_PARAM,
+  IOS_APP_COOKIE,
+  IOS_APP_SOURCE,
+} from "@/lib/iosAppSession";
 
 export const config = {
   matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
@@ -13,6 +18,10 @@ export const config = {
 // reads cookies, it can't call /auth/refresh and set new ones (Server
 // Components can't write outgoing cookies). Proxy can.
 export async function proxy(request: NextRequest) {
+  if (request.nextUrl.searchParams.get(APP_SOURCE_PARAM) === IOS_APP_SOURCE) {
+    return rememberIosApp(request);
+  }
+
   if (request.cookies.has("access_token")) {
     return NextResponse.next();
   }
@@ -70,6 +79,20 @@ export async function proxy(request: NextRequest) {
   } catch {
     return NextResponse.next();
   }
+}
+
+// Reloads the same page without the marker, now carrying the cookie. No
+// expiry, so it lasts for the browser session.
+function rememberIosApp(request: NextRequest): NextResponse {
+  const url = request.nextUrl.clone();
+  url.searchParams.delete(APP_SOURCE_PARAM);
+  const response = NextResponse.redirect(url);
+  response.cookies.set(IOS_APP_COOKIE, "1", {
+    path: "/",
+    httpOnly: true,
+    sameSite: "lax",
+  });
+  return response;
 }
 
 // The client's address goes along as the /api/backend rewrite already sends
