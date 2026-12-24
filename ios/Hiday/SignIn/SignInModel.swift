@@ -58,7 +58,7 @@ final class SignInModel {
             }
 
             phase = .waitingForApproval
-            browser.open(approvalURL) { [weak self] in
+            browser.open(WebAppLink.fromApp(approvalURL)) { [weak self] in
                 self?.browserDismissed(client: client, code: started.code, app: app, server: server)
             }
             pollTask = Task { [weak self] in

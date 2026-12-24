@@ -298,9 +298,7 @@ struct TimerScreen: View {
 
     /// A page of the web app, as the desktop's tray menu links it.
     private func webLink(_ path: String) -> URL? {
-        guard let base = model.webAppURL?.absoluteString else { return nil }
-        let trimmed = base.hasSuffix("/") ? String(base.dropLast()) : base
-        return URL(string: trimmed + path)
+        model.webAppURL.flatMap { WebAppLink.page(path, of: $0) }
     }
 
     /// Sends anything waiting first; if some still can't go, asks before
