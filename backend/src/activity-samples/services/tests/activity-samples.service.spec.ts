@@ -6,14 +6,48 @@ import { OrganisationsService } from '../../../organisations/services/organisati
 import { ActivitySamplesService } from '../activity-samples.service';
 
 describe('ActivitySamplesService', () => {
-  function makeActivitySamplesRepo() {
+  function makeActivitySamplesRepo(
+    alreadyStored: { periodStart: Date }[] = [],
+  ) {
     const save = jest.fn().mockResolvedValue(undefined);
     const repo = {
       create: jest.fn((data: unknown) => data),
       save,
+      find: jest.fn().mockResolvedValue(alreadyStored),
     } as unknown as Repository<ActivitySample>;
     return { repo, save };
   }
+
+  it('skips periods this device already sent, so a resent batch is not counted twice', async () => {
+    const { repo, save } = makeActivitySamplesRepo([
+      { periodStart: new Date('2026-09-08T09:00:00.000Z') },
+    ]);
+    const service = new ActivitySamplesService(
+      repo,
+      makeMembershipsRepo({ id: 'membership-1' }),
+      makeOrganisationsService(),
+    );
+
+    await service.recordBatch('org-1', 'user-1', 'device-1', [
+      {
+        activePercentage: 75,
+        periodStart: '2026-09-08T09:00:00.000Z',
+        periodEnd: '2026-09-08T09:10:00.000Z',
+      },
+      {
+        activePercentage: 40,
+        periodStart: '2026-09-08T09:10:00.000Z',
+        periodEnd: '2026-09-08T09:20:00.000Z',
+      },
+    ]);
+
+    expect(save).toHaveBeenCalledWith([
+      expect.objectContaining({
+        activePercentage: 40,
+        periodStart: new Date('2026-09-08T09:10:00.000Z'),
+      }),
+    ]);
+  });
 
   function makeMembershipsRepo(membership: unknown) {
     return {

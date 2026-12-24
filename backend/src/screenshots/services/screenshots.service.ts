@@ -247,9 +247,24 @@ export class ScreenshotsService {
     }
 
     const membership = await this.getActiveMembership(organisationId, userId);
+    const capturedAtDate = new Date(capturedAt);
+    // A record sent again after its answer was lost comes with a fresh
+    // upload (a new storageKey), so the key can't tell; the moment the
+    // device captured it can. Its first upload stands.
+    const already = await this.screenshots.findOne({
+      where: {
+        organisationId,
+        membershipId: membership.id,
+        deviceId,
+        capturedAt: capturedAtDate,
+      },
+      select: { id: true },
+    });
+    if (already) {
+      return;
+    }
     const captureSettings =
       await this.organisationsService.getCaptureSettings(organisationId);
-    const capturedAtDate = new Date(capturedAt);
     const keptUntil = new Date(
       capturedAtDate.getTime() +
         captureSettings.screenshotRetentionDays * MS_PER_DAY,
