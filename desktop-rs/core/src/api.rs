@@ -131,6 +131,22 @@ pub struct ProjectSeconds {
 }
 
 impl CompletedTotals {
+    /// Finished entries' own durations summed: what a backend without
+    /// `/totals` leaves. Overlapping ones count twice, as they did before
+    /// the server counted them.
+    pub fn summed(entries: &[ListedEntry], running_id: Option<&str>) -> Self {
+        let mut totals = Self::default();
+        for e in entries.iter().filter(|e| e.ended_at.is_some() && Some(e.id.as_str()) != running_id) {
+            let seconds = e.duration_seconds.unwrap_or(0.0).max(0.0) as u64;
+            totals.worked_seconds += seconds;
+            match totals.projects.iter_mut().find(|p| p.project_id == e.project_id) {
+                Some(p) => p.seconds += seconds,
+                None => totals.projects.push(ProjectSeconds { project_id: e.project_id.clone(), seconds }),
+            }
+        }
+        totals
+    }
+
     pub fn for_project(&self, project_id: Option<&str>) -> u64 {
         self.projects.iter().filter(|p| p.project_id.as_deref() == project_id).map(|p| p.seconds).sum()
     }
@@ -179,6 +195,19 @@ pub struct CurrentTimer {
     /// couple of minutes after, so whichever client polls next hears it.
     #[serde(default)]
     pub limit_reached: Option<LimitReached>,
+    /// Today's time across every timer this person has open.
+    #[serde(default)]
+    pub worked_seconds: Option<u64>,
+}
+
+/// One row of the day, for summing it here when `/totals` can't.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListedEntry {
+    pub id: String,
+    pub project_id: Option<String>,
+    pub ended_at: Option<String>,
+    pub duration_seconds: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -238,6 +267,18 @@ impl ApiError {
     /// unlike an outage, where only trying again notices the reconnect.
     pub fn answered(&self) -> bool {
         matches!(self, ApiError::Http { status, .. } if *status != 0)
+    }
+
+    /// A stop with nothing to stop: it already ended somewhere else.
+    pub fn nothing_running(&self) -> bool {
+        matches!(self, ApiError::Http { message, .. } if message.to_lowercase().contains("no timer is currently running"))
+    }
+
+    /// Projects are off for this person, so a start may not name one. By
+    /// its words: the status is a 403 or a 400, depending on which of the
+    /// server's checks met it, and each means other things too.
+    pub fn projects_are_off(&self) -> bool {
+        matches!(self, ApiError::Http { status: 400 | 403, message, .. } if message.starts_with("Projects are not enabled"))
     }
 }
 
@@ -363,8 +404,13 @@ impl ApiClient {
         });
     }
 
+    /// A server that predates the setting answers 404, and every
+    /// organisation it serves has Projects.
     pub fn projects_setting(&self, device_token: &str) -> ApiResult<ProjectsSetting> {
-        self.device_request("GET", "/device/projects-setting", device_token, None)
+        match self.device_request("GET", "/device/projects-setting", device_token, None) {
+            Err(ApiError::Http { status: 404, .. }) => Ok(ProjectsSetting { projects_enabled: true }),
+            other => other,
+        }
     }
 
     pub fn list_projects(&self, device_token: &str) -> ApiResult<Vec<Project>> {
@@ -479,6 +525,11 @@ impl ApiClient {
     pub fn completed_totals(&self, device_token: &str, from: &str, to: &str) -> ApiResult<CompletedTotals> {
         let query = url::form_urlencoded::Serializer::new(String::new()).append_pair("from", from).append_pair("to", to).finish();
         self.device_request("GET", &format!("/device/time-entries/totals?{query}"), device_token, None)
+    }
+
+    pub fn entries_between(&self, device_token: &str, from: &str, to: &str) -> ApiResult<Vec<ListedEntry>> {
+        let query = url::form_urlencoded::Serializer::new(String::new()).append_pair("from", from).append_pair("to", to).finish();
+        self.device_request("GET", &format!("/device/time-entries?{query}"), device_token, None)
     }
 
     /// `started_at` backdates the start (Keep after idle, a replayed offline

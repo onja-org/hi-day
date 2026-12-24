@@ -109,7 +109,12 @@ fn is_valid_host(raw: &str) -> bool {
     // Needs a registrable domain under the public suffix list: "settings"
     // is a single label (a suffix of its own), never a site.
     match url::Host::parse(host) {
-        Ok(url::Host::Domain(ascii)) => psl::domain(ascii.as_bytes()).is_some(),
+        // The list's private half (github.io, vercel.app) are sites too, not
+        // suffixes with nothing on them: Electron's tldts leaves that half out.
+        Ok(url::Host::Domain(ascii)) => {
+            let host = ascii.as_bytes();
+            psl::domain(host).is_some() || psl::suffix(host).is_some_and(|s| s.typ() == Some(psl::Type::Private))
+        }
         Ok(_) => true,
         Err(_) => false,
     }
@@ -244,6 +249,17 @@ mod tests {
         assert!(file.host == "file" && file.url.starts_with("file://"));
         let long = strip(&format!("example.com/{}", "a".repeat(600))).unwrap();
         assert_eq!(long.path.unwrap().len(), 512);
+    }
+
+    /// Under the list's private half, a site's own front page is a site.
+    #[test]
+    fn a_hosts_own_page_counts_as_the_sites_on_it_do() {
+        for host in ["github.io", "vercel.app", "onja.github.io", "example.co.uk"] {
+            assert!(is_valid_host(host), "{host}");
+        }
+        for not in ["settings", "com", "co.uk"] {
+            assert!(!is_valid_host(not), "{not}");
+        }
     }
 
     #[test]

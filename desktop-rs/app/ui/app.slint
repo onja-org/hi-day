@@ -69,11 +69,20 @@ export struct ProjectItem {
     today: string,
 }
 
+export struct PermissionItem {
+    /// Its pane in System Settings.
+    id: string,
+    title: string,
+    body: string,
+}
+
 export struct TaskItem {
     id: string,
     name: string,
-    /// Description, or when it was created and updated.
+    /// Its description, when it has one.
     detail: string,
+    /// When it was created and updated.
+    dates: string,
     selected: bool,
 }
 
@@ -721,6 +730,13 @@ component TaskRow inherits Rectangle {
                 overflow: elide;
                 accessible-role: none;
             }
+            if root.task.dates != "": Text {
+                text: root.task.dates;
+                color: Theme.ink-muted;
+                font-size: 11px;
+                overflow: elide;
+                accessible-role: none;
+            }
         }
         touch := TouchArea {
             mouse-cursor: pointer;
@@ -945,6 +961,7 @@ export component AppWindow inherits Window {
     /// "" is "No task".
     callback choose-task(string);
     callback task-search(string);
+    in property <bool> no-tasks-found;
 
     // The status bar: "Synced just now", or that the server can't be reached.
     in property <string> sync-label: "Connecting…";
@@ -959,7 +976,12 @@ export component AppWindow inherits Window {
     in property <bool> idle-prompt;
     in property <string> idle-away: "00:00:00";
     in property <string> idle-since;
-    in property <string> idle-project;
+    /// What was running, and why this is asked.
+    in property <string> idle-explanation;
+    /// Why the last answer wasn't taken.
+    in property <string> idle-error;
+    /// Tracked with no project: "another" would be wrong.
+    in property <bool> idle-unassigned;
 
     // The one-time browser restart screen (Linux).
     in property <string> setup-message;
@@ -980,13 +1002,10 @@ export component AppWindow inherits Window {
     /// Granted, but captures play a shutter sound: a silent grant can be had.
     in property <bool> screenshots-noisy;
     callback allow-screenshots();
-    // macOS: a permission capture needs and lacks (Screen Recording, or
-    // Accessibility for Firefox). Empty title: nothing missing.
-    in property <string> permission-title;
-    in property <string> permission-body;
-    in property <string> permission-grant-label;
-    callback permission-grant();
-    callback permission-open-settings();
+    // macOS: the permissions capture needs and lacks.
+    in property <[PermissionItem]> permissions;
+    callback permission-grant(string);
+    callback permission-open-settings(string);
     callback confirm-sign-out();
     callback cancel-sign-out();
     callback idle-keep();
@@ -1020,6 +1039,9 @@ export component AppWindow inherits Window {
     in-out property <string> stopped-notice;
     /// Unsent, with no answer from the server for a while.
     in property <string> backlog;
+    /// The same as a dialog, once per stretch.
+    in property <string> backlog-dialog;
+    callback backlog-ok();
     /// A new version: ready to restart into, or available to download.
     in property <string> update-message;
     in property <string> update-action;
@@ -1082,7 +1104,8 @@ export component AppWindow inherits Window {
     property <bool> signed-in: root.view == "main";
     property <bool> may-track: !root.busy && root.tracking-blocked == "";
     property <bool> dialog-open: root.idle-prompt || root.reminder != "" || root.auto-started != "" || root.stopped-message != ""
-        || root.sign-out-warning != "" || root.draining || root.recovery-message != "" || root.close-prompt || root.ask-title != "";
+        || root.sign-out-warning != "" || root.draining || root.recovery-message != "" || root.close-prompt || root.ask-title != ""
+        || root.backlog-dialog != "";
     changed dialog-open => { Dialogs.open = root.dialog-open; }
     property <string> today-text: root.today-total != "" ? root.today-total : "00:00:00";
 
@@ -1210,22 +1233,22 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            if root.signed-in && root.permission-title != "": Inset {
+            for permission in root.permissions: Inset {
                 Banner {
-                    title: root.permission-title;
-                    text: root.permission-body;
+                    title: permission.title;
+                    text: permission.body;
                     BannerActions {
-                        if root.permission-grant-label != "": Button {
-                            text: root.permission-grant-label;
+                        Button {
+                            text: "Grant Access";
                             kind: "primary";
                             small: true;
-                            clicked => { root.permission-grant(); }
+                            clicked => { root.permission-grant(permission.id); }
                         }
                         Button {
                             text: "Open System Settings";
-                            kind: root.permission-grant-label != "" ? "secondary" : "primary";
+                            kind: "secondary";
                             small: true;
-                            clicked => { root.permission-open-settings(); }
+                            clicked => { root.permission-open-settings(permission.id); }
                         }
                     }
                 }
@@ -1479,10 +1502,10 @@ export component AppWindow inherits Window {
                     Banner {
                         text: root.screenshots-noisy
                             ? "Screenshots play a shutter sound — grant screen access again to silence them."
-                            : "Your organisation takes screenshots while your timer runs. Your desktop asks once whether Hi Day may take them; until you allow it, none are taken.";
+                            : "Screenshots are off — needs a one-time screen access grant.";
                         BannerActions {
                             Button {
-                                text: root.screenshots-noisy ? "Grant screen access" : "Allow screenshots";
+                                text: "Grant Access";
                                 kind: "primary";
                                 small: true;
                                 enabled: !root.busy;
@@ -1858,6 +1881,14 @@ export component AppWindow inherits Window {
                     clicked => { root.choose-task(task.id); }
                 }
             }
+            if root.no-tasks-found: Text {
+                text: "No tasks found.";
+                color: Theme.ink-muted;
+                font-size: 13px;
+                horizontal-alignment: center;
+                height: self.preferred-height + 32px;
+                vertical-alignment: center;
+            }
         }
     }
 
@@ -2182,7 +2213,8 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                if root.error != "": ErrorText { text: root.error; horizontal-alignment: center; }
+                CardText { text: root.idle-explanation; centred: true; }
+                if root.idle-error != "": ErrorText { text: root.idle-error; horizontal-alignment: center; }
                 DialogButton {
                     text: "Discard idle time & resume";
                     kind: "primary";
@@ -2200,11 +2232,11 @@ export component AppWindow inherits Window {
                     padding-top: 12px;
                     LinkButton {
                         in-dialog: true;
-                        text: "Assign to another project…";
+                        text: root.idle-unassigned ? "Assign to a project…" : "Assign to another project…";
                         clicked => { root.idle-assign-toggle(); }
                     }
                 }
-                if root.idle-assign-open: Flickable {
+                if root.projects-enabled && root.idle-assign-open: Flickable {
                     height: min(assign-list.preferred-height, 160px);
                     content-height: assign-list.preferred-height;
                     assign-list := VerticalLayout {
@@ -2259,6 +2291,22 @@ export component AppWindow inherits Window {
                     text: "Not now";
                     kind: "ghost";
                     clicked => { root.reminder-dismiss(); }
+                }
+            }
+        }
+    }
+
+    if root.backlog-dialog != "": Scrim {
+        escaped => { root.backlog-ok(); }
+        Card {
+            centred: true;
+            title: "Waiting to upload";
+            CardText { text: root.backlog-dialog; centred: true; }
+            CardActions {
+                DialogButton {
+                    text: "OK";
+                    init => { self.focus(); }
+                    clicked => { root.backlog-ok(); }
                 }
             }
         }

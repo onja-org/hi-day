@@ -349,7 +349,9 @@ pub fn blind_browser_names(env: &Environment) -> Vec<String> {
             c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
         })
         .collect();
-    names.dedup();
+    // Not `dedup`: a browser's processes aren't listed next to each other.
+    let mut seen = std::collections::HashSet::new();
+    names.retain(|n| seen.insert(n.clone()));
     names
 }
 

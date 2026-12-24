@@ -20,6 +20,8 @@ The log is the first thing to attach to any problem:
 - **Windows:** `%APPDATA%\hiday\hiday\config\logs\hiday.log`
 - **macOS:** `~/Library/Application Support/io.hiday.hiday/logs/hiday.log`
 
+A debug build keeps its own folder, `hiday-dev` in place of the last `hiday`.
+
 Set `HIDAY_DEBUG_FOCUS=1`, `HIDAY_DEBUG_URL=1` or `HIDAY_DEBUG_SCREENSHOTS=1` to log more detail.
 
 ## Windows checklist
@@ -32,7 +34,7 @@ Set `HIDAY_DEBUG_FOCUS=1`, `HIDAY_DEBUG_URL=1` or `HIDAY_DEBUG_SCREENSHOTS=1` to
 - [ ] **Sign-in and timer.** Signing in pairs the device. On the web, check that the device shows as Windows with the right version.
 - [ ] **Tray.**
   - Left-clicking the icon opens the window.
-  - The right-click menu works: start/stop, recent projects, Preferences, Quit.
+  - The right-click menu works: start/stop, recent projects, Preferences, Quit Hi Day.
   - The icon changes while tracking.
 - [ ] **Toasts.** They read "Hi Day", not PowerShell. Clicking one opens the window.
 - [ ] **Coming forward.** With another window in front and nobody at the machine for a minute, a prompt (the idle question, a limit stop) brings Hi Day to the front and flashes its taskbar button until it's looked at. With someone typing elsewhere, only a toast appears.

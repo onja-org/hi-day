@@ -284,11 +284,20 @@ impl Agent {
                 }
                 let mut next_at: Option<Instant> = None;
                 let mut quota = screenshot::Quota::default();
+                let mut cadence: Option<Duration> = None;
                 loop {
                     let current = settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
                     let due = current
                         .filter(|s| s.screenshots_enabled && tracker.is_tracking() && tracker.capture_trusted())
                         .map(|s| interval_override.unwrap_or(Duration::from_secs(u64::from(s.screenshot_frequency_seconds.max(10)))));
+                    // A changed frequency counts from now, rather than after
+                    // whatever was left of the old one; no extra shot for it.
+                    if let (Some(interval), Some(_)) = (due, next_at) {
+                        if cadence != Some(interval) {
+                            next_at = Some(Instant::now() + interval);
+                        }
+                    }
+                    cadence = due;
                     match due {
                         None => next_at = None,
                         Some(interval) if next_at.is_none_or(|t| Instant::now() >= t) => {
@@ -394,9 +403,12 @@ impl Agent {
         // URL capture: exists while the org tracks "apps and URLs" and the
         // settings are trusted; told whenever the timer starts or stops.
         let url: Arc<Mutex<Option<Arc<UrlCapture>>>> = Arc::default();
+        // Wanted, but it couldn't start (no reader beside the app, say).
+        let url_unavailable = Arc::new(AtomicBool::new(false));
         {
             let (stopped, settings, tracker, url, api, token) =
                 (stopped.clone(), settings.clone(), tracker.clone(), url.clone(), api.clone(), token.clone());
+            let url_unavailable = url_unavailable.clone();
             let data_dir = data_dir.to_path_buf();
             let device_id = tracker.session().device_id.clone();
             let owner = owner.clone();
@@ -426,6 +438,7 @@ impl Agent {
                         }
                         _ => {}
                     }
+                    url_unavailable.store(wanted && unavailable, Ordering::Relaxed);
                     // Released before anything slow: the heartbeat, sleep
                     // and sign-out all take this lock.
                     let current_capture = slot.clone();
@@ -491,6 +504,7 @@ impl Agent {
                     // Each time: a connection lost since start is down.
                     x11.as_ref().as_ref().map_or(SourceState::Down, |x| x.state()),
                     atspi.as_ref().map(|a| a.state()).unwrap_or(SourceState::Down),
+                    atspi.as_ref().and_then(|a| a.failure()),
                 );
                 // Elsewhere the OS names the window in front: as Electron
                 // reports once its window library has loaded.
@@ -499,13 +513,16 @@ impl Agent {
                 let capture = url.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 // Checked on every beat, not once: a browser goes blind again
                 // whenever its first process of the day starts without the flag.
-                let url_health = capture.and_then(|u| {
+                let mut url_health = capture.and_then(|u| {
                     #[cfg(target_os = "linux")]
                     let blind = crate::browsers::blind_browser_names(&crate::browsers::Environment::from_process());
                     #[cfg(not(target_os = "linux"))]
                     let blind: Vec<String> = Vec::new();
                     u.health(&blind)
                 });
+                if url_unavailable.load(Ordering::Relaxed) {
+                    url_health = Some(capture::CaptureHealth { status: "unavailable", detail: Some("Website tracking is not available on this device.".into()) });
+                }
                 let body = capture::heartbeat_body(app_version, health.as_ref(), url_health.as_ref(), display_session.as_deref());
                 if std::env::var_os("HIDAY_DEBUG_HEARTBEAT").is_some() {
                     eprintln!("heartbeat {body}");

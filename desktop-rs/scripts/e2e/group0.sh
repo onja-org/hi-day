@@ -117,9 +117,9 @@ echo "   the block's stop recorded: $([ "$stop_written" = none ] && echo no || e
 quit; wait_s 1.5; launch
 echo "   relaunch:  notice $(ui dump | grep -c 'Your organisation now tracks'); last stop rewritten: $([ "$(stat -c %Y "$DATA/last-stop.json" 2>/dev/null || echo none)" = "$stop_written" ] && echo no || echo yes)"
 org '{"allowedApps":"all","screenshotsEnabled":true}'; wait_s 17
-echo "   screenshots on, no grant: banner $(ui dump | grep -c 'Allow screenshots')"
+echo "   screenshots on, no grant: banner $(ui dump | grep -c 'Grant Access')"
 quit; launch
-echo "   relaunch:  banner $(ui dump | grep -c 'Allow screenshots')"
+echo "   relaunch:  banner $(ui dump | grep -c 'Grant Access')"
 org '{"screenshotsEnabled":false}'; wait_s 17
 
 step "E. Quit with a website open: it uploads in the drain (0.5)"
@@ -133,8 +133,8 @@ launch; ui click "$P1" >/dev/null; wait_s 3
 echo "   signed in:   $(files)"
 echo "   websites:    $(url_local); captures queued: $(captures)"
 q "update device_sessions set \"revokedAt\"=now() where \"deviceId\"='$(device)' and \"revokedAt\" is null" >/dev/null
-for _ in $(seq 40); do ui dump | grep -q "signed out on this device" && break; wait_s 1; done
-echo "   login shown: $(ui dump | grep -c "signed out on this device")"
+for _ in $(seq 40); do ui dump | grep -q "signed out — please log in" && break; wait_s 1; done
+echo "   login shown: $(ui dump | grep -c "signed out — please log in")"
 echo "   revoked:     $(files)"
 echo "   websites:    $(url_local); captures queued: $(captures) (all deleted with the session)"
 

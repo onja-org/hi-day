@@ -31,6 +31,9 @@ pub const STATE_FOCUSED: u32 = 12;
 /// Browser chrome is tens of nodes wide; a page's content can be thousands.
 const MAX_ENUMERATED_CHILDREN: i32 = 128;
 
+/// The one failure that isn't "the service isn't there".
+pub const LISTENER_REFUSED: &str = "the accessibility registry did not record a window:activate listener";
+
 /// The accessibility bus. Turns on the session-wide flag that makes
 /// already-running apps emit window events (never turned back off: a
 /// screen reader may depend on it), then connects with a per-call timeout.
@@ -82,7 +85,7 @@ pub fn window_activations(bus: &Connection) -> zbus::Result<zbus::blocking::Mess
     let signals = zbus::blocking::MessageIterator::for_match_rule(rule, bus, Some(64))?;
     // AT-SPI only emits to registered listeners: AddMatch alone gets nothing.
     if !register(bus, WINDOW_ACTIVATE) {
-        return Err(zbus::Error::Failure("the accessibility registry did not record a window:activate listener".into()));
+        return Err(zbus::Error::Failure(LISTENER_REFUSED.into()));
     }
     for event in ENABLING_EVENTS {
         register(bus, event);

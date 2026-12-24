@@ -2,7 +2,8 @@
 //! when the machine is about to sleep or shut down. Linux here; Windows in
 //! `win.rs`, re-exported below.
 
-#[cfg(not(any(windows, target_os = "macos")))]
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[cfg(target_os = "linux")]
@@ -26,7 +27,8 @@ pub enum PowerEvent {
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
-    use std::sync::OnceLock;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, OnceLock};
 
     const MUTTER_IDLE: &str = "org.gnome.Mutter.IdleMonitor";
     const MUTTER_IDLE_CORE: &str = "/org/gnome/Mutter/IdleMonitor/Core";
@@ -61,6 +63,11 @@ mod linux {
     /// The X11 screensaver extension — what Electron's `powerMonitor` reads.
     /// Under Wayland it sees only XWayland input, hence Mutter first.
     fn x11_idle() -> Option<Duration> {
+        static STUCK: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+        super::answered_within(super::X11_TIMEOUT, STUCK.get_or_init(Arc::default), ask_x11_idle)?
+    }
+
+    fn ask_x11_idle() -> Option<Duration> {
         use x11rb::connection::Connection;
         use x11rb::protocol::screensaver::ConnectionExt;
         let (conn, screen) = x11rb::connect(None).ok()?;
@@ -201,18 +208,25 @@ pub use focus::*;
 /// XWayland client; AT-SPI `window:activate` for Wayland-native windows.
 #[cfg(target_os = "linux")]
 mod focus {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt, Window};
     use x11rb::rust_connection::RustConnection;
 
-    use crate::capture::{Focus, SourceState};
+    use crate::capture::{AtspiFailure, Focus, SourceState};
 
     /// The focused X11 window, read directly from the X protocol — what
     /// Electron's `x11-window-tracker.ts` does, without the native addon
     /// whose prebuilt binary needed glibc 2.38.
     pub struct X11Focus {
+        display: Arc<Display>,
+        /// A read that hasn't come back: the server has hung.
+        stuck: Arc<AtomicBool>,
+    }
+
+    struct Display {
         conn: RustConnection,
         root: Window,
         active_window: Atom,
@@ -236,20 +250,35 @@ mod focus {
         }
 
         pub(crate) fn connect_to(display: Option<&str>) -> Option<Self> {
+            let (stuck, name) = (Arc::default(), display.map(str::to_owned));
+            let display = crate::os::answered_within(crate::os::X11_TIMEOUT, &stuck, move || Display::open(name.as_deref()))??;
+            Some(Self { display: Arc::new(display), stuck })
+        }
+
+        pub fn state(&self) -> SourceState {
+            if self.display.lost.load(Ordering::SeqCst) || self.stuck.load(Ordering::SeqCst) {
+                SourceState::Down
+            } else {
+                SourceState::Up
+            }
+        }
+
+        /// `None` when no X11 window has focus — on Wayland, a native one
+        /// does — or the server isn't answering.
+        pub fn read(&self) -> Option<Focus> {
+            let display = self.display.clone();
+            crate::os::answered_within(crate::os::X11_TIMEOUT, &self.stuck, move || display.read())?
+        }
+    }
+
+    impl Display {
+        fn open(display: Option<&str>) -> Option<Self> {
             let (conn, screen) = x11rb::connect(display).ok()?;
             let root = conn.setup().roots.get(screen)?.root;
             let atom = |name: &str| conn.intern_atom(false, name.as_bytes()).ok()?.reply().ok().map(|r| r.atom);
             let active_window = atom("_NET_ACTIVE_WINDOW")?;
             let net_wm_name = atom("_NET_WM_NAME")?;
             Some(Self { conn, root, active_window, net_wm_name, lost: false.into() })
-        }
-
-        pub fn state(&self) -> SourceState {
-            if self.lost.load(std::sync::atomic::Ordering::SeqCst) {
-                SourceState::Down
-            } else {
-                SourceState::Up
-            }
         }
 
         fn property(&self, window: Window, atom: Atom, long_length: u32) -> Option<Vec<u8>> {
@@ -276,8 +305,7 @@ mod focus {
                 .unwrap_or_default()
         }
 
-        /// `None` when no X11 window has focus — on Wayland, a native one does.
-        pub fn read(&self) -> Option<Focus> {
+        fn read(&self) -> Option<Focus> {
             if self.lost.load(std::sync::atomic::Ordering::SeqCst) {
                 return None;
             }
@@ -309,9 +337,14 @@ mod focus {
     pub struct AtspiFocus {
         last: Arc<Mutex<Option<Focus>>>,
         state: Arc<Mutex<SourceState>>,
+        failure: Arc<Mutex<Option<AtspiFailure>>>,
     }
 
     impl AtspiFocus {
+        /// Why it's down, once it is.
+        pub fn failure(&self) -> Option<AtspiFailure> {
+            *self.failure.lock().unwrap_or_else(|e| e.into_inner())
+        }
         pub fn last(&self) -> Option<Focus> {
             self.last.lock().unwrap_or_else(|e| e.into_inner()).clone()
         }
@@ -323,11 +356,14 @@ mod focus {
     /// Starts listening. Never fails the caller: a missing accessibility
     /// service just leaves the state `Down`.
     pub fn start_atspi_focus() -> AtspiFocus {
-        let focus = AtspiFocus { last: Arc::default(), state: Arc::new(Mutex::new(SourceState::Starting)) };
+        let focus = AtspiFocus { last: Arc::default(), state: Arc::new(Mutex::new(SourceState::Starting)), failure: Arc::default() };
         let thread_focus = focus.clone();
         std::thread::spawn(move || {
             if let Err(e) = listen(&thread_focus) {
                 eprintln!("AT-SPI window tracking unavailable: {e}");
+                let refused = matches!(&e, zbus::Error::Failure(why) if why == crate::atspi::LISTENER_REFUSED);
+                *thread_focus.failure.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(if refused { AtspiFailure::ListenerRefused } else { AtspiFailure::NotRunning });
                 *thread_focus.state.lock().unwrap_or_else(|e| e.into_inner()) = SourceState::Down;
             }
         });
@@ -379,6 +415,61 @@ mod focus {
             eprintln!("atspi initially active: {app_name:?}");
         }
         Some(Focus { app_name, title })
+    }
+}
+
+/// How long an X server may take. It answers in under a millisecond; one that
+/// has hung would otherwise hold up whoever asked for good.
+#[cfg(target_os = "linux")]
+const X11_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// `ask`'s answer, or `None` when it takes longer than `limit`. A thread
+/// that got stuck is left there and `stuck` set, so nobody else is sent
+/// after it until it comes back. Callers at the same time don't get in each
+/// other's way.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn answered_within<T: Send + 'static>(limit: Duration, stuck: &Arc<AtomicBool>, ask: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    if stuck.load(Ordering::SeqCst) {
+        return None;
+    }
+    let (send, answer) = std::sync::mpsc::channel();
+    let finished = Arc::new(Mutex::new(false));
+    let (thread_finished, thread_stuck) = (finished.clone(), stuck.clone());
+    std::thread::spawn(move || {
+        let _ = send.send(ask());
+        let mut finished = thread_finished.lock().unwrap_or_else(|e| e.into_inner());
+        *finished = true;
+        thread_stuck.store(false, Ordering::SeqCst);
+    });
+    let answer = answer.recv_timeout(limit).ok();
+    if answer.is_none() {
+        // Under the lock: one that finished just now isn't stuck.
+        let finished = finished.lock().unwrap_or_else(|e| e.into_inner());
+        if !*finished {
+            stuck.store(true, Ordering::SeqCst);
+        }
+    }
+    answer
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::*;
+
+    #[test]
+    fn a_hung_source_costs_one_wait_and_answers_again_once_it_recovers() {
+        let stuck = Arc::new(AtomicBool::new(false));
+        let limit = Duration::from_millis(50);
+        assert_eq!(answered_within(Duration::from_secs(5), &stuck, || 7), Some(7));
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        assert_eq!(answered_within(limit, &stuck, move || held.recv().is_ok()), None);
+        assert_eq!(answered_within(limit, &stuck, || true), None, "not asked again while one is stuck");
+        release.send(()).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while stuck.load(Ordering::SeqCst) && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(answered_within(Duration::from_secs(5), &stuck, || 8), Some(8));
     }
 }
 

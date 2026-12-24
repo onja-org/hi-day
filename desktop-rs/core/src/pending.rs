@@ -879,7 +879,7 @@ impl<'a, R: RunningEntryStore> PendingOps<'a, R> {
         if let Some(answer) = self.settle_first(token, api, queue) {
             return answer;
         }
-        match api.switch_timer(token, project_id, task_id, Some(&stop_op_id), Some(&start_op_id)) {
+        match send_switch(api, token, project_id, task_id, &stop_op_id, &start_op_id) {
             Ok(entry) => {
                 self.running.write(Some(entry.clone()));
                 Ok(Settled { entry, queued: false })
@@ -953,11 +953,29 @@ fn send_start(
     op_id: &str,
     idle_seconds: Option<u64>,
 ) -> ApiResult<TimeEntry> {
-    let result = api.start_timer(token, project_id, task_id, started_at, Some(op_id), idle_seconds);
+    let mut result = api.start_timer(token, project_id, task_id, started_at, Some(op_id), idle_seconds);
+    // Projects went off after this was chosen or queued: the work still
+    // happened, so it's sent as the organisation now tracks it. Refused, an
+    // idle Keep could never be answered and queued hours would be dropped.
+    let (mut project_id, mut task_id) = (project_id, task_id);
+    if project_id.is_some() && result.as_ref().is_err_and(ApiError::projects_are_off) {
+        (project_id, task_id) = (None, None);
+        result = api.start_timer(token, None, None, started_at, Some(op_id), idle_seconds);
+    }
     match (&result, idle_seconds) {
         (Err(ApiError::Http { status: 400, .. }), Some(_)) => api.start_timer(token, project_id, task_id, started_at, Some(op_id), None),
         _ => result,
     }
+}
+
+/// As `send_start`, for a switch (a midnight split included) once Projects
+/// have gone off.
+fn send_switch(api: &impl TimerApi, token: &str, project_id: Option<&str>, task_id: Option<&str>, stop_op_id: &str, start_op_id: &str) -> ApiResult<TimeEntry> {
+    let result = api.switch_timer(token, project_id, task_id, Some(stop_op_id), Some(start_op_id));
+    if project_id.is_some() && result.as_ref().is_err_and(ApiError::projects_are_off) {
+        return api.switch_timer(token, None, None, Some(stop_op_id), Some(start_op_id));
+    }
+    result
 }
 
 /// As `send_start`, for a backend that hasn't heard of `reason` or
@@ -1292,6 +1310,48 @@ mod tests {
         assert!(matches!(queued.as_slice(),
             [PendingOp::Stop { op_id: Some(a), entry_id: Some(e), .. }, PendingOp::Start { op_id: Some(b), project_id: Some(p), .. }]
             if a == stop && b == start && e == "e1" && p == "p2"));
+    }
+
+    const PROJECTS_OFF: &str = "Projects are not enabled for this organisation.";
+
+    #[test]
+    fn hours_queued_against_a_project_survive_projects_going_off() {
+        for status in [403, 400] {
+            let dir = tempfile::tempdir().unwrap();
+            let running = MemRunning::default();
+            ops(dir.path(), running.clone(), T8).start("t", Some("p1"), Some("task"), &FakeApi::offline(), None, Some(60)).unwrap();
+            ops(dir.path(), running.clone(), T9).stop_at("t", &FakeApi::offline(), None, None).unwrap();
+
+            let bare = TimeEntry { project_id: None, ..entry("e1", T8, None) };
+            let api = FakeApi::answering(vec![Err(http(status, PROJECTS_OFF)), Ok(bare), Ok(entry("e1", T8, Some(T9)))]);
+            let flushed = ops(dir.path(), running, T9).flush("t", &api);
+            assert!(flushed.settled && flushed.refused.is_empty(), "{status}: nothing was lost");
+            let calls = api.calls.borrow();
+            let Call::Start { op_id, .. } = &calls[0] else { panic!() };
+            assert_eq!(calls[1], Call::Start { project: None, at: Some(T8.into()), op_id: op_id.clone(), idle: Some(60) }, "same time, same op, idle kept");
+            assert!(matches!(&calls[2], Call::Stop { entry_id: Some(e), .. } if e == "e1"));
+        }
+    }
+
+    #[test]
+    fn a_split_or_an_idle_keep_carries_on_without_the_project_once_projects_are_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = MemRunning(Rc::new(RefCell::new(Some(entry("e1", T8, None)))));
+        let bare = || TimeEntry { project_id: None, ..entry("e2", T9, None) };
+        let api = FakeApi::answering(vec![Err(http(400, PROJECTS_OFF)), Ok(bare()), Err(http(403, PROJECTS_OFF)), Ok(bare())]);
+        let split = ops(dir.path(), running.clone(), T9).split_running("t", &api).unwrap().unwrap();
+        assert_eq!(split.entry.project_id, None);
+        let kept = ops(dir.path(), running, T9).start("t", Some("p1"), None, &api, Some(T8), Some(600)).unwrap();
+        assert_eq!(kept.entry.project_id, None);
+        assert_eq!(api.calls.borrow().len(), 4);
+    }
+
+    #[test]
+    fn any_other_refusal_keeps_its_project_and_is_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = FakeApi::answering(vec![Err(http(403, "You have reached your daily limit."))]);
+        assert!(ops(dir.path(), MemRunning::default(), T8).start("t", Some("p1"), None, &api, None, None).is_err());
+        assert_eq!(api.calls.borrow().len(), 1);
     }
 
     #[test]

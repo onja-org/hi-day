@@ -166,6 +166,17 @@ pub fn due(data_dir: &Path, signed_in: bool, blockers: Blockers) -> bool {
         eprintln!("auto-start: {input:?}");
     }
     let decision = decide(&input);
+    crate::timer_log::write(
+        "auto-start",
+        serde_json::json!({
+            "decision": format!("{decision:?}").to_lowercase(),
+            "boot": input.boot,
+            "lastAutoStartedBoot": input.last_boot,
+            "today": input.today,
+            "lastAutoStartedDay": input.last_day,
+            "timerRanToday": input.timer_ran_today,
+        }),
+    );
     if decision != Decision::Wait {
         update_state(data_dir, |s| {
             // An unknown boot leaves the remembered one as it was.

@@ -75,8 +75,56 @@ pub fn start_of_day_ms(at_ms: i64) -> Option<i64> {
     chrono::Local.from_local_datetime(&midnight).earliest().map(|d| d.timestamp_millis())
 }
 
+/// A time of day as this machine writes it: "18:05", or "06:05 PM".
+pub fn clock(at: &DateTime<FixedOffset>) -> String {
+    use std::sync::OnceLock;
+    static TWELVE_HOUR: OnceLock<bool> = OnceLock::new();
+    // Tests read the same everywhere.
+    clock_as(at, !cfg!(test) && *TWELVE_HOUR.get_or_init(twelve_hour))
+}
+
+fn clock_as(at: &DateTime<FixedOffset>, twelve_hour: bool) -> String {
+    at.format(if twelve_hour { "%I:%M %p" } else { "%H:%M" }).to_string()
+}
+
+#[cfg(target_os = "macos")]
+fn twelve_hour() -> bool {
+    crate::mac::twelve_hour_clock()
+}
+#[cfg(windows)]
+fn twelve_hour() -> bool {
+    crate::win::twelve_hour_clock()
+}
+#[cfg(not(any(windows, target_os = "macos")))]
+fn twelve_hour() -> bool {
+    let locale = ["LC_ALL", "LC_TIME", "LANG"].iter().filter_map(|k| std::env::var(k).ok()).find(|v| !v.is_empty());
+    twelve_hour_locale(locale.as_deref().unwrap_or_default())
+}
+
+/// Whether a POSIX locale ("en_US.UTF-8") writes a 12-hour clock.
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
+fn twelve_hour_locale(locale: &str) -> bool {
+    let name = locale.split(['.', '@']).next().unwrap_or_default();
+    let (language, region) = name.split_once('_').unwrap_or((name, ""));
+    match language {
+        "en" => matches!(region, "US" | "CA" | "AU" | "NZ" | "IN" | "PH" | "PK" | "SG" | "HK"),
+        "hi" | "bn" | "ar" | "ko" => true,
+        "es" => matches!(region, "US" | "MX" | "CO"),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn times_follow_the_machines_clock() {
+        let at = chrono::DateTime::parse_from_rfc3339("2026-12-23T18:05:00+03:00").unwrap();
+        assert_eq!(super::clock_as(&at, false), "18:05");
+        assert_eq!(super::clock_as(&at, true), "06:05 PM");
+        assert!(super::twelve_hour_locale("en_US.UTF-8") && !super::twelve_hour_locale("en_GB.UTF-8"));
+        assert!(!super::twelve_hour_locale("fr_FR@euro") && !super::twelve_hour_locale("C.UTF-8") && !super::twelve_hour_locale(""));
+    }
+
     #[test]
     fn local_midnight_is_within_a_day_before() {
         let at = 1_762_900_000_000; // 2025-11-11T22:26:40Z

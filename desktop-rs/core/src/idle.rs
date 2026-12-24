@@ -257,9 +257,55 @@ impl IdleDetector {
     }
 }
 
+/// What the "You were away" prompt says: which work was running, and that
+/// it's paused. `project` is empty where there's none to name (Projects are
+/// off, or it's gone).
+pub fn hold_explanation(slept: bool, project: &str) -> String {
+    let what = if slept { "Your computer was asleep" } else { "No keyboard or mouse activity" };
+    let work = if project.is_empty() { "while your timer was running".to_owned() } else { format!("while tracking {project}") };
+    format!("{what} {work}. Tracking is paused — choose what to do with the idle time.")
+}
+
+/// Whole minutes a timer started at `started_at` left out of the held
+/// stretch. `None` when it reaches back over it, or for under a minute,
+/// which isn't worth saying.
+pub fn uncounted_minutes(hold: &IdleHold, started_at: &str, now_ms: i64) -> Option<u64> {
+    let covers = ms_from_iso(started_at)? <= ms_from_iso(&hold.idle_started_at)?;
+    Some(away_seconds(hold, now_ms) / 60).filter(|m| !covers && *m > 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_prompt_names_the_work_only_where_there_is_a_project() {
+        assert_eq!(
+            hold_explanation(false, "Website"),
+            "No keyboard or mouse activity while tracking Website. Tracking is paused — choose what to do with the idle time."
+        );
+        assert_eq!(
+            hold_explanation(true, ""),
+            "Your computer was asleep while your timer was running. Tracking is paused — choose what to do with the idle time."
+        );
+    }
+
+    #[test]
+    fn a_start_says_what_it_left_uncounted_unless_it_reaches_back_over_it() {
+        let hold = IdleHold {
+            project_id: None,
+            task_id: None,
+            idle_started_at: "2026-12-23T10:00:00.000Z".into(),
+            returned_at: None,
+            reason: HoldReason::Timeout,
+            timer_running: false,
+        };
+        let now = ms_from_iso("2026-12-23T10:12:30.000Z").unwrap();
+        assert_eq!(uncounted_minutes(&hold, "2026-12-23T10:12:30.000Z", now), Some(12));
+        assert_eq!(uncounted_minutes(&hold, "2026-12-23T10:00:00.000Z", now), None, "kept");
+        assert_eq!(uncounted_minutes(&hold, "2026-12-23T10:00:40.000Z", now - 11 * 60_000 - 50_000), None, "seconds");
+    }
+
 
     const FLAG_5: IdlePolicy = IdlePolicy { handling: IdleHandling::Flag, threshold_minutes: 5, timezone: None };
     const SUBTRACT_5: IdlePolicy = IdlePolicy { handling: IdleHandling::AutoSubtract, threshold_minutes: 5, timezone: None };

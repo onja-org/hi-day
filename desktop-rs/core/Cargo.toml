@@ -55,7 +55,7 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com"
 # The system zone's IANA name (see localtime.rs).
 iana-time-zone = "0.1"
 windows-sys = { version = "0.61", features = [
-  "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Console",
+  "Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Console",
   "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_SystemInformation",
   "Win32_System_Threading", "Win32_System_Time", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
 ] }
@@ -64,7 +64,7 @@ keyring = { version = "3", features = ["apple-native"] }
 # The versions winit and tray-icon already use.
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSArray", "NSDictionary", "NSDistributedNotificationCenter", "NSNotification", "NSString", "NSURL", "NSValue", "NSOperation", "block2"] }
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSDateFormatter", "NSFormatter", "NSLocale", "NSDictionary", "NSDistributedNotificationCenter", "NSNotification", "NSString", "NSURL", "NSValue", "NSOperation", "block2"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder", "NSWorkspace", "NSRunningApplication", "block2", "libc"] }
 objc2-core-foundation = { version = "0.3", features = ["CFArray", "CFData", "CFDate", "CFMachPort", "CFRunLoop", "CFString", "CFNumber"] }
 objc2-core-graphics = { version = "0.3", features = ["CGDataProvider", "CGDirectDisplay", "CGEvent", "CGEventSource", "CGEventTypes", "CGImage", "CGWindow", "CGRemoteOperation"] }

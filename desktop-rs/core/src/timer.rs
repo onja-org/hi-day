@@ -22,6 +22,17 @@ pub fn worked(entry: &TimeEntry, now: &str) -> Option<Duration> {
     Some(Duration::from_millis(ms.max(0) as u64))
 }
 
+/// Today's share of it: from the organisation's midnight (`day_start_ms`)
+/// if the entry began before. It joins the day's totals, which are the
+/// day's alone; counted from its own start, last night's hours showed as
+/// today's until the entry was split.
+pub fn worked_today(entry: &TimeEntry, now: &str, day_start_ms: i64) -> Option<Duration> {
+    if !started_before(entry, day_start_ms) {
+        return worked(entry, now);
+    }
+    worked(&TimeEntry { started_at: crate::idle::iso_from_ms(day_start_ms), ..entry.clone() }, now)
+}
+
 fn parse(s: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(s).ok().map(|d| d.with_timezone(&Utc))
 }
@@ -36,9 +47,13 @@ pub struct RunningTimer {
 }
 
 impl RunningTimer {
-    pub fn from_current(current: &CurrentTimer) -> Option<Self> {
+    /// The server's own count (`workedSeconds`) covers every timer this
+    /// person has open, the web's beside this one's, as the day's totals
+    /// expect. It's whole seconds, so it's used only where it's the larger.
+    pub fn from_current(current: &CurrentTimer, day_start_ms: i64) -> Option<Self> {
         let entry = current.entry.clone()?;
-        let worked_at_sync = worked(&entry, &current.now).unwrap_or_default();
+        let own = worked_today(&entry, &current.now, day_start_ms).unwrap_or_default();
+        let worked_at_sync = own.max(Duration::from_secs(current.worked_seconds.unwrap_or(0)));
         Some(Self { entry, worked_at_sync, synced_at: Instant::now() })
     }
 
@@ -125,13 +140,32 @@ mod tests {
     }
 
     #[test]
+    fn past_midnight_only_todays_share_is_on_the_clock() {
+        let midnight = parse("2026-10-30T21:00:00.000Z").unwrap().timestamp_millis();
+        // Started at 08:00, an hour past the organisation's midnight now.
+        let e = entry(None, 0);
+        assert_eq!(worked_today(&e, "2026-10-30T22:00:00.000Z", midnight), Some(Duration::from_secs(3600)));
+        assert_eq!(worked_today(&e, "2026-10-30T09:00:00.000Z", midnight - 86_400_000), Some(Duration::from_secs(3600)), "the same day: all of it");
+    }
+
+    #[test]
+    fn the_servers_count_covers_a_web_timer_running_beside_this_one() {
+        let current = |worked_seconds| CurrentTimer { entry: Some(entry(None, 0)), now: "2026-10-30T08:10:00.500Z".into(), limit_reached: None, worked_seconds };
+        let at_sync = |w| RunningTimer::from_current(&current(w), 0).unwrap().worked_at_sync;
+        assert_eq!(at_sync(Some(3600)), Duration::from_secs(3600));
+        assert_eq!(at_sync(Some(600)), Duration::from_millis(600_500), "never behind this device's own count");
+        assert_eq!(at_sync(None), Duration::from_millis(600_500), "an older backend");
+    }
+
+    #[test]
     fn a_paused_timer_does_not_tick() {
         let current = CurrentTimer {
             entry: Some(entry(Some("2026-10-30T08:30:00.000Z"), 0)),
             now: "2026-10-30T09:00:00.000Z".into(),
             limit_reached: None,
+            worked_seconds: None,
         };
-        let running = RunningTimer::from_current(&current).unwrap();
+        let running = RunningTimer::from_current(&current, 0).unwrap();
         assert_eq!(running.elapsed(), Duration::from_secs(1800));
     }
 
@@ -146,7 +180,7 @@ mod tests {
         };
         let mut e = entry(None, 0);
         e.project_id = Some("p1".into());
-        let running = RunningTimer::from_current(&CurrentTimer { entry: Some(e), now: "2026-10-30T08:10:00.000Z".into(), limit_reached: None }).unwrap();
+        let running = RunningTimer::from_current(&CurrentTimer { entry: Some(e), now: "2026-10-30T08:10:00.000Z".into(), limit_reached: None, worked_seconds: None }, 0).unwrap();
         let p1 = project_today(Some(&totals), Some("p1"), Some(&running));
         assert!((4200..4202).contains(&p1.as_secs()), "{p1:?}");
         assert_eq!(project_today(Some(&totals), Some("p2"), Some(&running)).as_secs(), 1800);

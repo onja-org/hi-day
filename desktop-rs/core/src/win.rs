@@ -88,6 +88,16 @@ pub fn boot_id() -> Option<String> {
     (status == 0).then(|| format!("id:0x{data:x}"))
 }
 
+/// Whether Windows writes a 12-hour clock: the short time format's hour is
+/// "h", against "H" for 24.
+pub fn twelve_hour_clock() -> bool {
+    use windows_sys::Win32::Globalization::{GetLocaleInfoEx, LOCALE_SSHORTTIME};
+    let mut buffer = [0u16; 80];
+    // SAFETY: a null name is the user's own locale; the length is the buffer's.
+    let written = unsafe { GetLocaleInfoEx(std::ptr::null(), LOCALE_SSHORTTIME, buffer.as_mut_ptr(), buffer.len() as i32) };
+    written > 0 && buffer[..written as usize].contains(&u16::from(b'h'))
+}
+
 /// Seconds east of UTC right now, from the system's zone settings — the
 /// fallback when the zone has no IANA name chrono-tz knows.
 pub fn current_utc_offset_seconds() -> Option<i32> {

@@ -1,0 +1,38 @@
+#!/bin/sh
+# Removes, on uninstall only, what the agent wrote in people's homes: the
+# browser launchers that turn website tracking on (core/src/browsers.rs), and
+# its own link and login entries. As desktop/build/afterRemove.sh does.
+#
+# Electron's Hi Day writes the same launchers under the same marker, and is
+# the app people use: where it's installed they stay. $ROOT is for tests.
+set -eu
+
+# An upgrade keeps them: without its launcher a browser starts unreadable.
+case "${1:-remove}" in
+    upgrade | failed-upgrade | abort-install | abort-upgrade | disappear) exit 0 ;;
+esac
+
+ROOT="${ROOT:-}"
+MARKER='# Written by Hi Day to enable website tracking.'
+
+for home in "$ROOT"/home/* "$ROOT"/root; do
+    [ -d "$home" ] || continue
+    apps="$home/.local/share/applications"
+
+    # Only those that run this package: an AppImage's are still in use.
+    for entry in "$apps/io.hiday.app.rs-url-handler.desktop" "$home/.config/autostart/io.hiday.app.rs.desktop"; do
+        if [ -f "$entry" ] && grep -qF '/opt/hiday-rs/' "$entry"; then rm -f "$entry"; fi
+    done
+
+    # Electron's .deb, or the entry its AppImage writes for itself.
+    if [ ! -e "$ROOT/usr/share/applications/hiday.desktop" ] && [ ! -e "$apps/io.hiday.app-url-handler.desktop" ]; then
+        for entry in "$apps"/*.desktop; do
+            [ -f "$entry" ] || continue
+            if grep -qF "$MARKER" "$entry"; then rm -f "$entry"; fi
+        done
+    fi
+
+    [ -x /usr/bin/update-desktop-database ] && [ -d "$apps" ] && /usr/bin/update-desktop-database "$apps" 2>/dev/null || true
+done
+
+exit 0

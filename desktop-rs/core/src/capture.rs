@@ -263,11 +263,26 @@ pub struct CaptureHealth {
     pub detail: Option<String>,
 }
 
-const ATSPI_DOWN: &str = "the accessibility service (at-spi2-core) is not running";
+/// Why the native-Wayland source is down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AtspiFailure {
+    NotRunning,
+    /// It runs, but took no window listener: older versions answer OK to
+    /// registrations they drop.
+    ListenerRefused,
+}
+
+fn atspi_cause(failure: Option<AtspiFailure>) -> &'static str {
+    match failure {
+        Some(AtspiFailure::ListenerRefused) => "the accessibility service (at-spi2-core) did not accept the listener — updating it usually fixes this",
+        _ => "the accessibility service (at-spi2-core) is not running",
+    }
+}
 
 /// What the web console's Devices page shows about app capture
 /// (docs/adr/0026). `None` while a source is still starting.
-pub fn assess_linux_app_capture(wayland: bool, x11: SourceState, atspi: SourceState) -> Option<CaptureHealth> {
+pub fn assess_linux_app_capture(wayland: bool, x11: SourceState, atspi: SourceState, failure: Option<AtspiFailure>) -> Option<CaptureHealth> {
+    let cause = atspi_cause(failure);
     let ok = || Some(CaptureHealth { status: "ok", detail: None });
     if !wayland {
         return match x11 {
@@ -285,7 +300,7 @@ pub fn assess_linux_app_capture(wayland: bool, x11: SourceState, atspi: SourceSt
         (SourceState::Up, SourceState::Down) => Some(CaptureHealth {
             status: "degraded",
             detail: Some(format!(
-                "Apps running natively on Wayland are not recorded: {ATSPI_DOWN}. Apps running under XWayland still are."
+                "Apps running natively on Wayland are not recorded: {cause}. Apps running under XWayland still are."
             )),
         }),
         (SourceState::Down, SourceState::Up) => Some(CaptureHealth {
@@ -297,7 +312,7 @@ pub fn assess_linux_app_capture(wayland: bool, x11: SourceState, atspi: SourceSt
         }),
         (SourceState::Down, SourceState::Down) => Some(CaptureHealth {
             status: "unavailable",
-            detail: Some(format!("No apps are recorded: XWayland is not available and {ATSPI_DOWN}.")),
+            detail: Some(format!("No apps are recorded: XWayland is not available and {cause}.")),
         }),
     }
 }
@@ -445,10 +460,14 @@ mod tests {
     #[test]
     fn health_by_session() {
         use SourceState::*;
-        assert_eq!(assess_linux_app_capture(false, Up, Down).unwrap().status, "ok");
-        assert_eq!(assess_linux_app_capture(true, Up, Starting), None);
-        assert_eq!(assess_linux_app_capture(true, Up, Down).unwrap().status, "degraded");
-        assert_eq!(assess_linux_app_capture(true, Down, Down).unwrap().status, "unavailable");
+        assert_eq!(assess_linux_app_capture(false, Up, Down, None).unwrap().status, "ok");
+        assert_eq!(assess_linux_app_capture(true, Up, Starting, None), None);
+        assert_eq!(assess_linux_app_capture(true, Up, Down, None).unwrap().status, "degraded");
+        assert_eq!(assess_linux_app_capture(true, Down, Down, None).unwrap().status, "unavailable");
+        // Two causes, two fixes: the page names the one it is.
+        let detail = |f| assess_linux_app_capture(true, Up, Down, Some(f)).unwrap().detail.unwrap();
+        assert!(detail(AtspiFailure::NotRunning).contains("is not running"));
+        assert!(detail(AtspiFailure::ListenerRefused).contains("did not accept the listener"));
         assert_eq!(describe_display_session(Some("wayland"), Some("ubuntu:GNOME")), "wayland · ubuntu:GNOME");
         let body = heartbeat_body("0.0.1", Some(&CaptureHealth { status: "ok", detail: None }), None, Some("x11"));
         assert_eq!(body, serde_json::json!({ "appVersion": "0.0.1", "appCaptureStatus": "ok", "appCaptureDetail": null, "displaySession": "x11" }));

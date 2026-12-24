@@ -21,10 +21,16 @@ use crate::session::Session;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Status {
     pub projects_enabled: bool,
+    /// Whether the organisation uses Projects has ever been heard. Until it
+    /// has (a first launch offline), `projects_enabled` is a guess: nothing
+    /// may start on it, or call it a change once the answer comes.
+    pub projects_known: bool,
     pub projects: Vec<Project>,
     pub running: Option<TimeEntry>,
     /// The server's clock when `running` was read, for an exact elapsed time.
     pub server_now: Option<String>,
+    /// The server's count of today's time across every open timer.
+    pub worked_seconds: Option<u64>,
     pub idle_policy: Option<IdlePolicy>,
     /// The server couldn't be reached (or a backlog couldn't be sent).
     pub offline: bool,
@@ -67,8 +73,6 @@ struct Fetched {
     idle_policy: Option<IdlePolicy>,
     day_start_ms: i64,
     totals: Option<CompletedTotals>,
-    /// Measured around the `current` request alone, which carries `now`.
-    clock_offset_ms: Option<i64>,
 }
 
 /// The organisation's zone, as last heard.
@@ -455,7 +459,7 @@ impl Tracker {
         let sleep_unsettled = self.holds.load().is_some_and(|h| h.timer_running);
         let raced = self.generation.load(Ordering::SeqCst) != generation || pending.has_pending() || sleep_unsettled;
         match fetched {
-            Ok(Fetched { projects_enabled, projects, current, idle_policy, day_start_ms, mut totals, clock_offset_ms }) => {
+            Ok(Fetched { projects_enabled, projects, current, idle_policy, day_start_ms, mut totals }) => {
                 // Timer changes still queued aren't in the server's figures
                 // yet; the cached totals have them (`add_worked_offline`),
                 // so they stand for the same day until the queue is sent.
@@ -466,13 +470,7 @@ impl Tracker {
                         totals = Some(cached.totals);
                     }
                 }
-                if let Some(offset) = clock_offset_ms {
-                    self.server_offset_ms.store(offset, Ordering::Relaxed);
-                }
                 self.cache.update(|c| {
-                    if let Some(offset) = clock_offset_ms.filter(|o| offset_worth_saving(c.server_clock_offset_ms, *o)) {
-                        c.server_clock_offset_ms = Some(offset);
-                    }
                     c.last_contact_at = Some(current.now.clone());
                     c.projects_enabled = Some(projects_enabled);
                     c.projects = Some(projects.clone());
@@ -490,6 +488,8 @@ impl Tracker {
                 let cached = self.cache.read();
                 Ok(Status {
                     projects_enabled,
+                    projects_known: true,
+                    worked_seconds: if raced { None } else { current.worked_seconds },
                     projects,
                     running: if raced { cached.running_entry } else { current.entry },
                     server_now: (!raced).then_some(current.now),
@@ -514,6 +514,8 @@ impl Tracker {
                     day_start_ms: day::start_of_day(now_ms, zone),
                     totals,
                     projects_enabled: c.projects_enabled.unwrap_or(true),
+                    projects_known: c.projects_enabled.is_some(),
+                    worked_seconds: None,
                     projects: c.projects.unwrap_or_default(),
                     running: c.running_entry,
                     server_now: None,
@@ -533,12 +535,7 @@ impl Tracker {
         let token = self.token();
         let enabled = self.api.projects_setting(token)?.projects_enabled;
         let projects = if enabled { self.api.list_projects(token)? } else { Vec::new() };
-        let sent_ms = local_now_ms();
-        let current = self.api.current_timer(token)?;
-        let received_ms = local_now_ms();
-        let clock_offset_ms = chrono::DateTime::parse_from_rfc3339(&current.now)
-            .ok()
-            .map(|d| clock_offset_ms(d.timestamp_millis(), sent_ms, received_ms));
+        let current = self.ask_current(&self.api)?;
         // An older backend without the endpoint shouldn't block everything else.
         let policy = match self.api.idle_policy(token) {
             Ok(p) => Some(p),
@@ -549,12 +546,36 @@ impl Tracker {
         let now_ms = chrono::DateTime::parse_from_rfc3339(&current.now).map_or_else(|_| self.now_ms(), |d| d.timestamp_millis());
         let zone = policy.as_ref().and_then(|p| p.timezone.clone()).or_else(|| self.cache.read().idle_policy.and_then(|p| p.timezone));
         let day_start_ms = day::start_of_day(now_ms, zone.as_deref());
-        let totals = match self.api.completed_totals(token, &idle::iso_from_ms(day_start_ms), &current.now) {
+        let day_start = idle::iso_from_ms(day_start_ms);
+        let totals = match self.api.completed_totals(token, &day_start, &current.now) {
             Ok(t) => Some(t),
             Err(ApiError::Unauthorized(m)) => return Err(ApiError::Unauthorized(m)),
-            Err(_) => None,
+            // The day's entries summed, then (when that fails too) what was
+            // last known of the same day: a clock that drops to nothing for
+            // one failed request reads as lost time.
+            Err(_) => self
+                .api
+                .entries_between(token, &day_start, &current.now)
+                .ok()
+                .map(|entries| CompletedTotals::summed(&entries, current.entry.as_ref().map(|e| e.id.as_str())))
+                .or_else(|| self.cache.read().today.filter(|t| t.day == day::day_key(day_start_ms, zone.as_deref())).map(|t| t.totals)),
         };
-        Ok(Fetched { projects_enabled: enabled, projects, current, idle_policy: policy, day_start_ms, totals, clock_offset_ms })
+        Ok(Fetched { projects_enabled: enabled, projects, current, idle_policy: policy, day_start_ms, totals })
+    }
+
+    /// The running timer as the server has it. Every answer carries the
+    /// server's clock, so every one sets ours by it.
+    fn ask_current(&self, api: &ApiClient) -> ApiResult<crate::api::CurrentTimer> {
+        let sent_ms = local_now_ms();
+        let current = api.current_timer(self.token())?;
+        if let Some(server_ms) = idle::ms_from_iso(&current.now) {
+            let offset = clock_offset_ms(server_ms, sent_ms, local_now_ms());
+            self.server_offset_ms.store(offset, Ordering::Relaxed);
+            if offset_worth_saving(self.cache.read().server_clock_offset_ms, offset) {
+                self.cache.update(|c| c.server_clock_offset_ms = Some(offset));
+            }
+        }
+        Ok(current)
     }
 
     /// Whether the timer should start by itself now: a new power-on or day,
@@ -630,6 +651,7 @@ impl Tracker {
 
     /// Written as Hi Day ends the timer itself, for the reminder to say.
     fn remember_stop(&self, reason: StopReason, at: &str, tracking: Option<&TimeEntry>, idle_minutes: Option<u32>) {
+        crate::timer_log::write("app-stop", serde_json::json!({ "reason": reason.as_str(), "at": at, "entryId": tracking.map(|e| &e.id) }));
         crate::last_stop::save(
             &self.data_dir,
             &crate::last_stop::LastStop {
@@ -688,7 +710,7 @@ impl Tracker {
     /// the entry (past its grace), a stop now extends it to this moment and
     /// a fresh start carries the same work on — reopening has no endpoint.
     pub fn continue_recovered(&self, recovered: &crate::recovery::Recovered) -> ApiResult<()> {
-        let current = self.api.current_timer(self.token());
+        let current = self.ask_current(&self.api);
         let running = current.as_ref().is_ok_and(|c| c.entry.is_some());
         if !crate::recovery::needs_reopening(current.is_ok(), running) {
             return Ok(());
@@ -797,7 +819,7 @@ impl Tracker {
 
     /// Whether the server answers right now (short timeout).
     pub fn reachable(&self) -> bool {
-        !matches!(self.parting_api.current_timer(self.token()), Err(ApiError::Unreachable(_)))
+        !matches!(self.ask_current(&self.parting_api), Err(ApiError::Unreachable(_)))
     }
 
     /// Tries to send queued timer changes now, backoff or not (someone is
@@ -990,7 +1012,17 @@ impl Tracker {
                         self.remember_stop(StopReason::Sleep, &hold.idle_started_at, Some(&running), None);
                     }
                     pending.retry_now();
-                    if let Err(e) = pending.pause_durably(self.token(), &self.parting_api, Some(&hold.idle_started_at), Some(StopReason::Sleep)) {
+                    let stopped = pending.pause_durably(self.token(), &self.parting_api, Some(&hold.idle_started_at), Some(StopReason::Sleep));
+                    crate::timer_log::write(
+                        "stopped-after-sleep",
+                        serde_json::json!({
+                            "entryId": stopped.as_ref().ok().map(|s| &s.entry.id),
+                            "endedAt": hold.idle_started_at,
+                            "queued": stopped.as_ref().ok().map(|s| s.queued),
+                            "message": stopped.as_ref().err().map(ApiError::message),
+                        }),
+                    );
+                    if let Err(e) = stopped {
                         eprintln!("stop after sleep failed: {}", e.message());
                     }
                 }
@@ -1035,7 +1067,7 @@ impl Tracker {
             }
         };
         // Asked rather than assumed: after a sleep the local view is stale.
-        if let Some(Ok(current)) = backlog_clear.then(|| self.api.current_timer(self.token())) {
+        if let Some(Ok(current)) = backlog_clear.then(|| self.ask_current(&self.api)) {
             if let Some(live) = current.entry {
                 self.holds.clear();
                 let covers = live.started_at.as_str() <= stored.idle_started_at.as_str();
@@ -1088,6 +1120,17 @@ impl Tracker {
         let idle_seconds = Some(idle::away_seconds(&hold, self.now_ms()));
         let elsewhere = IdleHold { project_id: Some(project_id.to_owned()), task_id: None, ..hold };
         self.restart_after_idle(&elsewhere, &started_at, idle_seconds)
+    }
+
+    /// Discard for a stretch tracked with no project, now that the server
+    /// wants one named: tracking resumes on `project_id`.
+    pub fn discard_hold_onto(&self, project_id: &str, task_id: Option<&str>) -> ApiResult<Settled> {
+        let Some(hold) = self.holds.load() else {
+            return Err(ApiError::Http { status: 0, message: "Nothing is waiting for an answer.".into(), already_running: false });
+        };
+        let started_at = idle::discard_started_at(&hold, &self.now_iso());
+        let onto = IdleHold { project_id: Some(project_id.to_owned()), task_id: task_id.map(str::to_owned), ..hold };
+        self.restart_after_idle(&onto, &started_at, None)
     }
 
     /// A refused restart (a work limit, say) keeps the hold, so the idle

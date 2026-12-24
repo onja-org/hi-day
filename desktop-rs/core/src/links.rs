@@ -96,7 +96,7 @@ pub mod linux {
             // %U passes the link on; without it some desktops won't open one.
             &format!("Exec={} %U", crate::autostart::quote(&executable.to_string_lossy())),
             "Terminal=false",
-            "StartupWMClass=hiday",
+            "StartupWMClass=hiday-rs",
             // Out of the menus only: the link still finds it.
             "NoDisplay=true",
             "MimeType=x-scheme-handler/hiday;",

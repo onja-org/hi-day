@@ -26,6 +26,12 @@ pub enum Claim {
     Second,
 }
 
+/// A debug build runs beside an installed one: on Linux both use the same
+/// runtime directory, so the names differ too (as `data_dir` does).
+fn file(extension: &str) -> String {
+    format!("{}.{extension}", if cfg!(debug_assertions) { "hiday-dev" } else { "hiday" })
+}
+
 /// Where the lock and socket live: the per-user runtime directory, else
 /// the data directory.
 pub fn dir(data_dir: &Path) -> PathBuf {
@@ -34,19 +40,19 @@ pub fn dir(data_dir: &Path) -> PathBuf {
 
 #[cfg(unix)]
 fn connect(dir: &Path) -> Option<UnixStream> {
-    UnixStream::connect(dir.join("hiday.sock")).ok()
+    UnixStream::connect(dir.join(file("sock"))).ok()
 }
 
 #[cfg(windows)]
 fn connect(dir: &Path) -> Option<TcpStream> {
-    let port: u16 = std::fs::read_to_string(dir.join("hiday.port")).ok()?.trim().parse().ok()?;
+    let port: u16 = std::fs::read_to_string(dir.join(file("port"))).ok()?.trim().parse().ok()?;
     TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), std::time::Duration::from_millis(500)).ok()
 }
 
 #[cfg(unix)]
 fn bind(dir: &Path) -> std::io::Result<Listener> {
     // Ours now, so any socket file left is from an instance that's gone.
-    let socket = dir.join("hiday.sock");
+    let socket = dir.join(file("sock"));
     let _ = std::fs::remove_file(&socket);
     Listener::bind(&socket)
 }
@@ -54,7 +60,7 @@ fn bind(dir: &Path) -> std::io::Result<Listener> {
 #[cfg(windows)]
 fn bind(dir: &Path) -> std::io::Result<Listener> {
     let listener = Listener::bind(("127.0.0.1", 0))?;
-    crate::write_atomic(&dir.join("hiday.port"), listener.local_addr()?.port().to_string().as_bytes())?;
+    crate::write_atomic(&dir.join(file("port")), listener.local_addr()?.port().to_string().as_bytes())?;
     Ok(listener)
 }
 
@@ -67,7 +73,7 @@ pub fn claim(dir: &Path, message: &str) -> std::io::Result<Claim> {
 /// exiting, and must take over rather than hand over to it.
 pub fn claim_waiting(dir: &Path, message: &str, wait: std::time::Duration) -> std::io::Result<Claim> {
     std::fs::create_dir_all(dir)?;
-    let lock = File::options().create(true).truncate(false).write(true).open(dir.join("hiday.lock"))?;
+    let lock = File::options().create(true).truncate(false).write(true).open(dir.join(file("lock")))?;
     let until = std::time::Instant::now() + wait;
     let mut taken = lock.try_lock();
     while matches!(taken, Err(std::fs::TryLockError::WouldBlock)) && std::time::Instant::now() < until {

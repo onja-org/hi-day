@@ -16,7 +16,7 @@ ROOT=$PWD
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 NAME="Hi Day (Rust preview)"
 DIST=$ROOT/target/dist; APP="$DIST/$NAME.app"; ICONS=$ROOT/../desktop/build/icons
-export MACOSX_DEPLOYMENT_TARGET=11.0
+export MACOSX_DEPLOYMENT_TARGET=12.0
 
 for target in aarch64-apple-darwin x86_64-apple-darwin; do
   cargo build --release --target "$target"

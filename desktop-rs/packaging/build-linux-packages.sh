@@ -36,10 +36,13 @@ Exec=$1
 Icon=hiday-rs
 Terminal=false
 Categories=Office;
-StartupWMClass=hiday
+StartupWMClass=hiday-rs
 ENTRY
 }
 
+# The libraries winit opens at run time (xkbcommon, the X11 cursor and input
+# ones, Wayland) are in Depends by hand: nothing links them, so nothing else
+# says they're needed.
 # --- .deb: /opt/hiday-rs, a menu entry, the icons ----------------------------
 DEB=$STAGE/deb
 install -Dm755 "$BIN" "$DEB/opt/hiday-rs/hiday"
@@ -49,7 +52,10 @@ for png in "$ICONS"/*.png; do
   size=$(basename "$png" .png)
   install -Dm644 "$png" "$DEB/usr/share/icons/hicolor/$size/apps/hiday-rs.png"
 done
+# A command, under the preview's own name: `hiday` is Electron's.
+mkdir -p "$DEB/usr/bin" && ln -s /opt/hiday-rs/hiday "$DEB/usr/bin/hiday-rs"
 mkdir -p "$DEB/DEBIAN"
+install -m755 packaging/linux/postrm "$DEB/DEBIAN/postrm"
 cat > "$DEB/DEBIAN/control" <<CONTROL
 Package: hiday-rs
 Version: $VERSION
@@ -57,7 +63,7 @@ Architecture: amd64
 Maintainer: Onja <https://github.com/onja-org>
 Section: utils
 Priority: optional
-Depends: libc6 (>= 2.30), libfontconfig1, at-spi2-core
+Depends: libc6 (>= 2.30), libfontconfig1, at-spi2-core, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0
 Recommends: gstreamer1.0-tools, gstreamer1.0-pipewire
 Description: Hi Day time tracking agent (Rust preview)
  The Rust rewrite of the Hi Day desktop agent, installed beside the

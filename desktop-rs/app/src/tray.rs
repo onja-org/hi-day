@@ -115,7 +115,7 @@ pub fn menu(st: &TrayState) -> Vec<Entry> {
     menu.push(item("Check for updates…", TrayCommand::CheckForUpdates));
     menu.push(item("About Hi Day", TrayCommand::About));
     menu.push(Entry::Separator);
-    menu.push(item("Quit", TrayCommand::Quit));
+    menu.push(item("Quit Hi Day", TrayCommand::Quit));
     menu
 }
 

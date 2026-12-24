@@ -107,6 +107,19 @@ pub fn privacy_settings_url(pane: &str) -> String {
     format!("x-apple.systempreferences:com.apple.preference.security?{anchor}")
 }
 
+/// Whether an app is installed, wherever it was put.
+pub fn app_installed(bundle_id: &str) -> bool {
+    NSWorkspace::sharedWorkspace().URLForApplicationWithBundleIdentifier(&NSString::from_str(bundle_id)).is_some()
+}
+
+/// Whether this Mac writes a 12-hour clock: its region's, or what Settings
+/// says instead. "j" asks for the hour as preferred, "a" is its AM/PM.
+pub fn twelve_hour_clock() -> bool {
+    use objc2_foundation::{NSDateFormatter, NSLocale};
+    let locale = NSLocale::currentLocale();
+    NSDateFormatter::dateFormatFromTemplate_options_locale(&NSString::from_str("j"), 0, Some(&locale)).is_some_and(|f| f.to_string().contains('a'))
+}
+
 // --- The Dock, and being opened again --------------------------------------------
 
 /// "●" on the Dock icon while tracking, as Electron's. Main thread only.

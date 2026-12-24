@@ -9,7 +9,7 @@ use i_slint_backend_testing::ElementHandle;
 use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-use crate::{AppWindow, ProjectItem};
+use crate::{AppWindow, PermissionItem, ProjectItem, State};
 
 type Heard = Rc<RefCell<Vec<String>>>;
 
@@ -191,4 +191,86 @@ fn the_offer_to_swap_timers_shows_only_with_its_refusal() {
     settle(&w);
     button(&w, OFFER).unwrap().invoke_accessible_default_action();
     assert_eq!(heard(&h), ["switch"]);
+}
+
+/// An organisation that doesn't use Projects: nothing on screen may name
+/// one, offer one or ask for one, and play works as it is.
+#[test]
+fn without_projects_nothing_mentions_them() {
+    let (w, h) = window();
+    w.set_projects_enabled(false);
+    w.set_idle_explanation(hiday_core::idle::hold_explanation(false, "").into());
+    w.set_idle_unassigned(true);
+    for running in [false, true] {
+        w.set_running(running);
+        settle(&w);
+        assert!(button(&w, "Alpha").is_none(), "no project list");
+        assert!(ElementHandle::find_by_element_type_name(&w, "SearchField").next().is_none(), "no project search");
+        assert!(button(&w, &format!("Task: {}", w.get_task_label())).is_none(), "no task line");
+        button(&w, if running { "Stop timer" } else { "Start timer" }).unwrap().invoke_accessible_default_action();
+        assert_eq!(heard(&h), ["toggle"]);
+    }
+    w.set_idle_prompt(true);
+    settle(&w);
+    assert!(button(&w, "No keyboard or mouse activity while your timer was running. Tracking is paused — choose what to do with the idle time.").is_some());
+    for label in ["Assign to a project…", "Assign to another project…"] {
+        assert!(button(&w, label).is_none(), "{label}");
+    }
+    assert!(button(&w, "Discard idle time & resume").is_some());
+    // The same prompt once Projects are on.
+    w.set_projects_enabled(true);
+    settle(&w);
+    assert!(button(&w, "Assign to a project…").is_some());
+}
+
+#[test]
+fn the_idle_question_says_why_an_answer_was_not_taken() {
+    let (w, _h) = window();
+    w.set_idle_prompt(true);
+    w.set_idle_error("Hi Day can't be reached right now.".into());
+    settle(&w);
+    assert!(button(&w, "Hi Day can't be reached right now.").is_some());
+}
+
+#[test]
+fn waiting_to_upload_closes_with_ok_or_escape() {
+    let (w, _h) = window();
+    let shared = w.as_weak();
+    w.on_backlog_ok(move || shared.unwrap().set_backlog_dialog("".into()));
+    for by_key in [true, false] {
+        w.set_backlog_dialog("12 items are waiting.".into());
+        settle(&w);
+        assert!(button(&w, "Waiting to upload").is_some());
+        if by_key { press(&w, slint::platform::Key::Escape) } else { button(&w, "OK").unwrap().invoke_accessible_default_action() }
+        settle(&w);
+        assert!(button(&w, "Waiting to upload").is_none());
+    }
+}
+
+#[test]
+fn both_missing_permissions_show_and_each_opens_its_own() {
+    let (w, h) = window();
+    let note = h.clone();
+    w.on_permission_grant(move |id| note.borrow_mut().push(format!("grant {id}")));
+    let card = |id: &str| PermissionItem { id: id.into(), title: id.into(), body: "why".into() };
+    w.set_permissions(ModelRc::new(VecModel::from(vec![card("screenRecording"), card("accessibility")])));
+    settle(&w);
+    for grant in ElementHandle::find_by_accessible_label(&w, "Grant Access").collect::<Vec<_>>() {
+        grant.invoke_accessible_default_action();
+    }
+    assert_eq!(heard(&h), ["grant screenRecording", "grant accessibility"]);
+}
+
+#[test]
+fn what_play_starts_follows_the_projects_setting() {
+    let project = |id: &str| hiday_core::api::Project { id: id.into(), name: id.into(), colour: String::new(), client: None };
+    let mut s = State { projects: vec![project("a"), project("b")], ..Default::default() };
+    s.last_project = Some(("b".into(), Some("t".into())));
+    assert_eq!(s.stopped_project(), None, "not known yet");
+    s.projects_on = Some(false);
+    assert_eq!(s.stopped_project(), None, "off: the one tracked before they went is not started");
+    s.projects_on = Some(true);
+    assert_eq!(s.stopped_project(), Some(("b".into(), Some("t".into()))));
+    s.last_project = Some(("gone".into(), None));
+    assert_eq!(s.stopped_project(), Some(("a".into(), None)), "the first, when there's no last one");
 }

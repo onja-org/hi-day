@@ -27,6 +27,7 @@ slint::include_modules!();
 
 #[cfg(target_os = "macos")]
 mod mac_notify;
+mod placement;
 mod tray;
 #[cfg(test)]
 mod ui_tests;
@@ -118,7 +119,8 @@ fn refresh_tray() {
         let data_dir = &core().data_dir;
         let state = with_state(|s| tray::TrayState {
             signed_in,
-            timer_running: s.running.is_some(),
+            // Paused isn't tracking, and the item then starts it again.
+            timer_running: s.running.as_ref().is_some_and(|r| !r.is_paused()),
             recent_projects: recent_ids
                 .iter()
                 .filter_map(|id| s.projects.iter().find(|p| &p.id == id).map(|p| (p.id.clone(), p.name.clone())))
@@ -257,6 +259,14 @@ struct State {
     untracked_since_ms: Option<i64>,
     /// The backlog warning's text while it's up.
     backlog_shown: String,
+    /// This stretch of not uploading has had its dialog: one interruption
+    /// each, the banner standing after it.
+    backlog_raised: bool,
+    /// Play was pressed before it was known whether the organisation uses
+    /// Projects: started once that's heard.
+    start_when_known: Option<Origin>,
+    /// Where the person last had the compact bar or square (physical).
+    small_view_at: Option<(i32, i32)>,
     /// Whether the timer was running at the last render, to notice it stop.
     was_running: bool,
     /// The update banner dismissed, by its key: not shown again for that step.
@@ -269,9 +279,9 @@ struct State {
     switch_offer: Option<(Option<String>, Option<String>)>,
     /// What the card from the tray is asking.
     ask: Option<Ask>,
-    /// The permission the card is about (macOS).
+    /// The permission cards showing (macOS).
     #[cfg(target_os = "macos")]
-    mac_permission: Option<MacPermission>,
+    mac_permissions: Vec<String>,
     /// The work-time limit stop last shown, so it's said once.
     limit_shown: Option<String>,
     /// A timer a crash left running, waiting for the person's answer.
@@ -283,6 +293,19 @@ struct State {
     /// Close on the uploading dialog: leave now, the rest goes next launch.
     drain_closed: Option<Arc<AtomicBool>>,
     pairing_cancelled: Option<Arc<AtomicBool>>,
+}
+
+impl State {
+    /// What play starts while stopped, and what the clock shows: the last
+    /// project tracked if it's still there, else the first. `None` with
+    /// Projects off, when time isn't tracked against one.
+    fn stopped_project(&self) -> Option<(String, Option<String>)> {
+        if self.projects_on != Some(true) {
+            return None;
+        }
+        let remembered = self.last_project.clone().filter(|(id, _)| self.projects.iter().any(|p| &p.id == id));
+        remembered.or_else(|| self.projects.first().map(|p| (p.id.clone(), None)))
+    }
 }
 
 thread_local! {
@@ -321,7 +344,7 @@ fn show_error(message: impl Into<SharedString>) {
     let message = message.into();
     // Errors show in the full window; from a small view, it opens.
     if !message.is_empty() {
-        set_mode("full");
+        set_mode_centred("full");
     }
     window().set_error(message);
 }
@@ -357,7 +380,7 @@ fn show_start_refused(message: &str) {
     w.set_stopped_resume(false);
     w.set_stopped_title(TITLE.into());
     w.set_stopped_message(message.into());
-    set_mode("full");
+    set_mode_centred("full");
     get_attention(TITLE, message);
 }
 
@@ -424,7 +447,7 @@ fn ask_to_sign_out() {
 fn show_stopped_notice(message: String) {
     let w = window();
     w.set_stopped_notice(message.clone().into());
-    set_mode("full");
+    set_mode_centred("full");
     get_attention("Timer stopped", &message);
 }
 
@@ -438,7 +461,7 @@ fn show_refused(refused: &[hiday_core::pending::RefusedOp], timer_stopped: bool)
     w.set_stopped_title(notice.title.clone().into());
     w.set_stopped_message(notice.body.clone().into());
     w.set_stopped_resume(notice.offer_resume);
-    set_mode("full");
+    set_mode_centred("full");
     get_attention(&notice.title, &notice.body);
 }
 
@@ -562,7 +585,7 @@ fn handle_api_error(err: ApiError) {
                     }
                     core().store.clear();
                 },
-                |_| show_login("You've been signed out on this device. Sign in again to keep tracking."),
+                |_| show_login("You've been signed out — please log in to continue."),
             );
         }
         other => show_error(other.message().to_owned()),
@@ -670,11 +693,33 @@ fn render_backlog(unsent: usize, silent_for_ms: Option<i64>) {
     let running = with_state(|s| s.running.is_some());
     let warn = hiday_core::reminder::should_warn_about_backlog(unsent > 0, silent_for_ms, hiday_core::reminder::backlog_warning_after_ms(), running);
     let text = if warn { hiday_core::reminder::backlog_message(unsent) } else { String::new() };
-    if with_state(|s| s.backlog_shown == text) {
+    if with_state(|s| s.backlog_shown != text) {
+        let w = window();
+        w.set_backlog(text.as_str().into());
+        // Already up: the count it shows stays current.
+        if text.is_empty() || w.get_backlog_dialog() != "" {
+            w.set_backlog_dialog(text.as_str().into());
+        }
+        with_state(|s| {
+            s.backlog_raised &= !text.is_empty();
+            s.backlog_shown = text;
+        });
+    }
+    raise_backlog();
+}
+
+/// "Waiting to upload" as a dialog, once per stretch, and only while the
+/// window is being looked at: it never brings the window forward, which took
+/// over the screen every time an unreliable connection dropped.
+fn raise_backlog() {
+    let Some(text) = with_state(|s| (!s.backlog_raised && !s.backlog_shown.is_empty()).then(|| s.backlog_shown.clone())) else { return };
+    let w = window();
+    if !w.window().is_visible() || !window_has_focus() || a_dialog_is_open() || w.get_reminder() != "" {
         return;
     }
-    window().set_backlog(text.as_str().into());
-    with_state(|s| s.backlog_shown = text);
+    with_state(|s| s.backlog_raised = true);
+    set_mode_centred("full");
+    w.set_backlog_dialog(text.into());
 }
 
 // --- Reminders ---------------------------------------------------------------
@@ -760,10 +805,22 @@ fn apply_status(status: Status, now_ms: i64, last_project: Option<(String, Optio
     let status_limit = status.limit_reached.clone();
     // An admin switched Projects on or off mid-session (not the first
     // status heard): said, since the screen changes under them.
-    let projects_was = with_state(|s| s.projects_on.replace(status.projects_enabled));
+    // Unheard as yet (a first launch offline) isn't an answer: taken for
+    // one, an organisation without Projects was told they'd gone off.
+    let projects_was = if status.projects_known { with_state(|s| s.projects_on.replace(status.projects_enabled)) } else { None };
     if projects_was.is_some_and(|was| was != status.projects_enabled) {
         let w = window();
         w.set_stopped_resume(false);
+        // What was open or picked belongs to the way it was.
+        w.set_task_panel(false);
+        w.set_idle_assign_open(false);
+        w.set_switch_offer(false);
+        w.set_project_query("".into());
+        with_state(|s| {
+            s.pending_task = None;
+            s.switch_offer = None;
+            s.project_query.clear();
+        });
         if status.projects_enabled {
             w.set_stopped_action("Got it".into());
             w.set_stopped_title("Projects are now on".into());
@@ -774,7 +831,7 @@ fn apply_status(status: Status, now_ms: i64, last_project: Option<(String, Optio
             w.set_stopped_message("Your admin turned Projects off. Time is now tracked without a Project.".into());
         }
         // The card lives in the full window.
-        set_mode("full");
+        set_mode_centred("full");
         get_attention(&w.get_stopped_title(), &w.get_stopped_message());
     }
     let w = window();
@@ -792,7 +849,11 @@ fn apply_status(status: Status, now_ms: i64, last_project: Option<(String, Optio
     }
     // Offline the server's clock is unknown: ours, offset as last seen, is the best guess.
     let now = status.server_now.unwrap_or_else(|| idle::iso_from_ms(now_ms));
-    let running = RunningTimer::from_current(&CurrentTimer { entry: status.running, now, limit_reached: None });
+    let running = RunningTimer::from_current(
+        &CurrentTimer { entry: status.running, now, limit_reached: None, worked_seconds: status.worked_seconds },
+        status.day_start_ms,
+    );
+    let running_since = running.as_ref().filter(|r| !r.is_paused()).map(|r| r.entry.started_at.clone());
     // After the status is read: whether to offer a restart depends on what
     // runs now, not before the refusal.
     if !status.refused.is_empty() {
@@ -817,7 +878,16 @@ fn apply_status(status: Status, now_ms: i64, last_project: Option<(String, Optio
         s.last_project = last_project;
         s.tasks_failed = None;
     });
+    // Started on the web or another device while the question waited. Not
+    // while an answer is on its way: that one keeps its own stretch.
+    if let Some(started_at) = running_since.filter(|_| !sleep_unsettled && !w.get_busy()) {
+        start_answers_hold(&started_at);
+    }
     render_projects();
+    if !status.projects_known {
+        // Not "No projects yet": nobody has said.
+        w.set_project_count(-1);
+    }
     render_timer();
     refresh_tray();
     if crossed_midnight {
@@ -825,8 +895,17 @@ fn apply_status(status: Status, now_ms: i64, last_project: Option<(String, Optio
     }
     // Not while a sleep is unsettled: the entry still reads as running, and
     // the day's occasion would be spent on last night's timer.
-    if !sleep_unsettled && with_state(|s| std::mem::take(&mut s.auto_start_check)) {
+    // Nor before it's known whether there's a Project to start on: a first
+    // launch offline would spend the day on "No projects".
+    if !sleep_unsettled && status.projects_known && with_state(|s| std::mem::take(&mut s.auto_start_check)) {
         auto_start_if_due();
+    }
+    if let Some(origin) = with_state(|s| s.start_when_known.take()) {
+        if !status.projects_known {
+            show_error("Hi Day can't be reached yet, so it doesn't know what you can track. Try again once you're connected.");
+        } else if with_state(|s| s.running.is_none()) {
+            toggle_timer(origin);
+        }
     }
     show_limit_stop(status_limit);
 }
@@ -840,10 +919,9 @@ fn auto_start_if_due() {
         |due| {
             // Asked first, checked after: the occasion is spent either way,
             // and a question may have come up meanwhile.
-            let w = window();
-            let busy = with_state(|s| s.running.is_some() || s.hold.is_some()) || w.get_idle_prompt() || w.get_task_panel() || w.get_sign_out_warning() != "" || w.get_ask_title() != "";
-            if due {
-                hiday_core::timer_log::write("auto-start", serde_json::json!({ "started": !busy }));
+            let busy = with_state(|s| s.running.is_some() || s.hold.is_some()) || a_dialog_is_open();
+            if due && busy {
+                hiday_core::timer_log::write("auto-start-declined", serde_json::json!({ "reason": "a timer or a question was already up" }));
             }
             if due && !busy {
                 toggle_timer(Origin::Auto);
@@ -882,9 +960,7 @@ fn recover_interrupted_timer() {
         Action::Keep => {}
         Action::End => with_tracker(move |t| t.end_recovered(&recovered), |_| refresh_status()),
         Action::Ask => {
-            let at = chrono::DateTime::parse_from_rfc3339(&recovered.last_seen_at)
-                .map(|d| hiday_core::localtime::to_local(&d).format("%H:%M").to_string())
-                .unwrap_or_default();
+            let at = stop_time(&recovered.last_seen_at);
             let w = window();
             let (title, message) = hiday_core::app_stop::recovered_copy(t.went_away(), &at, recovered.silent_for_ms);
             w.set_recovery_title(title.into());
@@ -926,7 +1002,7 @@ fn show_limit_stop(limit: Option<hiday_core::api::LimitReached>) {
     window().set_stopped_resume(false);
     window().set_stopped_title("Your timer has stopped".into());
     window().set_stopped_message(message.clone().into());
-    set_mode("full");
+    set_mode_centred("full");
     // Reaching someone working elsewhere is a notification, not the window
     // taking over their screen.
     get_attention("Time tracking stopped", &message);
@@ -1018,9 +1094,9 @@ fn project_colour(name: &str) -> slint::Color {
     slint::Color::from_argb_encoded(0xff00_0000 | rgb)
 }
 
-/// The running entry as of now, counted from its own start.
-fn running_from(entry: TimeEntry, now_ms: i64) -> Option<RunningTimer> {
-    RunningTimer::from_current(&CurrentTimer { entry: Some(entry), now: idle::iso_from_ms(now_ms), limit_reached: None })
+/// The running entry as of now, counted from its own start (or midnight).
+fn running_from(entry: TimeEntry, now_ms: i64, day_start_ms: i64) -> Option<RunningTimer> {
+    RunningTimer::from_current(&CurrentTimer { entry: Some(entry), now: idle::iso_from_ms(now_ms), limit_reached: None, worked_seconds: None }, day_start_ms)
 }
 
 fn render_timer() {
@@ -1033,14 +1109,18 @@ fn render_timer() {
         }
         // The clock is a project's day — the running one's, or while
         // stopped the last one's — and with Projects off, the whole day.
+        // An entry can still name a project from before they went off: it's
+        // hidden, not gone, and its tasks aren't asked for.
         let shown = match &s.running {
-            Some(r) => r.entry.project_id.clone(),
-            None => s.last_project.as_ref().map(|(id, _)| id.clone()).filter(|id| s.projects.iter().any(|p| &p.id == id)),
+            Some(r) => r.entry.project_id.clone().filter(|_| projects_enabled),
+            None => s.stopped_project().map(|(id, _)| id),
         };
         let day = timer::day_total(s.totals.as_ref(), s.running.as_ref());
         let elapsed = if projects_enabled {
             match &shown {
                 Some(id) => timer::project_today(s.totals.as_ref(), Some(id), s.running.as_ref()),
+                // Started before Projects came on: it has none, and runs on.
+                None if s.running.is_some() => timer::project_today(s.totals.as_ref(), None, s.running.as_ref()),
                 None => Duration::ZERO,
             }
         } else {
@@ -1051,7 +1131,7 @@ fn render_timer() {
         let visible = s.running.is_some() || if projects_enabled { shown.is_some() } else { elapsed > Duration::ZERO };
         let label = match (&shown, projects_enabled) {
             (Some(id), true) => s.projects.iter().find(|p| &p.id == id).map(|p| p.name.clone()).unwrap_or_default(),
-            (_, false) if visible => "Tracking time".to_owned(),
+            (_, false) | (None, true) if visible => "Tracking time".to_owned(),
             _ => String::new(),
         };
         let project_id = s.running.as_ref().and_then(|r| r.entry.project_id.clone()).unwrap_or_default();
@@ -1080,10 +1160,19 @@ fn render_timer() {
             // Never while it runs: a warning left up from before goes.
             if w.get_backlog() != "" {
                 w.set_backlog("".into());
-                with_state(|s| s.backlog_shown.clear());
+                w.set_backlog_dialog("".into());
+                with_state(|s| {
+                    s.backlog_shown.clear();
+                    s.backlog_raised = false;
+                });
             }
         }
         _ => {}
+    }
+    // Tracking answers the nudge, however it started.
+    if running && !paused && w.get_reminder() != "" {
+        w.set_reminder("".into());
+        dismiss_tracking_alert();
     }
     // "You're now tracking time…" goes once the timer stops, however it
     // stops: left up, it also held back the not-tracking reminder.
@@ -1209,11 +1298,13 @@ fn open_task_panel() {
 }
 
 fn render_task_items() {
+    let shown = window().get_selected_project_id().to_string();
     let items = with_state(|s| {
-        let Some(project_id) = s.tasks_project.clone() else { return Vec::new() };
+        // Not another project's while this one's are still being listed.
+        let Some(project_id) = s.tasks_project.clone().filter(|id| *id == shown) else { return Vec::new() };
         let current = current_task_for(s, &project_id);
         let query = s.task_query.trim().to_lowercase();
-        let mut items = vec![TaskItem { id: "".into(), name: "No task".into(), detail: "".into(), selected: current.is_none() }];
+        let mut items = vec![TaskItem { id: "".into(), name: "No task".into(), detail: "".into(), dates: "".into(), selected: current.is_none() }];
         items.extend(
             s.tasks
                 .iter()
@@ -1221,14 +1312,15 @@ fn render_task_items() {
                 .map(|t| TaskItem {
                     id: t.id.clone().into(),
                     name: t.name.clone().into(),
-                    detail: t.description.clone().filter(|d| !d.trim().is_empty()).unwrap_or_else(|| {
-                        format!("Created {} · Updated {}", short_date(&t.created_at), short_date(&t.updated_at))
-                    }).into(),
+                    detail: t.description.clone().filter(|d| !d.trim().is_empty()).unwrap_or_default().into(),
+                    dates: format!("Created {} · Updated {}", short_date(&t.created_at), short_date(&t.updated_at)).into(),
                     selected: current.as_deref() == Some(t.id.as_str()),
                 }),
         );
         items
     });
+    // "No task" is always the first: alone, nothing matched.
+    window().set_no_tasks_found(items.len() == 1);
     window().set_task_items(ModelRc::new(VecModel::from(items)));
 }
 
@@ -1286,19 +1378,28 @@ fn unix_now() -> String {
 
 // --- Idle --------------------------------------------------------------------
 
-/// Local wall time (HH:MM) for an instant, as "since 10:05".
+/// Local wall time for an instant, as this machine writes it: "since 10:05".
 fn clock_time(iso: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(iso)
-        .map(|d| hiday_core::localtime::to_local(&d).format("%H:%M").to_string())
-        .unwrap_or_default()
+    chrono::DateTime::parse_from_rfc3339(iso).map(|d| hiday_core::localtime::clock(&hiday_core::localtime::to_local(&d))).unwrap_or_default()
+}
+
+/// The same with the day when it wasn't today: a sleep that ended the timer
+/// last night is said this morning.
+fn stop_time(iso: &str) -> String {
+    hiday_core::last_stop::time_label(iso, hiday_core::localtime::now())
 }
 
 fn show_hold(hold: IdleHold) {
     // The question lives in the full window.
-    set_mode("full");
+    set_mode_centred("full");
     let w = window();
     w.set_idle_since(clock_time(&hold.idle_started_at).into());
-    w.set_idle_project(project_name(hold.project_id.as_deref()).into());
+    let slept = hold.reason == idle::HoldReason::Sleep;
+    w.set_idle_explanation(hiday_core::idle::hold_explanation(slept, &project_name(hold.project_id.as_deref())).into());
+    w.set_idle_unassigned(hold.project_id.is_none());
+    w.set_idle_error("".into());
+    // Never underneath the nudge, which is about this very stretch.
+    w.set_reminder("".into());
     w.set_idle_prompt(true);
     with_state(|s| {
         s.hold = Some(hold);
@@ -1310,8 +1411,22 @@ fn show_hold(hold: IdleHold) {
     get_attention("Were you working?", "Hi Day noticed you were away. Open it to keep or discard that time.");
 }
 
+/// A timer started some other way (play, the tray, the web, another device)
+/// settles a waiting idle question: tracking runs from then, so the stretch
+/// goes uncounted, which is said rather than dropped quietly.
+fn start_answers_hold(started_at: &str) {
+    let Some(hold) = with_state(|s| s.hold.clone()) else { return };
+    let now_ms = tracker().map_or_else(chrono_now_ms, |t| t.now_ms());
+    hide_hold();
+    with_tracker(|t| t.clear_hold(), |_| {});
+    if let Some(minutes) = idle::uncounted_minutes(&hold, started_at, now_ms) {
+        show_notice(format!("Timer started — the {minutes} min idle before it was not counted."));
+    }
+}
+
 fn hide_hold() {
     window().set_idle_prompt(false);
+    window().set_idle_error("".into());
     with_state(|s| {
         s.hold = None;
         s.idle.reset();
@@ -1408,7 +1523,7 @@ fn show_hold_outcome(outcome: Option<HoldOutcome>, now_ms: i64) {
         }
         Some(HoldOutcome::Resumed(settled)) => {
             hide_hold();
-            with_state(|s| s.running = running_from(settled.entry, now_ms));
+            with_state(|s| s.running = running_from(settled.entry, now_ms, s.day_start_ms));
             render_timer();
         }
         Some(HoldOutcome::Ask(hold)) => {
@@ -1444,7 +1559,7 @@ fn stopped_by_hold() {
 /// computer went to sleep."
 fn stopped_for_sleep(at: &str) {
     stopped_by_hold();
-    show_stopped_notice(format!("Your timer stopped at {} when the computer went to sleep.", clock_time(at)));
+    show_stopped_notice(format!("Your timer stopped at {} when the computer went to sleep.", stop_time(at)));
 }
 
 /// When the last sleep and wake signals arrived, to drop repeats.
@@ -1475,10 +1590,20 @@ enum HoldAnswer {
 fn resolve_hold(answer: HoldAnswer) {
     window().set_busy(true);
     window().set_idle_assign_open(false);
-    let resolve = move |t: &Tracker| match &answer {
+    window().set_idle_error("".into());
+    // Projects came on after this was tracked without one: the server wants
+    // one named now, so Discard carries on with what play would start.
+    let onto = with_state(|s| {
+        let unassigned = s.projects_on == Some(true) && s.hold.as_ref().is_some_and(|h| h.project_id.is_none());
+        s.stopped_project().filter(|_| unassigned)
+    });
+    let resolve = move |t: &Tracker| match (&answer, &onto) {
+        (HoldAnswer::Discard, Some((project_id, task_id))) => t.discard_hold_onto(project_id, task_id.as_deref()),
+        (answer, _) => match answer {
         HoldAnswer::Keep => t.resolve_hold(true),
         HoldAnswer::Discard => t.resolve_hold(false),
         HoldAnswer::Assign(project_id) => t.assign_hold(project_id),
+        },
     };
     with_tracker(move |t| (resolve(t), t.now_ms()), |(result, now_ms)| {
         window().set_busy(false);
@@ -1486,17 +1611,25 @@ fn resolve_hold(answer: HoldAnswer) {
             Ok(settled) => {
                 hide_hold();
                 let queued = settled.queued;
-                with_state(|s| s.running = running_from(settled.entry, now_ms));
+                with_state(|s| s.running = running_from(settled.entry, now_ms, s.day_start_ms));
                 render_timer();
                 if !queued {
                     refresh_status();
                 }
             }
-            // The hold stays, so the idle time can still be kept or discarded.
-            Err(err) => handle_api_error(err),
+            // The hold stays, so the idle time can still be kept or
+            // discarded; said in the question, which covers the window.
+            Err(err @ ApiError::Unauthorized(_)) => handle_api_error(err),
+            Err(ApiError::Unreachable(_)) => {
+                window().set_idle_error("Hi Day can't be reached right now. Your idle time is safe — try again in a moment.".into());
+            }
+            Err(err) => window().set_idle_error(err.message().into()),
         }
     });
 }
+
+/// The link ran out, or nobody answered it in time: the same to do either way.
+const LINK_EXPIRED: &str = "That login link expired. Click \"Log in\" to try again.";
 
 // --- Sign in -----------------------------------------------------------------
 
@@ -1509,6 +1642,9 @@ fn sign_in() {
             let request = hiday_core::device::pairing_request(&core().data_dir, APP_VERSION)
                 .map_err(|e| format!("Could not prepare this device: {e}"))?;
             let started = core().api().start_pairing(&request)?;
+            // The same link says where the web app lives: the tray's
+            // dashboard link works from here, not from the first settings.
+            hiday_core::server::remember_web_app_url(&core().data_dir, &started.approval_url);
             open::that_detached(&started.approval_url)
                 .map_err(|e| format!("Could not open your browser: {e}"))?;
             Ok::<_, String>(started.code)
@@ -1517,6 +1653,7 @@ fn sign_in() {
             window().set_busy(false);
             match result {
                 Ok(code) => {
+                    refresh_tray();
                     window().set_view("pairing".into());
                     poll_pairing(code);
                 }
@@ -1550,7 +1687,7 @@ fn poll_pairing(code: String) {
                     return;
                 }
                 PairingPoll::Expired => {
-                    let _ = slint::invoke_from_event_loop(|| show_login("That sign-in link expired. Try again."));
+                    let _ = slint::invoke_from_event_loop(|| show_login(LINK_EXPIRED));
                     return;
                 }
                 // Likely transient (network blip): say so, keep waiting.
@@ -1564,7 +1701,7 @@ fn poll_pairing(code: String) {
                 }
             }
         }
-        let _ = slint::invoke_from_event_loop(|| show_login("Sign-in timed out. Try again."));
+        let _ = slint::invoke_from_event_loop(|| show_login(LINK_EXPIRED));
     });
 }
 
@@ -1603,16 +1740,23 @@ fn toggle_timer(origin: Origin) {
         // Nothing to start before signing in: bring the window up instead.
         return show_window();
     }
-    if with_state(|s| s.running.is_some()) {
-        return run_timer_action(TimerAction::Stop, origin);
+    match with_state(|s| s.running.as_ref().map(|r| (r.is_paused(), r.entry.project_id.clone(), r.entry.task_id.clone()))) {
+        // "Resume timer": paused by an older agent. Ends that entry and
+        // carries its work on in a new one.
+        Some((true, project_id, task_id)) => return run_timer_action(TimerAction::Switch { project_id, task_id }, origin),
+        Some(_) => return run_timer_action(TimerAction::Stop, origin),
+        None => {}
+    }
+    if with_state(|s| s.projects_on.is_none()) {
+        // Pressed before the first answer. With or without a Project isn't
+        // known, and guessing wrong is refused: ask, then start.
+        with_state(|s| s.start_when_known = Some(origin));
+        return refresh_status();
     }
     if !window().get_projects_enabled() {
         return run_timer_action(TimerAction::Start { project_id: None, task_id: None }, origin);
     }
-    let target = with_state(|s| {
-        let remembered = s.last_project.clone().filter(|(id, _)| s.projects.iter().any(|p| &p.id == id));
-        remembered.or_else(|| s.projects.first().map(|p| (p.id.clone(), None)))
-    });
+    let target = with_state(|s| s.stopped_project());
     // A task picked while stopped is what play starts on, for its project.
     let pending = with_state(|s| s.pending_task.take());
     let target = target.map(|(project_id, task_id)| match pending {
@@ -1631,7 +1775,7 @@ fn toggle_timer(origin: Origin) {
 
 /// A project row: the running one stops (its row shows a pause), another
 /// switches to it, and with nothing running it starts.
-fn select_project(project_id: String) {
+fn select_project(project_id: String, origin: Origin) {
     let running = with_state(|s| s.running.as_ref().map(|r| r.entry.project_id.clone().unwrap_or_default()));
     // A row starts with no task, as in the Electron agent; the task line
     // under the clock puts it on one.
@@ -1641,7 +1785,7 @@ fn select_project(project_id: String) {
         Some(_) => TimerAction::Switch { project_id: Some(project_id), task_id: None },
         None => TimerAction::Start { project_id: Some(project_id), task_id: None },
     };
-    run_timer_action(action, Origin::Row);
+    run_timer_action(action, origin);
 }
 
 fn run_timer_action(action: TimerAction, origin: Origin) {
@@ -1666,7 +1810,7 @@ fn run_timer_action(action: TimerAction, origin: Origin) {
         } else {
             // The window's banner already says why; this is for someone
             // pressing play in the tray.
-            set_mode("full");
+            set_mode_centred("full");
             get_attention("Hi Day couldn't do that", blocked);
         }
         return;
@@ -1708,13 +1852,12 @@ fn run_timer_action(action: TimerAction, origin: Origin) {
                                 None => totals.projects.push(hiday_core::api::ProjectSeconds { project_id: ended.entry.project_id.clone(), seconds: secs }),
                             }
                         }
-                        s.running = if started { running_from(settled.entry.clone(), now_ms) } else { None };
+                        s.running = if started { running_from(settled.entry.clone(), now_ms, s.day_start_ms) } else { None };
                         s.last_project = last;
                         settled.entry.project_id.as_deref().and_then(|id| s.projects.iter().find(|p| p.id == id)).map(|p| p.name.clone())
                     });
                     if had_hold && started {
-                        hide_hold();
-                        with_tracker(|t| t.clear_hold(), |_| {});
+                        start_answers_hold(&settled.entry.started_at);
                     }
                     clear_error();
                     w.set_offline(was_queued || (w.get_offline() && queued > 0));
@@ -1729,13 +1872,22 @@ fn run_timer_action(action: TimerAction, origin: Origin) {
                             (false, Some(name)) => format!("Stopped timer for {name}"),
                             (false, None) => "Stopped timer".to_owned(),
                         }),
-                        Origin::Auto if started => w.set_auto_started(
-                            match &name {
-                                Some(name) => format!("You're now tracking time to {name}."),
-                                None => "You're now tracking time.".to_owned(),
-                            }
-                            .into(),
-                        ),
+                        // A question already on screen keeps it, and the
+                        // notification says this instead: never silent.
+                        Origin::Auto if started && a_dialog_is_open() => {
+                            notify(&name.as_ref().map_or_else(|| "Started timer".to_owned(), |name| format!("Started timer for {name}")));
+                        }
+                        Origin::Auto if started => {
+                            // The small views have no room for the card.
+                            set_mode_centred("full");
+                            w.set_auto_started(
+                                match &name {
+                                    Some(name) => format!("You're now tracking time to {name}."),
+                                    None => "You're now tracking time.".to_owned(),
+                                }
+                                .into(),
+                            );
+                        }
                         _ => {}
                     }
                     if !was_queued {
@@ -1748,6 +1900,12 @@ fn run_timer_action(action: TimerAction, origin: Origin) {
                     notify(&format!("Your timer did not start automatically. {}", err.message()));
                 }
                 Err(err @ ApiError::Unauthorized(_)) => handle_api_error(err),
+                // It ended somewhere else first: nothing went wrong, so show
+                // how things stand rather than an error.
+                Err(err) if is_stop && err.nothing_running() => {
+                    clear_error();
+                    refresh_status();
+                }
                 Err(ApiError::Http { status: 403, message, .. }) if !is_stop => show_start_refused(&message),
                 Err(err) => {
                     clear_error();
@@ -1799,16 +1957,8 @@ fn sign_out() {
     );
 }
 
-/// macOS: a permission capture needs and lacks.
-#[cfg(target_os = "macos")]
-#[derive(Clone, Copy, PartialEq)]
-enum MacPermission {
-    ScreenRecording,
-    Accessibility,
-}
-
-/// macOS: the permission capture is missing, as Electron's banners — Screen
-/// Recording (window titles, screenshots) first, then Accessibility, for the
+/// macOS: the permissions capture is missing, as Electron's banners — Screen
+/// Recording (window titles, screenshots), and Accessibility, for the
 /// keystroke and click counts of everyone whose activity is recorded, or for
 /// Firefox's address bar alone. Checked every 15 s and on every settings
 /// change; neither check ever prompts.
@@ -1817,44 +1967,38 @@ fn refresh_mac_permissions() {
     use hiday_core::capture::AppUrlTracking;
     use hiday_core::mac;
     let settings = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|a| a.settings());
-    let card: Option<(MacPermission, &str, &str)> = settings.filter(|_| tracker().is_some()).and_then(|s| {
-        if (s.tracks_apps() || s.screenshots_enabled) && !mac::screen_recording_granted() {
-            let title = if s.tracks_apps() {
-                "Window title tracking is off — needs Screen Recording access."
-            } else {
-                "Screenshots are off — needs Screen Recording access."
-            };
-            return Some((
-                MacPermission::ScreenRecording,
-                title,
-                "Allow Hi Day under System Settings → Privacy & Security → Screen Recording, then quit and reopen Hi Day.",
-            ));
+    let mut cards = Vec::new();
+    if let Some(s) = settings.filter(|_| tracker().is_some()) {
+        let titles = s.tracks_apps() && s.window_tracking_enabled;
+        if (titles || s.screenshots_enabled) && !mac::screen_recording_granted() {
+            cards.push(PermissionItem {
+                id: "screenRecording".into(),
+                title: if titles { "Window title tracking is off — needs Screen Recording access." } else { "Screenshots are off — needs Screen Recording access." }.into(),
+                body: "Allow Hi Day under System Settings → Privacy & Security → Screen Recording, then quit and reopen Hi Day.".into(),
+            });
         }
-        if mac::accessibility_trusted() {
-            return None;
+        let (counts, sites) = (s.activity_tracking_enabled, s.app_url_tracking == AppUrlTracking::AppsUrls);
+        if (counts || sites) && !mac::accessibility_trusted() {
+            if counts {
+                cards.push(PermissionItem {
+                    id: "accessibility".into(),
+                    title: "Let Hi Day count keystrokes and clicks".into(),
+                    body: "Keystroke, click and mouse-movement counts show as \"not available\" until you allow Hi Day in System Settings → Privacy & Security → Accessibility. Your activity % is recorded either way.".into(),
+                });
+            } else if mac::app_installed("org.mozilla.firefox") {
+                cards.push(PermissionItem {
+                    id: "accessibility".into(),
+                    title: "Let Hi Day read Firefox's address bar".into(),
+                    body: "Firefox will still show up in your activity, but without the specific page — just \"Firefox\" — until you allow this in System Settings → Privacy & Security → Accessibility.".into(),
+                });
+            }
         }
-        if s.activity_tracking_enabled {
-            return Some((
-                MacPermission::Accessibility,
-                "Let Hi Day count keystrokes and clicks",
-                "Keystroke, click and mouse-movement counts show as \"not available\" until you allow Hi Day in System Settings → Privacy & Security → Accessibility. Your activity % is recorded either way.",
-            ));
-        }
-        let firefox = ["/Applications/Firefox.app"].iter().map(std::path::PathBuf::from)
-            .chain(std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("Applications/Firefox.app")))
-            .any(|p| p.exists());
-        (s.app_url_tracking == AppUrlTracking::AppsUrls && firefox).then_some((
-            MacPermission::Accessibility,
-            "Let Hi Day read Firefox's address bar",
-            "Firefox will still show up in your activity, but without the specific page — just \"Firefox\" — until you allow this in System Settings → Privacy & Security → Accessibility.",
-        ))
-    });
-    with_state(|s| s.mac_permission = card.map(|c| c.0));
-    let (title, body) = card.map(|(_, title, body)| (title, body)).unwrap_or_default();
-    let w = window();
-    w.set_permission_title(title.into());
-    w.set_permission_body(body.into());
-    w.set_permission_grant_label(if card.is_some() { "Grant Access" } else { "" }.into());
+    }
+    // Only a change: replaced under the pointer, a button would lose its click.
+    let ids: Vec<String> = cards.iter().map(|c| c.title.to_string()).collect();
+    if with_state(|s| std::mem::replace(&mut s.mac_permissions, ids.clone()) != ids) {
+        window().set_permissions(ModelRc::new(VecModel::from(cards)));
+    }
 }
 
 /// "Grant Access": the system's own dialog, which also puts Hi Day in the
@@ -1862,17 +2006,11 @@ fn refresh_mac_permissions() {
 /// that macOS sends people to System Settings), then a check every 2.5 s for
 /// 30 s, as Electron's banner does.
 #[cfg(target_os = "macos")]
-fn grant_mac_permission() {
-    match with_state(|s| s.mac_permission) {
-        Some(MacPermission::ScreenRecording) => {
-            if !hiday_core::mac::request_screen_recording() {
-                open_mac_privacy_settings();
-            }
-        }
-        Some(MacPermission::Accessibility) => {
-            hiday_core::mac::request_accessibility();
-        }
-        None => return,
+fn grant_mac_permission(id: SharedString) {
+    if id == "accessibility" {
+        hiday_core::mac::request_accessibility();
+    } else if !hiday_core::mac::request_screen_recording() {
+        open_mac_privacy_settings(id);
     }
     let ticks = std::rc::Rc::new(std::cell::Cell::new(0));
     let timer = std::rc::Rc::new(slint::Timer::default());
@@ -1888,9 +2026,8 @@ fn grant_mac_permission() {
 }
 
 #[cfg(target_os = "macos")]
-fn open_mac_privacy_settings() {
-    let pane = if with_state(|s| s.mac_permission) == Some(MacPermission::ScreenRecording) { "screenRecording" } else { "accessibility" };
-    if let Err(e) = open::that_detached(hiday_core::mac::privacy_settings_url(pane)) {
+fn open_mac_privacy_settings(id: SharedString) {
+    if let Err(e) = open::that_detached(hiday_core::mac::privacy_settings_url(&id)) {
         show_error(format!("Could not open System Settings: {e}"));
     }
 }
@@ -2195,6 +2332,7 @@ fn a_dialog_is_open() -> bool {
         || w.get_draining()
         || w.get_recovery_message() != ""
         || w.get_close_prompt()
+        || w.get_backlog_dialog() != ""
         || w.get_ask_title() != ""
 }
 
@@ -2287,6 +2425,7 @@ fn window_focused() {
     if read {
         withdraw(Shelf::Tracking);
     }
+    raise_backlog();
 }
 
 /// Electron's `dismissTrackingAlert`: what the reminder put on the shelf
@@ -2312,7 +2451,7 @@ fn surface_screenshots_enabled() {
 /// Brings the window back from the tray, or from minimised — in full:
 /// whatever asks for attention needs more room than the small views have.
 fn show_window() {
-    set_mode("full");
+    set_mode_centred("full");
     let w = window();
     let was_hidden = !w.window().is_visible() || with_state(|s| s.minimised);
     // winit's un-minimise is a no-op on Wayland (the protocol has no such
@@ -2398,7 +2537,7 @@ fn close_requested(has_tray: bool) -> slint::CloseRequestResponse {
             KeepWindowShown
         }
         None => {
-            set_mode("full");
+            set_mode_centred("full");
             window().set_close_prompt(true);
             KeepWindowShown
         }
@@ -2408,9 +2547,22 @@ fn close_requested(has_tray: bool) -> slint::CloseRequestResponse {
 /// Switches between the full window and the compact bar or square; the
 /// window's frame and pinning follow (see app.slint).
 fn set_mode(mode: &str) {
+    change_mode(mode, false);
+}
+
+/// For a prompt: growing from the corner the bar was in runs off screen.
+fn set_mode_centred(mode: &str) {
+    change_mode(mode, true);
+}
+
+fn change_mode(mode: &str, centre: bool) {
     let w = window();
     if w.get_mode() == mode {
         return;
+    }
+    if w.get_mode() != "full" && mode == "full" {
+        let at = window_area().map(|a| (a.x, a.y));
+        with_state(|s| s.small_view_at = at.or(s.small_view_at));
     }
     w.set_mode(mode.into());
     let size = match mode {
@@ -2421,7 +2573,47 @@ fn set_mode(mode: &str) {
     w.window().set_size(size);
     // Again once the old view's layout is gone: leaving the full window,
     // its minimum height otherwise holds the bar taller than it should be.
-    slint::Timer::single_shot(Duration::from_millis(50), move || window().window().set_size(size));
+    let small = mode != "full";
+    slint::Timer::single_shot(Duration::from_millis(50), move || {
+        window().window().set_size(size);
+        place_window(size, small, centre);
+    });
+}
+
+/// The window's outer frame. `None` where that can't be known: on Wayland a
+/// window isn't told where it is, and can't say where to go either.
+fn window_area() -> Option<placement::Area> {
+    use slint::winit_030::WinitWindowAccessor;
+    window().window().with_winit_window(|w| {
+        let (at, size) = (w.outer_position().ok()?, w.outer_size());
+        Some(placement::Area { x: at.x, y: at.y, width: size.width as i32, height: size.height as i32 })
+    })?
+}
+
+/// Puts a window just resized where it belongs (see `placement`).
+fn place_window(size: slint::LogicalSize, small: bool, centre: bool) {
+    use slint::winit_030::{winit::dpi::PhysicalPosition, WinitWindowAccessor};
+    let Some(now) = window_area() else { return };
+    let remembered = with_state(|s| s.small_view_at).filter(|_| small);
+    window().window().with_winit_window(|w| {
+        let displays: Vec<placement::Area> = w
+            .available_monitors()
+            .map(|m| {
+                let (at, size) = (m.position(), m.size());
+                // The menu bar: winit gives the whole display, not what's free.
+                let top = if cfg!(target_os = "macos") { (30.0 * m.scale_factor()) as i32 } else { 0 };
+                placement::Area { x: at.x, y: at.y + top, width: size.width as i32, height: size.height as i32 - top }
+            })
+            .collect();
+        let scale = w.scale_factor() as f32;
+        let size = ((size.width * scale).round() as i32, (size.height * scale).round() as i32);
+        let from = remembered.unwrap_or((now.x, now.y));
+        let Some(display) = placement::display_of(placement::Area { x: from.0, y: from.1, width: size.0, height: size.1 }, &displays) else { return };
+        let to = if centre && !small { placement::centred(size, display) } else { placement::clamp(from, size, display) };
+        if to != (now.x, now.y) {
+            w.set_outer_position(PhysicalPosition::new(to.0, to.1));
+        }
+    });
 }
 
 /// Electron's window icon, for the taskbar and the window switcher.
@@ -2571,6 +2763,7 @@ fn on_power_event(event: hiday_core::os::PowerEvent) {
     match event {
         PowerEvent::Sleeping => {
             if repeat_signal(&LAST_SLEEP_MS, at) {
+                hiday_core::timer_log::write("sleep-repeat-ignored", serde_json::json!({}));
                 return;
             }
             if let Some(agent) = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
@@ -2612,6 +2805,7 @@ fn on_power_event(event: hiday_core::os::PowerEvent) {
         }
         PowerEvent::Woke => {
             if repeat_signal(&LAST_WAKE_MS, at) {
+                hiday_core::timer_log::write("wake-repeat-ignored", serde_json::json!({}));
                 return;
             }
             if let Some(agent) = AGENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
@@ -2761,6 +2955,10 @@ fn main() -> Result<(), slint::PlatformError> {
         data_dir,
     });
 
+    // Before any window: what the desktop matches to the menu entry of the
+    // same name (packaging/build-linux-packages.sh), for its icon and "Pin".
+    #[cfg(target_os = "linux")]
+    let _ = slint::set_xdg_app_id("hiday-rs");
     let main_window = AppWindow::new()?;
     main_window.set_window_icon(window_icon());
     with_state(|s| s.window = Some(main_window.as_weak()));
@@ -2807,6 +3005,7 @@ fn main() -> Result<(), slint::PlatformError> {
         window().set_update_message("".into());
         with_state(|s| s.update_dismissed = hiday_core::updater::banner(&update_state()).key);
     });
+    main_window.on_backlog_ok(|| window().set_backlog_dialog("".into()));
     main_window.on_switch_clicked(take_switch_offer);
     main_window.on_ask_answer(answer_ask);
     main_window.on_reminder_dismiss(|| window().set_reminder("".into()));
@@ -2829,7 +3028,7 @@ fn main() -> Result<(), slint::PlatformError> {
             toggle_timer(Origin::Button);
         }
     });
-    main_window.on_select_project(|id| select_project(id.to_string()));
+    main_window.on_select_project(|id| select_project(id.to_string(), Origin::Row));
     main_window.on_open_task_panel(open_task_panel);
     main_window.on_close_task_panel(|| window().set_task_panel(false));
     main_window.on_choose_task(|id| choose_task(id.to_string()));
@@ -2926,6 +3125,14 @@ fn main() -> Result<(), slint::PlatformError> {
     }) {
         eprintln!("no screensaver on the session bus: website time won't pause behind a lock screen");
     }
+    // A grant can stop being honoured with the screens as they were: looked
+    // at as often as Electron does, so "Grant Access" comes back for it.
+    #[cfg(target_os = "linux")]
+    let _screen_grant = hiday_core::agent::is_wayland().then(|| {
+        let timer = slint::Timer::default();
+        timer.start(slint::TimerMode::Repeated, STATUS_REFRESH_INTERVAL, refresh_screenshot_grant);
+        timer
+    });
     #[cfg(target_os = "linux")]
     if hiday_core::agent::is_wayland() {
         hiday_core::screen::watch_monitor_changes(|| {
@@ -2957,8 +3164,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 let (known, running) = with_state(|s| {
                     (s.projects.iter().any(|p| p.id == id), s.running.as_ref().and_then(|r| r.entry.project_id.clone()))
                 });
+                show_window();
                 if tracker().is_some() && known && running.as_deref() != Some(id.as_str()) {
-                    select_project(id);
+                    select_project(id, Origin::Tray);
                 }
             }
             TrayCommand::SignOut => ask_to_sign_out(),
@@ -3034,7 +3242,7 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Some(report) = &restart_offer {
         main_window.set_setup_message(report.message().into());
         main_window.set_setup_manual(report.manual_message().unwrap_or_default().into());
-        main_window.set_setup_warning(report.warnings.first().cloned().unwrap_or_default().into());
+        main_window.set_setup_warning(report.warnings.join(" ").into());
         main_window.set_view("setup".into());
     } else {
         continue_to_session();

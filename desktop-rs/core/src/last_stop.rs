@@ -107,7 +107,7 @@ pub fn message(stop: &LastStop, at_label: &str) -> String {
 pub fn time_label(at_iso: &str, now: chrono::DateTime<chrono::FixedOffset>) -> String {
     let Ok(at) = chrono::DateTime::parse_from_rfc3339(at_iso) else { return String::new() };
     let at = crate::localtime::to_local(&at);
-    let time = at.format("%H:%M").to_string();
+    let time = crate::localtime::clock(&at);
     if at.date_naive() == now.date_naive() {
         time
     } else {

@@ -118,9 +118,10 @@ pub fn api_base_url() -> String {
 }
 
 /// Per-user data directory (`~/.config/hiday` on Linux). Separate from the
-/// Electron agent's `~/.config/Hi Day` so the two can run side by side.
+/// Electron agent's `~/.config/Hi Day` so the two can run side by side, and
+/// a debug build's from an installed one's: its session, queue and lock.
 pub fn data_dir() -> PathBuf {
-    directories::ProjectDirs::from("io", "hiday", "hiday")
+    directories::ProjectDirs::from("io", "hiday", if cfg!(debug_assertions) { "hiday-dev" } else { "hiday" })
         .map(|d| d.config_dir().to_path_buf())
         .unwrap_or_else(|| std::env::temp_dir().join("hiday"))
 }
