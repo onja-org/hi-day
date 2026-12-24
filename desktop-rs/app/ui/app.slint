@@ -1166,6 +1166,10 @@ export component AppWindow inherits Window {
                                 accessible-expandable: true;
                                 accessible-expanded: root.account-menu;
                                 accessible-action-default => { root.account-menu = !root.account-menu; }
+                                // What Windows offers for an expandable button: UI Automation
+                                // gives it Expand/Collapse instead of Invoke, so without this
+                                // Narrator or NVDA couldn't open it. (Slint has no collapse.)
+                                accessible-action-expand => { root.account-menu = true; }
                                 Text {
                                     text: root.user-initial;
                                     color: Theme.ink;
@@ -1360,6 +1364,8 @@ export component AppWindow inherits Window {
                         accessible-expandable: true;
                         accessible-expanded: root.server-open;
                         accessible-action-default => { root.server-open = !root.server-open; }
+                        // Windows' Expand (see the account menu's).
+                        accessible-action-expand => { root.server-open = true; }
                         HorizontalLayout {
                             spacing: 5px;
                             Text {

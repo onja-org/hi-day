@@ -205,7 +205,7 @@ fn basename(path: &str) -> &str {
 
 /// The program's own name for itself — its version resource's
 /// FileDescription ("Google Chrome" for chrome.exe), in the first language
-/// it lists, else US English/Windows-1252. Exactly what
+/// it lists, else US English or language-neutral. Exactly what
 /// `@paymoapp/active-window` reports, so a person's apps read the same
 /// whichever agent recorded them.
 pub fn file_description(path: &str) -> Option<String> {
@@ -220,21 +220,32 @@ pub fn file_description(path: &str) -> Option<String> {
         if GetFileVersionInfoW(wpath.as_ptr(), 0, size, data.as_mut_ptr().cast()) == 0 {
             return None;
         }
-        let (mut lang, mut code_page) = (0x0409u16, 0x04E4u16);
+        // The block the translation table names first, then the usual ones:
+        // some programs name a block they don't have (Store Notepad lists
+        // 0000/04B0 but keeps its strings under 0409/04B0), which is why
+        // .NET's FileVersionInfo tries these too.
+        let mut blocks = Vec::with_capacity(4);
         let mut translation: *mut core::ffi::c_void = std::ptr::null_mut();
         let mut len = 0u32;
         if VerQueryValueW(data.as_ptr().cast(), wide(r"\VarFileInfo\Translation").as_ptr(), &mut translation, &mut len) != 0 && len >= 4 {
             let pair = translation.cast::<u16>();
-            lang = *pair;
-            code_page = *pair.add(1);
+            blocks.push((*pair, *pair.add(1)));
         }
-        let query = wide(&format!(r"\StringFileInfo\{lang:04X}{code_page:04X}\FileDescription"));
-        let mut value: *mut core::ffi::c_void = std::ptr::null_mut();
-        if VerQueryValueW(data.as_ptr().cast(), query.as_ptr(), &mut value, &mut len) == 0 || len == 0 {
-            return None;
+        for fallback in [(0x0409, 0x04B0), (0x0409, 0x04E4), (0x0000, 0x04B0)] {
+            if !blocks.contains(&fallback) {
+                blocks.push(fallback);
+            }
         }
-        let chars = std::slice::from_raw_parts(value.cast::<u16>(), len as usize);
-        Some(from_wide(chars)).filter(|s| !s.is_empty())
+        blocks.into_iter().find_map(|(lang, code_page)| {
+            let query = wide(&format!(r"\StringFileInfo\{lang:04X}{code_page:04X}\FileDescription"));
+            let mut value: *mut core::ffi::c_void = std::ptr::null_mut();
+            let mut len = 0u32;
+            if VerQueryValueW(data.as_ptr().cast(), query.as_ptr(), &mut value, &mut len) == 0 || len == 0 {
+                return None;
+            }
+            let chars = std::slice::from_raw_parts(value.cast::<u16>(), len as usize);
+            Some(from_wide(chars)).filter(|s| !s.is_empty())
+        })
     }
 }
 
@@ -503,6 +514,43 @@ pub fn register_app_id() {
     // SAFETY: NUL-terminated UTF-16; the size counts the NUL in bytes.
     unsafe {
         RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, value.as_ptr().cast(), (value.len() * 2) as u32);
+    }
+    // And its icon: without one, toasts carry a blank square. IconUri takes
+    // a PNG on disk, so the app's own is kept in the data folder. (Electron
+    // gets it from the Start-menu shortcut its installer makes.)
+    const ICON: &[u8] = include_bytes!("../../app/assets/icon.png");
+    let dir = crate::data_dir();
+    let path = dir.join("notification-icon.png");
+    if std::fs::read(&path).ok().as_deref() != Some(ICON) {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = crate::write_atomic(&path, ICON);
+    }
+    if path.is_file() {
+        let (name, value) = (wide("IconUri"), wide(&path.to_string_lossy()));
+        // SAFETY: as above.
+        unsafe {
+            RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, value.as_ptr().cast(), (value.len() * 2) as u32);
+        }
+    }
+}
+
+/// The work area (the screen less the taskbar) of the display a rectangle
+/// is most on, in physical pixels: `(x, y, width, height)`. Electron's
+/// `screen.getDisplayMatching(bounds).workArea`.
+pub fn work_area(x: i32, y: i32, width: i32, height: i32) -> Option<(i32, i32, i32, i32)> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    let rect = RECT { left: x, top: y, right: x + width, bottom: y + height };
+    // SAFETY: plain structs, sized as the API asks.
+    unsafe {
+        let monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return None;
+        }
+        let w = info.rcWork;
+        Some((w.left, w.top, w.right - w.left, w.bottom - w.top))
     }
 }
 

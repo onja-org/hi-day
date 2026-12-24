@@ -2600,7 +2600,14 @@ fn place_window(size: slint::LogicalSize, small: bool, centre: bool) {
             .available_monitors()
             .map(|m| {
                 let (at, size) = (m.position(), m.size());
-                // The menu bar: winit gives the whole display, not what's free.
+                // winit gives the whole display, not what's free: on Windows
+                // the taskbar is asked about (Electron's workArea), else a full
+                // window grown from a bar near the bottom ends up under it.
+                #[cfg(windows)]
+                if let Some((x, y, width, height)) = hiday_core::win::work_area(at.x, at.y, size.width as i32, size.height as i32) {
+                    return placement::Area { x, y, width, height };
+                }
+                // The menu bar.
                 let top = if cfg!(target_os = "macos") { (30.0 * m.scale_factor()) as i32 } else { 0 };
                 placement::Area { x: at.x, y: at.y + top, width: size.width as i32, height: size.height as i32 - top }
             })
@@ -3264,6 +3271,20 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     main_window.show()?;
+    // Centred on its screen at launch, as Electron's window opens: winit's
+    // default is wherever Windows cascades it, on a 1080p screen at 150%
+    // with the full view's bottom under the taskbar. Once the winit window
+    // exists, which is only after the loop starts. (A no-op on Wayland.)
+    {
+        use slint::winit_030::WinitWindowAccessor;
+        let _ = slint::spawn_local(async {
+            if window().window().winit_window().await.is_ok() {
+                let w = window();
+                let size = w.window().size().to_logical(w.window().scale_factor());
+                place_window(size, w.get_mode() != "full", true);
+            }
+        });
+    }
     let ran = slint::run_event_loop_until_quit();
     if std::env::var_os("HIDAY_DEBUG_TIMER").is_some() {
         eprintln!("{} quit: event loop ended", unix_now());

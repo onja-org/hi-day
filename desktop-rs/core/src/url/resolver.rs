@@ -153,12 +153,14 @@ impl ResolverManager {
 
     fn spawn_child(&self) {
         let generation = self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let spawned = Command::new(&self.inner.config.command)
-            .args(&self.inner.config.args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn();
+        let mut command = Command::new(&self.inner.config.command);
+        command.args(&self.inner.config.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        // win-resolver.exe is a console program and hiday.exe has no console
+        // to lend it, so Windows would open one (a Terminal window on 11) —
+        // Electron's `windowsHide`. CREATE_NO_WINDOW.
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+        let spawned = command.spawn();
         let mut child = match spawned {
             Ok(child) => child,
             Err(e) => {

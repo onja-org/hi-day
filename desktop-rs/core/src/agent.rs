@@ -303,8 +303,15 @@ impl Agent {
                         Some(interval) if next_at.is_none_or(|t| Instant::now() >= t) => {
                             next_at = Some(Instant::now() + interval);
                             let now_ms = tracker.now_ms();
+                            // Not while a sleep is being settled: the first tick after
+                            // a wake comes before the wake is handled, with the entry
+                            // still running but about to be cut back to where input
+                            // stopped, and the screen still dark or locked — a capture
+                            // then is of time nobody tracked. A file read, so only
+                            // when one is due.
+                            let settling = tracker.hold().is_some();
                             // "3 per 10 minutes" has to mean three.
-                            if quota.has_room(now_ms, interval.as_millis() as i64) {
+                            if !settling && quota.has_room(now_ms, interval.as_millis() as i64) {
                                 let captured_at = crate::now_iso();
                                 #[cfg(target_os = "linux")]
                                 let jpeg = if wayland && crate::screen::locked() {

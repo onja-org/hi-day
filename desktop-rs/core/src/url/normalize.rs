@@ -109,11 +109,14 @@ fn is_valid_host(raw: &str) -> bool {
     // Needs a registrable domain under the public suffix list: "settings"
     // is a single label (a suffix of its own), never a site.
     match url::Host::parse(host) {
-        // The list's private half (github.io, vercel.app) are sites too, not
-        // suffixes with nothing on them: Electron's tldts leaves that half out.
+        // Electron's tldts reads only ICANN suffixes, so a bare private
+        // suffix — github.io, vercel.app, blogspot.com — is itself a site
+        // there; psl counts those as suffixes with no domain above them.
+        // A private suffix always has a dot: one label is never a site.
         Ok(url::Host::Domain(ascii)) => {
-            let host = ascii.as_bytes();
-            psl::domain(host).is_some() || psl::suffix(host).is_some_and(|s| s.typ() == Some(psl::Type::Private))
+            let name = ascii.as_bytes();
+            psl::domain(name).is_some()
+                || psl::suffix(name).is_some_and(|s| s.typ() == Some(psl::Type::Private) && s.as_bytes().contains(&b'.'))
         }
         Ok(_) => true,
         Err(_) => false,
@@ -224,6 +227,16 @@ mod tests {
 
     fn ok(url: &str, host: &str, path: Option<&str>) -> Result<Normalized, Rejection> {
         Ok(Normalized { url: url.into(), host: host.into(), path: path.map(Into::into) })
+    }
+
+    #[test]
+    fn a_bare_private_suffix_is_a_site_as_tldts_reads_it() {
+        assert!(is_valid_host("github.io"));
+        assert!(is_valid_host("vercel.app"));
+        assert!(is_valid_host("foo.github.io"));
+        assert!(is_valid_host("example.com"));
+        assert!(!is_valid_host("com"));
+        assert!(!is_valid_host("settings"));
     }
 
     #[test]
