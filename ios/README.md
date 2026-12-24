@@ -68,6 +68,13 @@ phone, because sign-in opens it.
 The phone never handles a password. It appears on the web's Devices page, and
 an admin can sign it out from there.
 
+## Links into the web app
+
+Open every web page through `WebAppLink`. It adds `?source=ios-app`, which
+makes the web app hide billing, prices and trial banners for that browser
+session. Apple doesn't let an app lead people to a payment outside In-App
+Purchase.
+
 ## What a phone can't do
 
 iOS doesn't let an app see other apps, take screenshots of the screen, or

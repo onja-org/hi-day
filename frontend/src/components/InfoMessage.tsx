@@ -1,4 +1,4 @@
-import { InfoIcon } from "@phosphor-icons/react";
+import { InfoIcon } from "@phosphor-icons/react/dist/ssr";
 
 type InfoMessageProps = {
   message: string;
