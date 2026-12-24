@@ -33,6 +33,8 @@ mod tray;
 mod win_shell;
 #[cfg(test)]
 mod ui_tests;
+#[cfg(target_os = "linux")]
+mod wayland;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Same cadence and patience as the Electron renderer's pairing poll.
@@ -56,7 +58,9 @@ const NOTICE_DWELL: Duration = Duration::from_secs(12);
 /// Commands the tray thread sends into the Slint event loop.
 #[derive(Debug, Clone)]
 pub enum TrayCommand {
-    Show,
+    /// Open the window, with the panel's XDG activation token for the
+    /// click when it sent one (Linux; what raises a Wayland window).
+    Show(Option<String>),
     ToggleTimer,
     ToggleAutoStartTimer,
     ToggleLaunchAtLogin,
@@ -2391,14 +2395,14 @@ fn raise_insistently() {
 /// window is focused (`on_window_event`).
 fn request_attention() {
     use slint::winit_030::{winit::window::UserAttentionType, WinitWindowAccessor};
-    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     slint::Timer::single_shot(ATTENTION_AFTER, || {
         window().window().with_winit_window(|w| {
             // A Wayland window (not the session: an X11 window under
             // XWayland gets the hint): winit asks through xdg-activation,
             // which GNOME shows as a second "Hi Day is ready" notification
             // beside ours.
-            if matches!(w.window_handle().map(|h| h.as_raw()), Ok(RawWindowHandle::Wayland(_))) {
+            #[cfg(target_os = "linux")]
+            if wayland::is_wayland_window(w) {
                 return;
             }
             if !w.has_focus() {
@@ -2453,6 +2457,13 @@ fn surface_screenshots_enabled() {
 /// Brings the window back from the tray, or from minimised — in full:
 /// whatever asks for attention needs more room than the small views have.
 fn show_window() {
+    show_window_with(None);
+}
+
+/// As `show_window`, for something the person did that came with an XDG
+/// activation token (a notification, tray or launcher click): on Wayland
+/// the token is the only way the window comes forward. Used once.
+fn show_window_with(activation_token: Option<String>) {
     set_mode_centred("full");
     let w = window();
     let was_hidden = !w.window().is_visible() || with_state(|s| s.minimised);
@@ -2464,7 +2475,7 @@ fn show_window() {
     }
     let _ = w.show();
     w.window().set_minimized(false);
-    raise_soon(10);
+    raise_soon(activation_token, 10);
     if was_hidden {
         show_tracking_badge(true);
     }
@@ -2475,10 +2486,10 @@ fn show_window() {
 /// the day afresh, settling a waiting idle hold first (a wake the OS
 /// never reported leaves its question on disk, and this is what they do
 /// next) — Electron's `window:reopened`.
-fn reopen_window() {
+fn reopen_window(activation_token: Option<String>) {
     let was_hidden = !window().window().is_visible() || with_state(|s| s.minimised);
     eprintln!("window: reopened{}", if was_hidden { " from hidden: reading the day afresh" } else { "" });
-    show_window();
+    show_window_with(activation_token);
     if !was_hidden || tracker().is_none() || with_state(|s| s.quitting) {
         return;
     }
@@ -2495,16 +2506,28 @@ fn reopen_window() {
 /// always-on-top pass, which is what actually raises it where a focus
 /// request is refused, then the focus request. After a moment, because
 /// winit drops a focus request for a window still being mapped, and a
-/// hidden window has no native window until it is. On Wayland none of
-/// this does anything: the focus request is empty in winit, and a window
-/// only comes forward with an activation token, such as the one a
-/// notification click carries — not passed on yet (plan 1.1).
-fn raise_soon(tries: u32) {
+/// hidden window has no native window until it is. On Wayland neither
+/// does anything (winit's focus request is empty there): the window comes
+/// forward only with an activation token from something the person did,
+/// handed to the compositor (`wayland::activate`). Without one — a prompt
+/// nobody clicked — it stays where it is, and the notification is the way
+/// back.
+fn raise_soon(activation_token: Option<String>, tries: u32) {
     use slint::winit_030::{winit::window::WindowLevel, WinitWindowAccessor};
     slint::Timer::single_shot(RAISE_AFTER, move || {
         // Only ever full here (`show_window`), so never a pinned bar whose
         // pin the pass would undo.
         let raised = window().window().with_winit_window(|w| {
+            #[cfg(target_os = "linux")]
+            if wayland::is_wayland_window(w) {
+                match activation_token.as_deref().map(|token| wayland::activate(w, token)) {
+                    Some(Ok(())) => eprintln!("window: asked to come forward with the click's activation token"),
+                    Some(Err(e)) => eprintln!("window: activation failed: {e}"),
+                    None => {}
+                }
+                return;
+            }
+            let _ = &activation_token;
             w.set_window_level(WindowLevel::AlwaysOnTop);
             w.set_window_level(WindowLevel::Normal);
             w.focus_window();
@@ -2512,7 +2535,7 @@ fn raise_soon(tries: u32) {
         match (raised, tries) {
             (Some(()), _) => {}
             (None, 0) => eprintln!("window: not raised, it has no native window yet"),
-            (None, _) => raise_soon(tries - 1),
+            (None, _) => raise_soon(activation_token, tries - 1),
         }
     });
 }
@@ -2665,7 +2688,7 @@ enum Shelf {
 /// The desktop's id for each shelf's last notification. Held across the
 /// close-show-store, so two quick ones, or a withdrawal mid-show, can't
 /// leave one behind. (macOS and Windows replace by name.)
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(target_os = "linux")]
 static SHELF_IDS: Mutex<[Option<u32>; 3]> = Mutex::new([None; 3]);
 
 #[cfg(any(target_os = "macos", windows))]
@@ -2695,49 +2718,33 @@ fn notify_on(shelf: Shelf, title: &str, body: &str) {
         // reminder's can be taken back. The toast itself is what's clicked.
         #[cfg(windows)]
         if let Err(e) = win_shell::show_toast(shelf.id(), &title, &body, || {
-            let _ = slint::invoke_from_event_loop(reopen_window);
+            let _ = slint::invoke_from_event_loop(|| reopen_window(None));
         }) {
             eprintln!("notification: {e}");
         }
         #[cfg(target_os = "linux")]
         {
-            let mut notification = notify_rust::Notification::new();
-            notification.summary(&title).body(&body);
+            let mut ids = SHELF_IDS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(id) = ids[shelf as usize].take() {
+                hiday_core::notifications::close(id);
+            }
             // Clicking it opens the window: for someone busy elsewhere the
             // notification is all they get, and "open it to answer" has to
-            // lead somewhere.
-            notification.action("default", "Open Hi Day");
-            {
-                let handle = {
-                    let mut ids = SHELF_IDS.lock().unwrap_or_else(|e| e.into_inner());
-                    // Closing the last one also ends the thread waiting on it.
-                    if let Some(id) = ids[shelf as usize].take() {
-                        hiday_core::os::close_notification(id);
-                    }
-                    let handle = notification.show().ok();
-                    ids[shelf as usize] = handle.as_ref().map(|h| h.id());
-                    handle
-                };
-                if let Some(handle) = handle {
-                    // Blocks this thread (its own) until clicked or closed.
-                    handle.wait_for_action(|action| {
-                        if action == "default" {
-                            let _ = slint::invoke_from_event_loop(reopen_window);
-                        }
-                    });
-                }
-            }
+            // lead somewhere. The click's token is what raises a Wayland one.
+            ids[shelf as usize] = hiday_core::notifications::show("hiday", &title, &body, "Open Hi Day", |token| {
+                let _ = slint::invoke_from_event_loop(move || reopen_window(token));
+            });
         }
     });
 }
 
 /// Takes a shelf's notification back off the desktop's list.
 fn withdraw(shelf: Shelf) {
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(target_os = "linux")]
     std::thread::spawn(move || {
         let mut ids = SHELF_IDS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(id) = ids[shelf as usize].take() {
-            hiday_core::os::close_notification(id);
+            hiday_core::notifications::close(id);
         }
     });
     #[cfg(target_os = "macos")]
@@ -2884,7 +2891,10 @@ fn main() -> Result<(), slint::PlatformError> {
     let instance = {
         use hiday_core::instance::{self, Claim};
         let wait = if std::env::var_os(hiday_core::crash::RELAUNCHED_ENV).is_some() { Duration::from_secs(10) } else { Duration::ZERO };
-        match instance::claim_waiting(&instance::dir(&hiday_core::data_dir()), instance::SHOW, wait) {
+        // A dock or launcher click hands its activation token over, so the
+        // running copy's window can come forward on Wayland.
+        let token = std::env::var("XDG_ACTIVATION_TOKEN").ok();
+        match instance::claim_waiting(&instance::dir(&hiday_core::data_dir()), &instance::show_message(token.as_deref()), wait) {
             Ok(Claim::Second) => {
                 eprintln!("Hi Day is already running: showing its window instead.");
                 std::process::exit(0);
@@ -3144,8 +3154,9 @@ fn main() -> Result<(), slint::PlatformError> {
     // A second launch asks for the window, as opening it from the tray does.
     let _instance_lock = instance.map(|(lock, listener)| {
         if let Some(listener) = listener {
-            hiday_core::instance::listen(listener, |_| {
-                let _ = slint::invoke_from_event_loop(reopen_window);
+            hiday_core::instance::listen(listener, |message| {
+                let token = hiday_core::instance::activation_token(&message).map(str::to_owned);
+                let _ = slint::invoke_from_event_loop(move || reopen_window(token));
             });
         }
         lock
@@ -3153,7 +3164,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let tray = tray::spawn(|command| {
         let _ = slint::invoke_from_event_loop(move || match command {
-            TrayCommand::Show => reopen_window(),
+            TrayCommand::Show(token) => reopen_window(token),
             TrayCommand::ToggleTimer => toggle_timer(Origin::Tray),
             TrayCommand::TrackProject(id) => {
                 // Nothing to do for the one already running, or a project
@@ -3254,7 +3265,7 @@ fn main() -> Result<(), slint::PlatformError> {
     #[cfg(target_os = "macos")]
     {
         let show = || {
-            let _ = slint::invoke_from_event_loop(reopen_window);
+            let _ = slint::invoke_from_event_loop(|| reopen_window(None));
         };
         mac_notify::on_click(show);
         let _ = slint::invoke_from_event_loop(move || hiday_core::mac::watch_reopen(show));

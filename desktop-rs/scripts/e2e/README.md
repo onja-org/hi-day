@@ -70,7 +70,21 @@ Plan items 1.1–1.3, on a virtual X display with its own window manager, never 
 - **H.** Tray Stop then Start: each notification closes the last one first (read off the session bus).
 - **I.** A "Not tracking time" notification, then an alert-style reminder that raises the window: the notification is closed only once the window is focused after the 5 s dwell, not by the raise's own focus.
 
-Notifications go to the session's real notification server, and the tray to its real panel, as in the other scripts. Every check forces X11 (`WAYLAND_DISPLAY=`): nothing here covers a Wayland window.
+Notifications go to the session's real notification server, and the tray to its real panel, as in the other scripts. Every check forces X11 (`WAYLAND_DISPLAY=`): `wayland-surface.sh` covers a Wayland window.
+
+## The window coming forward on Wayland: `wayland-surface.sh`
+
+Plan 1.1 and 1.3 in a headless GNOME Shell of its own (`gnome-shell --headless --wayland --no-x11 --unsafe-mode`), under `env -i` and `dbus-run-session` with its own HOME, runtime dir and in-memory settings: nothing reaches the real desktop, its notifications or its keyring. The shell is driven and read through its `Eval`, which only works in unsafe mode, and that's only this private shell. It needs no backend: signed out, a cached 1-minute "Not tracking time" reminder is the notification. About 5 minutes, since it waits on reminders. `HIDAY_BIN=<path>` to run an older build against it.
+
+- **A.** Covered by gnome-calculator, the reminder is clicked: Hi Day has focus.
+- **B.** Minimised and covered, clicked: back and focused.
+- **C.** Two reminders: one left in the message tray.
+- **D.** A second launch, covered: with a launcher's activation token it comes forward; without one it stays covered.
+- **E.** Closed to the tray, the reminder is clicked: back and focused.
+- **F.** Covered, the tray icon clicked (`Activate` on the app's item, as a panel would): with the panel's token first (`ProvideXdgActivationToken`) it comes forward; without one it stays covered.
+- **G.** Quitting after all that exits as a run with no activation does (the activation binding is never torn down, so nothing touches winit's closed display).
+
+On the build before, A, B, D, E and F stay covered (E's window comes back, behind) and C leaves two. A headless shell has had no input, so the tokens it hands out are stamped 0 and lose to any focus; the script stamps them with the display server's time instead, as a real click would be. The shell has no tray host, so `sni-watcher.js` (gjs) stands in for one on the private bus: it takes the app's registration and says a host is there. Whether a real panel sends a token isn't covered.
 
 ## Idle, sleep, offline and quit: `offline-idle.sh`
 

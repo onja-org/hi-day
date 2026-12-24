@@ -30,9 +30,14 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 signal-hook = "0.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# async-io (not tokio) matches the zbus runtime notify-rust already pulls in.
+# async-io (not tokio) matches the zbus runtime core already uses.
 ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
-notify-rust = "4"
+# Raising a Wayland window with an activation token (src/wayland.rs): the
+# versions and system backend winit already uses, so nothing new is built.
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+
 
 
 # macOS notifications through UserNotifications directly (notify-rust's

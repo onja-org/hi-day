@@ -68,7 +68,7 @@ pub fn menu(st: &TrayState) -> Vec<Entry> {
             menu.push(item("Add time note…", TrayCommand::OpenWeb(NOTES)));
         }
     }
-    menu.push(item("Open Hi Day", TrayCommand::Show));
+    menu.push(item("Open Hi Day", TrayCommand::Show(None)));
     if st.signed_in && !st.recent_projects.is_empty() {
         menu.push(Entry::Separator);
         menu.push(Entry::Heading("Recent projects".into()));
@@ -159,11 +159,28 @@ mod sni {
         state: TrayState,
     }
 
+    /// The panel's XDG activation token for the click being handled, if it
+    /// sent one: what lets a Wayland window come forward. It can trail the
+    /// click by a moment (ksni's note), hence the second look.
+    fn click_token() -> Option<String> {
+        ksni::current_xdg_activation_token().or_else(|| {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            ksni::current_xdg_activation_token()
+        })
+    }
+
+    fn with_click_token(command: TrayCommand) -> TrayCommand {
+        match command {
+            TrayCommand::Show(_) => TrayCommand::Show(click_token()),
+            other => other,
+        }
+    }
+
     fn to_ksni(entry: Entry) -> ksni::MenuItem<HidayTray> {
         use ksni::menu::{CheckmarkItem, StandardItem, SubMenu};
         match entry {
             Entry::Item { label, command } => {
-                StandardItem { label, activate: Box::new(move |t: &mut HidayTray| (t.on_command)(command.clone())), ..Default::default() }.into()
+                StandardItem { label, activate: Box::new(move |t: &mut HidayTray| (t.on_command)(with_click_token(command.clone()))), ..Default::default() }.into()
             }
             Entry::Heading(label) => StandardItem { label, enabled: false, ..Default::default() }.into(),
             Entry::Check { label, checked, command } => CheckmarkItem {
@@ -196,7 +213,7 @@ mod sni {
         }
 
         fn activate(&mut self, _x: i32, _y: i32) {
-            (self.on_command)(TrayCommand::Show);
+            (self.on_command)(TrayCommand::Show(click_token()));
         }
 
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
@@ -391,7 +408,7 @@ mod native {
             let on_command = on_command.clone();
             TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
                 if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-                    on_command(TrayCommand::Show);
+                    on_command(TrayCommand::Show(None));
                 }
             }));
         }

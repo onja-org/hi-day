@@ -19,6 +19,23 @@ use std::net::{TcpListener as Listener, TcpStream};
 
 pub const SHOW: &str = "show";
 
+/// What a second launch tells the first: show the window, with the XDG
+/// activation token it was launched with (a dock or launcher click), which
+/// is what lets a Wayland window come forward.
+pub fn show_message(activation_token: Option<&str>) -> String {
+    // One line per message: a token may hold spaces (GNOME's carry the
+    // app's name), never a line break.
+    match activation_token.filter(|t| !t.is_empty() && !t.contains(['\n', '\r'])) {
+        Some(token) => format!("{SHOW} {token}"),
+        None => SHOW.to_owned(),
+    }
+}
+
+/// The activation token in a `show_message`, if it carried one.
+pub fn activation_token(message: &str) -> Option<&str> {
+    message.strip_prefix(SHOW)?.strip_prefix(' ').filter(|t| !t.is_empty())
+}
+
 pub enum Claim {
     /// This is the first: keep `lock` alive; messages arrive on `listener`.
     First { lock: File, listener: Option<Listener> },
@@ -124,5 +141,16 @@ mod tests {
         assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap(), SHOW);
         drop(lock);
         assert!(matches!(claim(dir.path(), SHOW).unwrap(), Claim::First { .. }), "a crashed first leaves nothing stale");
+    }
+
+    #[test]
+    fn a_launch_token_rides_along_with_show() {
+        assert_eq!(show_message(None), SHOW);
+        assert_eq!(show_message(Some("")), SHOW);
+        assert_eq!(show_message(Some("a\nshow")), SHOW, "a line break would make two messages: dropped");
+        let message = show_message(Some("gnome-shell/Hi Day/1234-0-host_TIME56"));
+        assert_eq!(activation_token(&message), Some("gnome-shell/Hi Day/1234-0-host_TIME56"));
+        assert_eq!(activation_token(SHOW), None);
+        assert_eq!(activation_token("showing"), None);
     }
 }

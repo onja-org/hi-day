@@ -17,6 +17,8 @@ pub mod device;
 pub mod idle;
 pub mod input;
 pub mod localtime;
+#[cfg(target_os = "linux")]
+pub mod notifications;
 pub mod instance;
 pub mod last_stop;
 pub mod links;
