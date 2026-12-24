@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Hardened runtime with one exception: Apple Events, to read Chromium
+     browsers' and Safari's address bars (as Electron's build/entitlements.mac.plist).
+     No JIT or library-validation exceptions: there's no V8 and nothing loaded
+     that isn't this binary. -->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.automation.apple-events</key>
+  <true/>
+</dict>
+</plist>

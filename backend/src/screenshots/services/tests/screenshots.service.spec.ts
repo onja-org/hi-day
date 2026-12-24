@@ -472,6 +472,41 @@ describe('ScreenshotsService', () => {
         }),
       );
     });
+
+    it('keeps the first record when the device sends the same capture again under a new key', async () => {
+      const findOne = jest.fn().mockResolvedValue({ id: 'membership-1' });
+      const {
+        repo,
+        save,
+        findOne: findScreenshot,
+      } = makeScreenshotsRepo([{ id: 'screenshot-1' } as Screenshot]);
+      const service = new ScreenshotsService(
+        repo,
+        makeMembershipsRepo({ findOne }),
+        makeOrganisationsService(),
+        makeStorage().storage,
+        makeTimeEntriesService(),
+      );
+
+      await service.recordScreenshot(
+        'org-1',
+        'user-1',
+        'device-1',
+        'screenshots/org-1/device-1/456-retry.jpg',
+        '2026-01-01T00:00:00.000Z',
+      );
+
+      expect(findScreenshot).toHaveBeenCalledWith({
+        where: {
+          organisationId: 'org-1',
+          membershipId: 'membership-1',
+          deviceId: 'device-1',
+          capturedAt: new Date('2026-01-01T00:00:00.000Z'),
+        },
+        select: { id: true },
+      });
+      expect(save).not.toHaveBeenCalled();
+    });
   });
 
   describe('getMyScreenshots', () => {

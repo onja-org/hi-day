@@ -1,0 +1,75 @@
+[package]
+name = "hiday-core"
+description = "Hi Day desktop agent logic: API client, session, device identity. No UI."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+# The developer overrides (`dev_env`) in a release build: for the e2e runs,
+# never for a build that's handed out.
+dev-overrides = []
+
+[dependencies]
+# Blocking HTTP with rustls: no tokio runtime, no OpenSSL version to match on 20.04.
+ureq = { version = "3", features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Already built for rustls: the offline timer queue's encryption (`sealer`).
+ring = "0.17"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+# The organisation's day boundary, in its own zone (Intl in the Electron agent).
+chrono-tz = "0.10"
+# Updates are accepted only when signed with the team's minisign key.
+minisign-verify = "0.2"
+semver = "1"
+directories = "6"
+gethostname = "1"
+# Bundled: no system libsqlite3 version to match on 20.04.
+rusqlite = { version = "0.37", features = ["bundled"] }
+rand = "0.9"
+# Only the two codecs screenshots need: JPEG out, PNG in (from the portal).
+# WHATWG URL parsing (as JS `new URL`) and the public suffix list (as tldts).
+url = "2"
+psl = "2"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Same zbus major and runtime as notify-rust/ksni already pull in.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+# KDE and other desktops that aren't GNOME: idle time and the screens'
+# names, which Wayland gives there (the version winit already uses).
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+x11rb = { version = "0.13", features = ["screensaver", "randr", "xinput"] }
+keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust"] }
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+# The taskbar button's overlay icon is COM (ITaskbarList3), which
+# windows-sys has no methods for. The version notify-rust already uses.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# The system zone's IANA name (see localtime.rs).
+iana-time-zone = "0.1"
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Console",
+  "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_SystemInformation",
+  "Win32_System_Threading", "Win32_System_Time", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
+] }
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+# The versions winit and tray-icon already use.
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSDateFormatter", "NSFormatter", "NSLocale", "NSDictionary", "NSDistributedNotificationCenter", "NSNotification", "NSString", "NSURL", "NSValue", "NSOperation", "block2"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder", "NSWorkspace", "NSRunningApplication", "block2", "libc"] }
+objc2-core-foundation = { version = "0.3", features = ["CFArray", "CFData", "CFDate", "CFMachPort", "CFRunLoop", "CFString", "CFNumber"] }
+objc2-core-graphics = { version = "0.3", features = ["CGDataProvider", "CGDirectDisplay", "CGEvent", "CGEventSource", "CGEventTypes", "CGImage", "CGWindow", "CGRemoteOperation"] }
+
+[dev-dependencies]
+# Signs test updates, as the release script will with the real key.
+minisign = "0.7"
+tempfile = "3"

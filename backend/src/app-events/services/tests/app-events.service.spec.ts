@@ -196,6 +196,32 @@ describe('AppEventsService', () => {
       expect(save).not.toHaveBeenCalled();
     });
 
+    it('skips samples this device already sent, so a resent batch is not counted twice', async () => {
+      const { repo: appEventsRepo, save } = makeAppEventsRepo([
+        { appName: 'Firefox', sampledAt: new Date('2026-09-08T12:00:00.000Z') },
+      ]);
+      const service = new AppEventsService(
+        appEventsRepo,
+        makeMembershipsRepo({
+          findOne: jest.fn().mockResolvedValue({ id: 'membership-1' }),
+        }),
+        makeTimeEntriesService(),
+        makeOrganisationsService(),
+      );
+
+      await service.recordBatch('org-1', 'user-1', 'device-1', [
+        { appName: 'Firefox', sampledAt: '2026-09-08T12:00:00.000Z' },
+        { appName: 'Terminal', sampledAt: '2026-09-08T12:00:05.000Z' },
+      ]);
+
+      expect(save).toHaveBeenCalledWith([
+        expect.objectContaining({
+          appName: 'Terminal',
+          sampledAt: new Date('2026-09-08T12:00:05.000Z'),
+        }),
+      ]);
+    });
+
     it('throws when the caller has no active membership in the organisation', async () => {
       const service = new AppEventsService(
         makeAppEventsRepo().repo,

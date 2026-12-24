@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = ["core", "app"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+publish = false
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = "s"
+
+# Slint's winit backend with one fix (vendor/README.md): Windows can report
+# a 0 Hz refresh rate, which it divided by. Drop this once upstream has it.
+[patch.crates-io]
+i-slint-backend-winit = { path = "vendor/i-slint-backend-winit-1.18.1" }

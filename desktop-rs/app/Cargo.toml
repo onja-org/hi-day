@@ -1,0 +1,66 @@
+[package]
+name = "hiday"
+description = "Hi Day desktop agent (Rust spike)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+# `docker/build-linux.sh build --release --features dev-overrides`: see
+# `hiday_core::dev_env`.
+dev-overrides = ["hiday-core/dev-overrides"]
+
+[dependencies]
+hiday-core = { path = "../core" }
+# The timer log's fields.
+serde_json = "1"
+# Software renderer only, no OpenGL. With the GL renderer, a window hidden
+# behind others blocked the event loop ~600ms on every repaint (the buffer
+# swap waits on a compositor that has stopped pacing it), delaying clicks,
+# tray actions and power events; it also cost ~32MB more memory. This UI
+# is small enough that software rendering is no slower in practice.
+# unstable-winit-030: dragging the frameless compact views needs winit's drag_window.
+slint = { version = "1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "unstable-winit-030"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+open = "5"
+# The tray's recording and idle icons (the PNGs the Electron agent ships).
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(unix)'.dependencies]
+signal-hook = "0.3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# async-io (not tokio) matches the zbus runtime core already uses.
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
+# Raising a Wayland window with an activation token (src/wayland.rs): the
+# versions and system backend winit already uses, so nothing new is built.
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+
+
+
+# macOS notifications through UserNotifications directly (notify-rust's
+# macOS backend compiles Objective-C, which can't be checked off a Mac).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSBundle", "NSError", "block2"] }
+objc2-user-notifications = { version = "0.3", features = ["UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationTrigger", "UNUserNotificationCenter", "block2"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+# The system tray on Windows and macOS (on Linux it would need GTK: ksni instead).
+# The version whose `muda` is the one Slint uses: two copies define the same
+# Objective-C class, and the release build (LTO) then fails to link on macOS.
+tray-icon = "0.24"
+
+[build-dependencies]
+slint-build = "1"
+winresource = "0.1"
+
+[dev-dependencies]
+i-slint-backend-testing = "=1.18.1"
+
+# Toasts that replace and withdraw their own kind (win_shell.rs).
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }

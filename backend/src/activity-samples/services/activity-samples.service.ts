@@ -1,6 +1,6 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { inputCountsOf } from '../../common/input-counts.util';
 import { ActivitySample } from '../../database/entities/activity-sample.entity';
 import { Membership } from '../../database/entities/membership.entity';
@@ -67,8 +67,27 @@ export class ActivitySamplesService {
       return;
     }
 
+    // Sent again after a lost answer (the agent's queue is at-least-once):
+    // a device measures each period once, so its periodStart is the key.
+    const already = await this.activitySamples.find({
+      where: {
+        organisationId,
+        membershipId: membership.id,
+        deviceId,
+        periodStart: In(accepted.map((sample) => new Date(sample.periodStart))),
+      },
+      select: { periodStart: true },
+    });
+    const sent = new Set(already.map((row) => row.periodStart.getTime()));
+    const fresh = accepted.filter(
+      (sample) => !sent.has(new Date(sample.periodStart).getTime()),
+    );
+    if (fresh.length === 0) {
+      return;
+    }
+
     await this.activitySamples.save(
-      accepted.map((sample) => {
+      fresh.map((sample) => {
         // All three or none: a half-counted period would read as a real
         // zero for whichever count is missing.
         const counts = inputCountsOf({

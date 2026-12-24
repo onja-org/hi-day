@@ -27,6 +27,21 @@ public sealed class AddressBarReader : IDisposable
     private readonly UIA3Automation _automation = new();
 
     /// <summary>
+    /// Per browser window: its address-bar candidates and whether it is
+    /// private (a window's mode never changes). A full walk of a Chromium
+    /// window — every toolbar, then a window-wide search for the incognito
+    /// button — often outlasts the 250 ms deadline, and every heartbeat
+    /// paid it again; a cached element is one cross-process read. A walk
+    /// that missed its deadline still finishes on the worker and lands
+    /// here, so the next read is warm. Touched only on UiaWorker's thread.
+    /// </summary>
+    private readonly Dictionary<long, CachedWindow> _cache = new();
+    private const int MaxCachedWindows = 32;
+
+    private sealed record CachedWindow(
+        FlaUI.Core.AutomationElements.AutomationElement[] Elements, bool? IsPrivate);
+
+    /// <summary>
     /// Every candidate from the most recent Read(), successful or not —
     /// --capture-fixtures needs all of them, not just the winner.
     /// </summary>
@@ -52,7 +67,33 @@ public sealed class AddressBarReader : IDisposable
                 ResolveErrorCode.NoAddressBar, "Could not attach to the focused window via UIA."));
         }
 
-        var candidates = CollectToolbarCandidates(window);
+        // Warm: read the cached elements. Anything off (a throw, nothing a
+        // valid host) drops the entry and walks the tree as before.
+        if (_cache.TryGetValue(focus.Hwnd, out var cached))
+        {
+            try
+            {
+                var warm = cached.Elements
+                    .Select(e => new AddressBarCandidate(ReadValue(e), ReadHasKeyboardFocus(e), IsEdit: true))
+                    .ToList();
+                var warmValue = AddressBarSelector.SelectGenericFallback(warm);
+                if (warmValue is not null)
+                {
+                    LastCandidates = warm;
+                    return new AddressBarReadResult(warmValue, cached.IsPrivate);
+                }
+            }
+            catch
+            {
+                // Gone stale (the toolbar was rebuilt): walk again below.
+            }
+            _cache.Remove(focus.Hwnd);
+        }
+
+        var elements = CollectToolbarElements(window);
+        var candidates = elements
+            .Select(e => new AddressBarCandidate(ReadValue(e), ReadHasKeyboardFocus(e), IsEdit: true))
+            .ToList();
         LastCandidates = candidates;
         if (candidates.Count == 0)
         {
@@ -83,6 +124,11 @@ public sealed class AddressBarReader : IDisposable
             "chromium-window-mode" => DetectChromiumIncognito(window),
             _ => null, // "none" (e.g. Safari-only entries) or an unrecognized strategy
         };
+        if (_cache.Count >= MaxCachedWindows)
+        {
+            _cache.Clear();
+        }
+        _cache[focus.Hwnd] = new CachedWindow(elements, isPrivate);
 
         return new AddressBarReadResult(value, isPrivate);
     }
@@ -237,9 +283,9 @@ public sealed class AddressBarReader : IDisposable
     /// toolbar is scanned, not just the first — a bookmarks bar simply
     /// contributes no candidates.
     /// </summary>
-    private static List<AddressBarCandidate> CollectToolbarCandidates(FlaUI.Core.AutomationElements.AutomationElement window)
+    private static FlaUI.Core.AutomationElements.AutomationElement[] CollectToolbarElements(FlaUI.Core.AutomationElements.AutomationElement window)
     {
-        var candidates = new List<AddressBarCandidate>();
+        var found = new List<FlaUI.Core.AutomationElements.AutomationElement>();
 
         // No CacheRequest: one caching only Value and HasKeyboardFocus made
         // every browser read throw, because these searches filter on
@@ -258,16 +304,9 @@ public sealed class AddressBarReader : IDisposable
         // browser chrome at all, only page inputs — including a password
         // field. Host validation rejected them, but they are not ours to read.
 
-        void Collect(FlaUI.Core.AutomationElements.AutomationElement[] elements)
-        {
-            foreach (var element in elements)
-            {
-                candidates.Add(new AddressBarCandidate(
-                    ReadValue(element), ReadHasKeyboardFocus(element), IsEdit: true));
-            }
-        }
+        void Collect(FlaUI.Core.AutomationElements.AutomationElement[] elements) => found.AddRange(elements);
 
-        return candidates;
+        return found.ToArray();
     }
 
     /// <summary>

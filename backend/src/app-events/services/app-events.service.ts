@@ -4,7 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Between, Repository } from 'typeorm';
+import { Between, In, Repository } from 'typeorm';
 import {
   activityDayIn,
   type ActivityDay,
@@ -113,7 +113,27 @@ export class AppEventsService {
     }
     const keepTitles = captureSettings.windowTrackingEnabled;
 
-    const rows = events.map((event) =>
+    // A batch sent again after its answer was lost (an agent's queue is
+    // at-least-once) would otherwise count those samples twice. A device
+    // samples one instant once, so its own sampledAt is the key.
+    const already = await this.appEvents.find({
+      where: {
+        organisationId,
+        membershipId: membership.id,
+        deviceId,
+        sampledAt: In(events.map((event) => new Date(event.sampledAt))),
+      },
+      select: { sampledAt: true },
+    });
+    const sent = new Set(already.map((row) => row.sampledAt.getTime()));
+    const fresh = events.filter(
+      (event) => !sent.has(new Date(event.sampledAt).getTime()),
+    );
+    if (fresh.length === 0) {
+      return;
+    }
+
+    const rows = fresh.map((event) =>
       this.appEvents.create({
         organisationId,
         membershipId: membership.id,
