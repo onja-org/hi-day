@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { writeFileAtomic } from './atomic-file';
 
 /**
  * Why Hi Day, rather than the person, ended the timer. Sent to the server
@@ -103,7 +104,7 @@ export class LastStopStore {
   save(stop: LastStop): void {
     try {
       mkdirSync(join(this.path, '..'), { recursive: true });
-      writeFileSync(this.path, JSON.stringify(stop), 'utf-8');
+      writeFileAtomic(this.path, JSON.stringify(stop));
     } catch (error) {
       console.error('[last-stop] could not save:', error);
     }
