@@ -1,12 +1,6 @@
 import { API_URL } from "./apiUrl";
 import { GENERIC_ERROR_MESSAGE } from "./parseApiError";
-import type { TwoFactorLoginResult } from "@/types/twoFactor";
-
-type TwoFactorLoginInput = {
-  code: string;
-  /** "Don't ask again on this browser": later log ins here skip the code. */
-  rememberBrowser: boolean;
-};
+import type { TwoFactorLoginInput, TwoFactorLoginResult } from "@/types/twoFactor";
 
 /**
  * The code step of logging in. The browser already holds the short-lived

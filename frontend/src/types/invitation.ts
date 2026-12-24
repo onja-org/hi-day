@@ -63,12 +63,21 @@ export type AcceptInvitationInput = {
   password?: string;
   /** An existing account's password, for someone who can't log in first. */
   currentPassword?: string;
+  /** Asked for after repeated wrong passwords, as on login. */
+  captchaToken?: string;
   firstName?: string;
   lastName?: string;
 };
 
 export type AcceptInvitationResult = ApiResult<
-  object,
-  { accountExists?: boolean }
+  {
+    /** Right password, two-step login on: not joined yet, the code comes next. */
+    twoFactorRequired?: boolean;
+  },
+  {
+    accountExists?: boolean;
+    /** Too many wrong passwords: solve the captcha before trying again. */
+    captchaRequired?: boolean;
+  }
 >;
 

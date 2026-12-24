@@ -1,26 +1,42 @@
 "use client";
 
-import { useMutation } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
+import { useMutation } from "@tanstack/react-query";
+import clsx from "clsx";
 import { navigateAfterSessionChange } from "@/lib/navigateAfterSessionChange";
 import { verifyTwoFactorLogin } from "@/lib/verifyTwoFactorLogin";
 import { ErrorMessage } from "@/components/ErrorMessage";
 import { Spinner } from "@/components/Spinner";
 import { CheckboxField } from "@/components/ui/form/CheckboxField";
 import { TextField } from "@/components/ui/form/TextField";
+import type { TwoFactorLoginInput, TwoFactorLoginResult } from "@/types/twoFactor";
 
 type TwoFactorLoginStepProps = {
   next: string;
   /** Back to the password step — asked for, or because the code step can't
    * go on (it timed out, or too many wrong codes now need a captcha). */
   onRestart: (notice: string | null, captchaRequired: boolean) => void;
+  /** Where the code goes: login's code step unless another page reuses it
+   * (the invitation page sends it with the invitation). */
+  verify?: (input: TwoFactorLoginInput) => Promise<TwoFactorLoginResult>;
+  submitLabel?: string;
+  backLabel?: string;
+  /** Replaces the login page's width and padding. */
+  className?: string;
 };
 
-export function TwoFactorLoginStep({ next, onRestart }: TwoFactorLoginStepProps) {
+export function TwoFactorLoginStep({
+  next,
+  onRestart,
+  verify = verifyTwoFactorLogin,
+  submitLabel = "Log in",
+  backLabel = "Back to email and password",
+  className = "max-w-4xl md:px-20 lg:px-0",
+}: TwoFactorLoginStepProps) {
   const [useRecoveryCode, setUseRecoveryCode] = useState(false);
   const mutation = useMutation({
-    mutationFn: verifyTwoFactorLogin,
+    mutationFn: verify,
     meta: { inlineErrors: true },
   });
   const failure = mutation.data && !mutation.data.ok ? mutation.data : null;
@@ -45,7 +61,7 @@ export function TwoFactorLoginStep({ next, onRestart }: TwoFactorLoginStepProps)
   const done = mutation.isPending || mutation.data?.ok;
 
   return (
-    <form onSubmit={handleSubmit} className="flex w-full max-w-4xl flex-col gap-6 md:px-20 lg:px-0">
+    <form onSubmit={handleSubmit} className={clsx("flex w-full flex-col gap-6", className)}>
       <div className="flex flex-col gap-1">
         <h3 className="text-xl font-semibold text-primary-dark">Two-step login</h3>
         <p className="text-slate-900">
@@ -95,7 +111,7 @@ export function TwoFactorLoginStep({ next, onRestart }: TwoFactorLoginStepProps)
         className="flex h-11 cursor-pointer items-center justify-center gap-2 rounded-brand-sm border-2 border-ink bg-primary px-4 font-bold text-white transition-colors duration-150 hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-70"
       >
         {mutation.isPending && <Spinner />}
-        {mutation.isPending ? "Checking…" : "Log in"}
+        {mutation.isPending ? "Checking…" : submitLabel}
       </button>
 
       <button
@@ -103,7 +119,7 @@ export function TwoFactorLoginStep({ next, onRestart }: TwoFactorLoginStepProps)
         onClick={() => onRestart(null, false)}
         className="cursor-pointer self-start text-sm text-slate-900 underline-offset-2 hover:underline"
       >
-        Back to email and password
+        {backLabel}
       </button>
     </form>
   );

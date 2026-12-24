@@ -19,6 +19,8 @@ import { recordAnalyticsEvent } from '../../common/analytics';
 import { hashToken } from '../../common/hash-token.util';
 import { readCookie } from '../../common/cookies.util';
 import { setSessionCookies } from '../../common/session-cookies.util';
+import { TwoFactorLoginDto } from '../../auth/dto/two-factor-login.dto';
+import { AuthService } from '../../auth/services/auth.service';
 import { PasswordService } from '../../auth/services/password.service';
 import {
   PASSWORD_CONTAINS_EMAIL_MESSAGE,
@@ -124,6 +126,7 @@ export class InvitationsService {
     private readonly inviteLinks: Repository<InviteLink>,
     @Inject(ENTITLEMENTS)
     private readonly entitlements: Entitlements,
+    private readonly authService: AuthService,
   ) {}
 
   async createMany(
@@ -326,33 +329,8 @@ export class InvitationsService {
     dto: AcceptInvitationDto,
     request: Request,
     response: Response,
-  ): Promise<{ message: string }> {
-    const invitation = await this.invitations.findOne({
-      where: { tokenHash: hashToken(token) },
-      relations: { organisation: true },
-    });
-
-    if (
-      !invitation ||
-      invitation.organisation.suspendedAt ||
-      computeEffectiveInvitationStatus(invitation, new Date()) !== 'pending'
-    ) {
-      throw new UnprocessableEntityException(INVALID_OR_EXPIRED_LINK_MESSAGE);
-    }
-
-    // Requested through an invite link: that link must still be usable
-    // (checked again, atomically, when counting the join below).
-    if (invitation.inviteLinkId) {
-      const link = await this.inviteLinks.findOne({
-        where: {
-          id: invitation.inviteLinkId,
-          organisationId: invitation.organisationId,
-        },
-      });
-      if (!link || computeInviteLinkStatus(link, new Date()) !== 'active') {
-        throw new UnprocessableEntityException(INVITE_LINK_INACTIVE_MESSAGE);
-      }
-    }
+  ): Promise<{ message: string; twoFactorRequired?: true }> {
+    const invitation = await this.findAcceptableInvitation(token);
 
     const existingUser = await this.users.findOne({
       where: { email: invitation.email },
@@ -371,12 +349,30 @@ export class InvitationsService {
         // deactivated former member, whom login refuses: without it a
         // re-invite could never be accepted. The token alone isn't enough —
         // an admin can see it on an install with no email provider.
-        const passwordMatches = await this.passwordService.verify(
-          existingUser.passwordHash,
-          dto.currentPassword,
+        // Checked by the same code as login, so wrong passwords here count
+        // against the same per-email limit and captcha (ADR-0038).
+        const check = await this.authService.checkPassword(
+          {
+            email: invitation.email,
+            password: dto.currentPassword,
+            captchaToken: dto.captchaToken,
+            allowTrustedBrowser: true,
+          },
+          request,
         );
-        if (!passwordMatches) {
-          throw new UnprocessableEntityException(INCORRECT_PASSWORD_MESSAGE);
+        if (!check.ok) {
+          throw new UnprocessableEntityException({
+            message: INCORRECT_PASSWORD_MESSAGE,
+            captchaRequired: check.captchaRequired,
+          });
+        }
+        // The password alone never logs in an account with two-step login
+        // on: the invitation waits for the code (`acceptWithTwoFactor`).
+        if (check.twoFactorEnabled && !check.trustedBrowser) {
+          return this.authService.startTwoFactorChallenge(
+            existingUser.id,
+            response,
+          );
         }
         userId = existingUser.id;
         issueNewSession = true;
@@ -430,6 +426,99 @@ export class InvitationsService {
       issueNewSession = true;
     }
 
+    return this.completeAcceptance(
+      invitation,
+      userId,
+      issueNewSession,
+      response,
+    );
+  }
+
+  /**
+   * The second half of accepting with a password when two-step login is
+   * on: the code from the authenticator app (or a recovery code), checked
+   * by the same code as login's code step. Only then is the invitation
+   * accepted and the person logged in. Like the password step, it doesn't
+   * ask for an active Membership, so a deactivated member can rejoin.
+   */
+  async acceptWithTwoFactor(
+    token: string,
+    dto: TwoFactorLoginDto,
+    request: Request,
+    response: Response,
+  ): Promise<{ message: string }> {
+    const invitation = await this.findAcceptableInvitation(token);
+
+    const existingUser = await this.users.findOne({
+      where: { email: invitation.email },
+    });
+    if (!existingUser?.passwordHash) {
+      throw new UnprocessableEntityException(INVALID_OR_EXPIRED_LINK_MESSAGE);
+    }
+
+    // Only a challenge started for the invited account counts: one left by
+    // another account's login in this browser can't accept this invitation.
+    await this.authService.checkTwoFactorCode(
+      dto.code,
+      request,
+      response,
+      existingUser.id,
+    );
+
+    const result = await this.completeAcceptance(
+      invitation,
+      existingUser.id,
+      true,
+      response,
+    );
+
+    if (dto.rememberBrowser) {
+      await this.authService.trustThisBrowser(existingUser.id, response);
+    }
+
+    return result;
+  }
+
+  private async findAcceptableInvitation(
+    token: string,
+  ): Promise<Invitation & { organisation: Organisation }> {
+    const invitation = await this.invitations.findOne({
+      where: { tokenHash: hashToken(token) },
+      relations: { organisation: true },
+    });
+
+    if (
+      !invitation ||
+      invitation.organisation.suspendedAt ||
+      computeEffectiveInvitationStatus(invitation, new Date()) !== 'pending'
+    ) {
+      throw new UnprocessableEntityException(INVALID_OR_EXPIRED_LINK_MESSAGE);
+    }
+
+    // Requested through an invite link: that link must still be usable
+    // (checked again, atomically, when counting the join below).
+    if (invitation.inviteLinkId) {
+      const link = await this.inviteLinks.findOne({
+        where: {
+          id: invitation.inviteLinkId,
+          organisationId: invitation.organisationId,
+        },
+      });
+      if (!link || computeInviteLinkStatus(link, new Date()) !== 'active') {
+        throw new UnprocessableEntityException(INVITE_LINK_INACTIVE_MESSAGE);
+      }
+    }
+
+    return invitation;
+  }
+
+  /** Joins the organisation, then logs in whoever just proved who they are. */
+  private async completeAcceptance(
+    invitation: Invitation & { organisation: Organisation },
+    userId: string,
+    issueNewSession: boolean,
+    response: Response,
+  ): Promise<{ message: string }> {
     await this.dataSource.transaction(async (manager) => {
       if (invitation.inviteLinkId) {
         // Conditional increment: two people accepting at once can't both

@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import type { Request, Response } from 'express';
 import { EntityManager, Repository } from 'typeorm';
 import { AuditLogService } from '../../../audit-log/services/audit-log.service';
+import { AuthService } from '../../../auth/services/auth.service';
 import { PasswordService } from '../../../auth/services/password.service';
 import { AccessTokenService } from '../../../auth/services/access-token.service';
 import { RefreshTokenService } from '../../../auth/services/refresh-token.service';
@@ -169,6 +170,29 @@ describe('InvitationsService', () => {
     } as unknown as PasswordService;
   }
 
+  /** By default the password is right and two-step login is off. */
+  function makeAuthService(overrides: Record<string, jest.Mock> = {}) {
+    const mocks = {
+      checkPassword: jest.fn().mockResolvedValue({
+        ok: true,
+        user: { id: 'existing-user' },
+        twoFactorEnabled: false,
+        trustedBrowser: false,
+      }),
+      startTwoFactorChallenge: jest.fn().mockResolvedValue({
+        message: 'Enter the 6-digit code from your authenticator app.',
+        twoFactorRequired: true,
+      }),
+      checkTwoFactorCode: jest.fn().mockResolvedValue({
+        user: { id: 'existing-user' },
+        usedRecoveryCode: false,
+      }),
+      trustThisBrowser: jest.fn().mockResolvedValue(undefined),
+      ...overrides,
+    };
+    return { authService: mocks as unknown as AuthService, ...mocks };
+  }
+
   function makeRefreshTokenService() {
     const issue = jest.fn().mockResolvedValue('the-refresh-token');
     return {
@@ -230,6 +254,7 @@ describe('InvitationsService', () => {
       projectsRepo?: Repository<Project>;
       inviteLinksRepo?: Repository<InviteLink>;
       syncSeats?: jest.Mock;
+      authService?: AuthService;
     } = {},
   ) {
     return new InvitationsService(
@@ -257,6 +282,7 @@ describe('InvitationsService', () => {
         syncSeats:
           overrides.syncSeats ?? jest.fn().mockResolvedValue(undefined),
       } as never,
+      overrides.authService ?? makeAuthService().authService,
     );
   }
 
@@ -1137,14 +1163,13 @@ describe('InvitationsService', () => {
         const invitationsRepo = makeInvitationsRepo({
           findOne: jest.fn().mockResolvedValue(pendingInvitation()),
         });
-        const verify = jest.fn().mockResolvedValue(true);
-        const passwordService = { verify } as unknown as PasswordService;
+        const { authService, checkPassword } = makeAuthService();
         const { dataSource } = makeDataSource();
         const { refreshTokenService, issue } = makeRefreshTokenService();
         const service = makeService({
           invitationsRepo,
           usersRepo: existingAccount(),
-          passwordService,
+          authService,
           dataSource,
           refreshTokenService,
         });
@@ -1157,7 +1182,16 @@ describe('InvitationsService', () => {
           response,
         );
 
-        expect(verify).toHaveBeenCalledWith('already-set', 'old-password');
+        // Login's own password check, with its per-email limit and captcha.
+        expect(checkPassword).toHaveBeenCalledWith(
+          {
+            email: 'invitee@acme.test',
+            password: 'old-password',
+            captchaToken: undefined,
+            allowTrustedBrowser: true,
+          },
+          expect.anything(),
+        );
         expect(issue).toHaveBeenCalledWith(expect.anything(), 'existing-user');
         expect(cookie).toHaveBeenCalledWith(
           'access_token',
@@ -1170,14 +1204,16 @@ describe('InvitationsService', () => {
         const invitationsRepo = makeInvitationsRepo({
           findOne: jest.fn().mockResolvedValue(pendingInvitation()),
         });
-        const passwordService = {
-          verify: jest.fn().mockResolvedValue(false),
-        } as unknown as PasswordService;
+        const { authService } = makeAuthService({
+          checkPassword: jest
+            .fn()
+            .mockResolvedValue({ ok: false, captchaRequired: false }),
+        });
         const { dataSource, transaction } = makeDataSource();
         const service = makeService({
           invitationsRepo,
           usersRepo: existingAccount(),
-          passwordService,
+          authService,
           dataSource,
         });
 
@@ -1497,6 +1533,254 @@ describe('InvitationsService', () => {
         expect.objectContaining({ inviteLinkId: 'link-1' }),
       );
       expect(sendInvitationEmail).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  /**
+   * The password alone never logs in an account with two-step login on:
+   * the invitation waits for the code, checked by login's own code step.
+   */
+  describe('accept with two-step login on', () => {
+    function pendingInvitation() {
+      return {
+        id: 'invitation-1',
+        email: 'invitee@acme.test',
+        role: MembershipRole.MEMBER,
+        teamIds: [],
+        projectIds: [],
+        organisationId: 'org-1',
+        status: InvitationStatus.PENDING,
+        expiresAt: new Date(Date.now() + 60_000),
+        organisation: { id: 'org-1', name: 'Acme Inc' },
+      };
+    }
+
+    function setup(authOverrides: Record<string, jest.Mock> = {}) {
+      const invitationsRepo = makeInvitationsRepo({
+        findOne: jest.fn().mockResolvedValue(pendingInvitation()),
+      });
+      const usersRepo = makeUsersRepo({
+        findOne: jest.fn().mockResolvedValue({
+          id: 'existing-user',
+          email: 'invitee@acme.test',
+          passwordHash: 'already-set',
+        }),
+      });
+      const auth = makeAuthService({
+        checkPassword: jest.fn().mockResolvedValue({
+          ok: true,
+          user: { id: 'existing-user' },
+          twoFactorEnabled: true,
+          trustedBrowser: false,
+        }),
+        ...authOverrides,
+      });
+      const data = makeDataSource();
+      const refresh = makeRefreshTokenService();
+      const service = makeService({
+        invitationsRepo,
+        usersRepo,
+        authService: auth.authService,
+        dataSource: data.dataSource,
+        refreshTokenService: refresh.refreshTokenService,
+      });
+      const { response, cookie } = makeResponse();
+      return { service, auth, data, issue: refresh.issue, response, cookie };
+    }
+
+    it('asks for the code after a right password, without joining or logging in', async () => {
+      const { service, auth, data, issue, response, cookie } = setup();
+
+      const result = await service.accept(
+        'the-token',
+        { currentPassword: 'old-password' },
+        makeRequest(),
+        response,
+      );
+
+      expect(result).toEqual(
+        expect.objectContaining({ twoFactorRequired: true }),
+      );
+      expect(auth.startTwoFactorChallenge).toHaveBeenCalledWith(
+        'existing-user',
+        response,
+      );
+      expect(data.transaction).not.toHaveBeenCalled();
+      expect(issue).not.toHaveBeenCalled();
+      expect(cookie).not.toHaveBeenCalledWith(
+        'access_token',
+        expect.anything(),
+        expect.anything(),
+      );
+    });
+
+    it('joins straight away on a browser that already passed the code step', async () => {
+      const { service, auth, issue, response } = setup({
+        checkPassword: jest.fn().mockResolvedValue({
+          ok: true,
+          user: { id: 'existing-user' },
+          twoFactorEnabled: true,
+          trustedBrowser: true,
+        }),
+      });
+
+      await service.accept(
+        'the-token',
+        { currentPassword: 'old-password' },
+        makeRequest(),
+        response,
+      );
+
+      expect(auth.startTwoFactorChallenge).not.toHaveBeenCalled();
+      expect(issue).toHaveBeenCalledWith(expect.anything(), 'existing-user');
+    });
+
+    it('says when a captcha is needed after repeated wrong passwords', async () => {
+      const { service, data, response } = setup({
+        checkPassword: jest
+          .fn()
+          .mockResolvedValue({ ok: false, captchaRequired: true }),
+      });
+
+      await expect(
+        service.accept(
+          'the-token',
+          { currentPassword: 'wrong', captchaToken: 'solved' },
+          makeRequest(),
+          response,
+        ),
+      ).rejects.toMatchObject({
+        response: { message: 'Incorrect password.', captchaRequired: true },
+      });
+      expect(data.transaction).not.toHaveBeenCalled();
+    });
+
+    it('passes the captcha on to the shared password check', async () => {
+      const { service, auth, response } = setup();
+
+      await service.accept(
+        'the-token',
+        { currentPassword: 'old-password', captchaToken: 'solved' },
+        makeRequest(),
+        response,
+      );
+
+      expect(auth.checkPassword).toHaveBeenCalledWith(
+        expect.objectContaining({ captchaToken: 'solved' }),
+        expect.anything(),
+      );
+    });
+
+    it('joins and logs in once the code is right, only for the invited account', async () => {
+      const { service, auth, data, issue, response, cookie } = setup();
+      const request = makeRequest('two_factor_challenge=the-challenge');
+
+      const result = await service.acceptWithTwoFactor(
+        'the-token',
+        { code: '123456' },
+        request,
+        response,
+      );
+
+      expect(auth.checkTwoFactorCode).toHaveBeenCalledWith(
+        '123456',
+        request,
+        response,
+        'existing-user',
+      );
+      expect(data.create).toHaveBeenCalledWith(
+        Membership,
+        expect.objectContaining({ userId: 'existing-user' }),
+      );
+      expect(issue).toHaveBeenCalledWith(expect.anything(), 'existing-user');
+      expect(cookie).toHaveBeenCalledWith(
+        'access_token',
+        'signed.jwt.token',
+        expect.anything(),
+      );
+      expect(auth.trustThisBrowser).not.toHaveBeenCalled();
+      expect(result).toEqual({ message: 'Welcome to Acme Inc.' });
+    });
+
+    it('neither joins nor logs in when the code is wrong', async () => {
+      const { service, data, issue, response } = setup({
+        checkTwoFactorCode: jest
+          .fn()
+          .mockRejectedValue(new Error("That code didn't work.")),
+      });
+
+      await expect(
+        service.acceptWithTwoFactor(
+          'the-token',
+          { code: '000000' },
+          makeRequest(),
+          response,
+        ),
+      ).rejects.toThrow("That code didn't work.");
+      expect(data.transaction).not.toHaveBeenCalled();
+      expect(issue).not.toHaveBeenCalled();
+    });
+
+    it("lets a deactivated member rejoin, since login's active-member rule isn't applied", async () => {
+      const { service, data, issue, response } = setup();
+      data.findOne.mockResolvedValue({
+        id: 'old-membership',
+        userId: 'existing-user',
+        organisationId: 'org-1',
+        role: MembershipRole.MEMBER,
+        status: MembershipStatus.DEACTIVATED,
+        deactivatedAt: new Date('2026-01-01'),
+      });
+
+      await service.acceptWithTwoFactor(
+        'the-token',
+        { code: '123456' },
+        makeRequest(),
+        response,
+      );
+
+      expect(data.update).toHaveBeenCalledWith(
+        Membership,
+        'old-membership',
+        expect.objectContaining({ status: MembershipStatus.ACTIVE }),
+      );
+      expect(issue).toHaveBeenCalled();
+    });
+
+    it('remembers this browser when asked', async () => {
+      const { service, auth, response } = setup();
+
+      await service.acceptWithTwoFactor(
+        'the-token',
+        { code: '123456', rememberBrowser: true },
+        makeRequest(),
+        response,
+      );
+
+      expect(auth.trustThisBrowser).toHaveBeenCalledWith(
+        'existing-user',
+        response,
+      );
+    });
+
+    it('refuses the code step for an email with no account', async () => {
+      const { auth, response } = setup();
+      const service = makeService({
+        invitationsRepo: makeInvitationsRepo({
+          findOne: jest.fn().mockResolvedValue(pendingInvitation()),
+        }),
+        authService: auth.authService,
+      });
+
+      await expect(
+        service.acceptWithTwoFactor(
+          'the-token',
+          { code: '123456' },
+          makeRequest(),
+          response,
+        ),
+      ).rejects.toThrow('This link is invalid or has expired.');
+      expect(auth.checkTwoFactorCode).not.toHaveBeenCalled();
     });
   });
 

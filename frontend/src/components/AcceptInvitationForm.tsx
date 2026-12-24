@@ -51,7 +51,8 @@ export function AcceptInvitationForm({ token }: AcceptInvitationFormProps) {
   });
 
   useEffect(() => {
-    if (!acceptMutation.data?.ok) return;
+    // Not yet joined while the code step is still to come.
+    if (!acceptMutation.data?.ok || acceptMutation.data.twoFactorRequired) return;
 
     const timeout = setTimeout(
       () => navigateAfterSessionChange("/dashboard"),
@@ -109,11 +110,13 @@ export function AcceptInvitationForm({ token }: AcceptInvitationFormProps) {
   if (preview.accountAlreadyExists) {
     return (
       <JoinExistingAccountView
+        token={token}
         email={preview.email ?? ""}
         organisationName={organisationName}
         result={acceptMutation.data}
         isPending={acceptMutation.isPending}
         onJoin={(input) => acceptMutation.mutate(input)}
+        onReset={acceptMutation.reset}
       />
     );
   }

@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 import { SkipThrottle, Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
+import { TwoFactorLoginDto } from '../../auth/dto/two-factor-login.dto';
 import { AcceptInvitationDto } from '../dto/accept-invitation.dto';
 import type { InvitationPreview } from '../services/invitations.service';
 import { InvitationsService } from '../services/invitations.service';
@@ -46,7 +47,24 @@ export class InvitationAcceptController {
     @Body() dto: AcceptInvitationDto,
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
-  ): Promise<{ message: string }> {
+  ): Promise<{ message: string; twoFactorRequired?: true }> {
     return this.invitationsService.accept(token, dto, request, response);
+  }
+
+  /** The code step after a password, for an account with two-step login on. */
+  @Post(':token/accept/two-factor')
+  @HttpCode(200)
+  acceptWithTwoFactor(
+    @Param('token') token: string,
+    @Body() dto: TwoFactorLoginDto,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<{ message: string }> {
+    return this.invitationsService.acceptWithTwoFactor(
+      token,
+      dto,
+      request,
+      response,
+    );
   }
 }
