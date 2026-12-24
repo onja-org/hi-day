@@ -507,6 +507,18 @@ input::placeholder {
   font-size: 15px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
+  transition: opacity 150ms ease-out;
+}
+
+/* Today before the server's figure arrives: faded, so a 0 doesn't read as "no time". */
+.stat-value.is-loading {
+  opacity: 0.35;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stat-value {
+    transition: none;
+  }
 }
 
 .stat-value-text {
