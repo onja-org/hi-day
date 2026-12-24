@@ -230,6 +230,8 @@ function launch(scenario: Scenario) {
     revoked: false,
     /** Set mid-test to have every start refused, as a work limit would. */
     refuseStarts: false,
+    /** Set mid-test to have the day's totals answered from main's cache, as offline. */
+    totalsFromCache: false,
     /** What that refusal answers with — 403 is the one that opens a dialog of its own. */
     refuseStartStatus: 409,
     /** Set mid-test to have starts queued rather than sent, as they are with no connection. */
@@ -429,6 +431,9 @@ function launch(scenario: Scenario) {
       // a plain sum is what it would answer.
       completedTotals: () => {
         calls.completedTotals += 1;
+        if (server.totalsFromCache) {
+          return serverTotals().then((result) => ({ ...result, fromCache: true }));
+        }
         return answerOrHold(held.totals, serverTotals);
       },
       savedTodayTotals: () =>
@@ -558,14 +563,18 @@ function launch(scenario: Scenario) {
 
   const document = dom.window.document;
   /** "HH:MM:SS" on the main timer, as seconds. */
-  const timerSeconds = () => {
-    const [h, m, s] = document.getElementById('timer-display')!.textContent.split(':').map(Number);
+  const secondsIn = (id: string) => {
+    const [h, m, s] = document.getElementById(id)!.textContent.split(':').map(Number);
     return h * 3600 + m * 60 + s;
   };
+  /** "HH:MM:SS" on the main timer, as seconds. */
+  const timerSeconds = () => secondsIn('timer-display');
   return {
     calls,
     server,
     timerSeconds,
+    /** The day's total across every Project, as seconds: the dashboard's "Worked today". */
+    todayTotalSeconds: () => secondsIn('today-total'),
     /** Main's upload warning: its text, or null once everything has gone up. */
     syncBacklog: (message: string | null) =>
       syncBacklogListeners.forEach((listener) => listener(message)),
@@ -715,6 +724,10 @@ function launch(scenario: Scenario) {
       [...document.querySelectorAll('#project-list li')]
         .find((li) => li.textContent?.includes(name))
         ?.querySelector('.project-total')?.textContent ?? null,
+    /** A finished entry made longer on the server — edited on the web, or manual time merged into it. */
+    growCompleted: (index: number, seconds: number) => {
+      completed[index].durationSeconds += seconds;
+    },
     /** Today's total, as the stat shows it. */
     todayTotal: () => document.getElementById('today-total')!.textContent,
     /** Whether Today is still faded, waiting for the server's figure. */
@@ -743,7 +756,9 @@ function launch(scenario: Scenario) {
     clickPlay: () => document.getElementById('timer-toggle')!.click(),
     /** The toggle disables itself while a click is in flight and ignores clicks meanwhile. */
     playReady: () => !(document.getElementById('timer-toggle') as HTMLButtonElement).disabled,
-    close: () => dom.window.close(),
+    // A tick later, so work the app has in flight (a totals re-read after a
+    // stop, say) settles before its document goes away.
+    close: () => void settle(0).then(() => dom.window.close()),
   };
 }
 
@@ -1174,6 +1189,87 @@ describe("renderer picks up time added elsewhere", () => {
 
 });
 
+describe("renderer's day total matches the dashboard", () => {
+  const letPollsRun = async (app: ReturnType<typeof launch>) => {
+    const polls = app.calls.status;
+    await waitFor(() => app.calls.status >= polls + 3);
+  };
+
+  it('picks up a finished entry made longer on the web, without a restart', async () => {
+    const app = launch({ failingProjectLoads: 0 });
+    await startTimer(app);
+    app.advanceClock(100_000);
+    app.clickPlay(); // stop
+    await waitFor(() => !app.isRunning() && app.playReady());
+    await waitFor(() => app.todayTotalSeconds() === 100);
+
+    // An admin moves its start 10 minutes earlier on the web.
+    app.growCompleted(0, 600);
+    // Past the re-read interval: in the app every 15 s poll is.
+    app.advanceClock(15_000);
+
+    await waitFor(() => app.todayTotalSeconds() === 700);
+    expect(app.timerSeconds()).toBe(700);
+    app.close();
+  });
+
+  it('drops the idle time an auto-subtract stop leaves off the server', async () => {
+    const app = launch({
+      failingProjectLoads: 0,
+      idlePolicy: { handling: 'auto_subtract', thresholdMinutes: 20 },
+      startedMinutesAgo: 60,
+    });
+    await startTimer(app);
+    await waitFor(() => app.todayTotalSeconds() >= 60 * 60);
+
+    // Idle for the last 25 minutes: the server books the 35 before it.
+    app.setIdleSeconds(25 * 60);
+    await waitFor(() => !app.isRunning());
+    await letPollsRun(app);
+
+    expect(Math.abs(app.todayTotalSeconds() - 35 * 60)).toBeLessThanOrEqual(2);
+    expect(app.timerSeconds()).toBe(app.todayTotalSeconds());
+    app.close();
+  });
+
+  it('keeps the idle minutes on the clock while the idle question waits', async () => {
+    const app = launch({
+      failingProjectLoads: 0,
+      idlePolicy: { handling: 'flag', thresholdMinutes: 20 },
+      startedMinutesAgo: 60,
+    });
+    await startTimer(app);
+    await waitFor(() => app.todayTotalSeconds() >= 60 * 60);
+
+    // The server books the 35 minutes before input stopped, but nothing is
+    // answered yet.
+    app.setIdleSeconds(25 * 60);
+    await waitFor(() => app.idlePromptVisible());
+    app.advanceClock(15_000);
+    await letPollsRun(app);
+
+    expect(app.todayTotalSeconds()).toBeGreaterThanOrEqual(60 * 60);
+    app.close();
+  });
+
+  it("keeps this machine's count while the server can only be read from the cache", async () => {
+    const app = launch({ failingProjectLoads: 0 });
+    await startTimer(app);
+    app.advanceClock(100_000);
+    app.clickPlay(); // stop
+    await waitFor(() => !app.isRunning() && app.playReady());
+    await waitFor(() => app.todayTotalSeconds() === 100);
+
+    app.server.totalsFromCache = true;
+    app.growCompleted(0, 600);
+    app.advanceClock(15_000);
+    await letPollsRun(app);
+
+    expect(app.todayTotalSeconds()).toBe(100);
+    app.close();
+  });
+});
+
 describe("renderer shows Today's time from the web on open", () => {
   it('fades Today until the server answers, then shows the day so far', async () => {
     const app = launch({ failingProjectLoads: 0, holdTotals: true });
@@ -1240,7 +1336,7 @@ describe('renderer timer runs on the local clock', () => {
     await waitFor(() => app.calls.status >= polls + 3);
   };
 
-  it('resumes from where it stopped instead of jumping to the server time', async () => {
+  it('shows what the server booked once stopped, and carries on from there', async () => {
     const app = launch({ failingProjectLoads: 0, serverShortfallSeconds: 20 });
     await startTimer(app);
 
@@ -1249,12 +1345,14 @@ describe('renderer timer runs on the local clock', () => {
     expect(app.timerSeconds()).toBeGreaterThanOrEqual(100);
     expect(app.timerSeconds()).toBeLessThanOrEqual(101);
 
-    app.clickPlay(); // stop
+    app.clickPlay(); // stop: the server books 80s, the device counted 100s
     await waitFor(() => !app.isRunning() && app.playReady());
+    // The dashboard shows the server's figure, so this does too.
+    await waitFor(() => app.timerSeconds() === 80);
+    expect(app.todayTotalSeconds()).toBe(80);
     const stoppedAt = app.timerSeconds();
-    expect(stoppedAt).toBeGreaterThanOrEqual(100);
 
-    // Stopped: neither the clock nor the server's shorter count moves it.
+    // Stopped: the clock no longer moves it.
     app.advanceClock(30_000);
     await letPollsRun(app);
     expect(app.timerSeconds()).toBe(stoppedAt);
@@ -1291,13 +1389,12 @@ describe('renderer timer runs on the local clock', () => {
     const app = launch({ failingProjectLoads: 0, serverShortfallSeconds: 20 });
     await startTimer(app);
     app.advanceClock(100_000);
-    app.clickPlay(); // stop: the server books 80s, the device shows 100s
+    app.clickPlay(); // stop: the server books 80s, the device counted 100s
     await waitFor(() => !app.isRunning() && app.playReady());
     await letPollsRun(app);
-    expect(app.timerSeconds()).toBeGreaterThanOrEqual(100);
 
     app.reopen();
-    await waitFor(() => app.timerSeconds() < 100);
+    await letPollsRun(app);
 
     expect(app.timerSeconds()).toBe(80);
     app.close();

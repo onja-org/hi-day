@@ -16,11 +16,11 @@ const STATUS_POLL_INTERVAL_MS = 15_000;
 /** Just the Projects on/off setting, so an admin's switch shows up promptly. */
 const PROJECTS_SETTING_POLL_INTERVAL_MS = 1_000;
 /**
- * How often the day's totals are reconciled against the server, to catch
- * time added elsewhere. Below the status poll, so in practice every poll
- * reconciles and added time lands within one.
+ * How often the day's totals are re-read from the server, so they always
+ * equal the dashboard's "Worked today". Below the status poll, so in
+ * practice every poll re-reads them.
  */
-const TODAY_MERGE_INTERVAL_MS = 5_000;
+const TODAY_SYNC_INTERVAL_MS = 5_000;
 const IDLE_POLL_INTERVAL_MS = 10_000;
 const IDLE_POLICY_REFRESH_MS = 60_000;
 const PAIRING_POLL_INTERVAL_MS = 3_000;
@@ -753,9 +753,6 @@ let todayWorkedBaselineSeconds: number | null = null;
 let todayTotalsLoaded = false;
 /** The day `todaySecondsByProject` was read for, so a new day re-reads it. */
 let todaySecondsDayStart: number | null = null;
-/** Completed entries already folded into the totals, so a later read adds
- * only what is genuinely new. */
-let countedEntryIds = new Set<string>();
 /** The limit stop already shown, so a repeated report doesn't reopen it. */
 let shownLimitKey: string | null = null;
 /** When the totals were last reconciled against the server. */
@@ -1140,22 +1137,22 @@ function setRunning(entry: TimeEntry | null): void {
   if (!entry || entry.endedAt || entry.pausedAt) autoStartNotice.hidden = true;
   const previous = runningEntry;
   if ((entry?.id ?? null) !== (previous?.id ?? null)) {
-    // The ended entry's time stays as this device counted it, so stopping
-    // doesn't jump to whatever the server booked.
+    // The ended entry's time stays on the clock as this device counted it
+    // until the server's figure arrives, which replaces it: the server may
+    // have booked less (an idle stop is dated where input stopped), and the
+    // dashboard shows what the server booked.
     if (previous) {
       todaySecondsByProject.set(
         projectKey(previous.projectId),
         displayedSecondsFor(previous.projectId),
       );
-      // Counted here, so the server's copy of this same entry is not
-      // folded in again by `mergeNewTodayEntries`.
-      countedEntryIds.add(previous.id);
       if (todayWorkedBaselineSeconds !== null) {
         todayWorkedBaselineSeconds += Math.max(
           0,
           Math.floor(liveElapsedMs() / 1000),
         );
       }
+      void syncTodayTotalsFromServer();
     }
     // A new entry counts from its own start, never from the last poll's
     // baseline — that stale baseline made a restarted timer jump ahead,
@@ -1657,11 +1654,6 @@ async function refreshTodayTotals(): Promise<void> {
   const result = await window.api.tracking.entriesBetween(from, to);
   if (!result.ok) return; // transient — keep whatever totals we already had
 
-  const counted = new Set<string>();
-  for (const entry of result.data) {
-    if (entry.durationSeconds === null) continue;
-    counted.add(entry.id);
-  }
   const totals = await completedTotalsByProject(
     result.data,
     from,
@@ -1670,7 +1662,6 @@ async function refreshTodayTotals(): Promise<void> {
   );
   todaySecondsByProject = totals;
   todaySecondsDayStart = startOfToday();
-  countedEntryIds = counted;
   todaySecondsReconciledAt = Date.now();
   todayTotalsLoaded = true;
   // Now, not at the next second's tick: the faded 0 should give way to the
@@ -1697,15 +1688,7 @@ async function completedTotalsByProject(
   const result = await totalsRequest;
   if (result.ok) {
     todayWorkedBaselineSeconds = result.data.workedSeconds;
-    // Without Projects the day is a single bucket, so the union is the figure.
-    if (!projectsEnabled) {
-      totals.set(projectKey(null), result.data.workedSeconds);
-    } else {
-      for (const project of result.data.projects) {
-        totals.set(projectKey(project.projectId), project.seconds);
-      }
-    }
-    return totals;
+    return totalsByProjectFrom(result.data);
   }
   todayWorkedBaselineSeconds = null;
   for (const entry of entries) {
@@ -1716,39 +1699,51 @@ async function completedTotalsByProject(
   return totals;
 }
 
-/**
- * Folds in completed entries this agent has not counted yet — time added
- * from the web console, or tracked on another machine. Deliberately
- * *additive*: replacing the totals would re-derive the baseline the live
- * tick counts up from, and any disagreement between the server's clock
- * and this one would show as the display jumping backwards.
- */
-async function mergeNewTodayEntries(): Promise<void> {
-  const from = new Date(startOfToday()).toISOString();
-  const to = new Date().toISOString();
-  const result = await window.api.tracking.entriesBetween(from, to);
-  if (!result.ok) return; // transient — try again on the next poll
-
-  todaySecondsReconciledAt = Date.now();
-  let added = false;
-  for (const entry of result.data) {
-    // The running entry belongs to the live tick, which counts it up from
-    // this baseline — folding it in here too would count it twice. A
-    // duration is not enough to tell: the server reports one for an entry
-    // that is still open.
-    if (entry.durationSeconds === null) continue;
-    if (runningEntry && entry.id === runningEntry.id) continue;
-    // Without an id there is no telling this apart from time already
-    // counted, and adding it twice is worse than missing it.
-    if (!entry.id) continue;
-    if (countedEntryIds.has(entry.id)) continue;
-    countedEntryIds.add(entry.id);
-    added = true;
+/** The server's finished seconds per Project, as `todaySecondsByProject` keeps them. */
+function totalsByProjectFrom(data: CompletedTotals): Map<string, number> {
+  const totals = new Map<string, number>();
+  // Without Projects the day is a single bucket, so the union is the figure.
+  if (!projectsEnabled) {
+    totals.set(projectKey(null), data.workedSeconds);
+    return totals;
   }
-  if (!added) return;
-  // Re-derived from the server rather than added to: the new entry may
-  // overlap time already counted (the web running beside this machine).
-  todaySecondsByProject = await completedTotalsByProject(result.data, from, to);
+  for (const project of data.projects) {
+    totals.set(projectKey(project.projectId), project.seconds);
+  }
+  return totals;
+}
+
+/**
+ * Replaces today's finished totals with the server's, the same figures the
+ * dashboard's "Worked today" is made of, so the two never drift apart. This
+ * machine's own count is only a stand-in until the server answers: the
+ * server may book less than was counted here (an idle stop is dated where
+ * input stopped), and an entry can grow after it was counted (an edit on
+ * the web, or manual time merged into it).
+ *
+ * Kept as they are offline, where the answer is the cache's and older than
+ * what this machine has counted since; and when the timer started or
+ * stopped while the answer was on its way, since the server's split
+ * between finished and running time no longer matches the clock's. The
+ * next poll reads them again.
+ *
+ * Not read while an idle question waits for its answer: the idle minutes
+ * stay on the clock until then, and Keep or Discard re-reads the totals.
+ */
+async function syncTodayTotalsFromServer(): Promise<void> {
+  if (idleHold) return;
+  const versionAtStart = runningStateVersion;
+  const dayStart = startOfToday();
+  const result = await window.api.tracking.completedTotals(
+    new Date(dayStart).toISOString(),
+    new Date().toISOString(),
+  );
+  todaySecondsReconciledAt = Date.now();
+  if (!result.ok || result.fromCache) return;
+  if (versionAtStart !== runningStateVersion) return;
+  todayWorkedBaselineSeconds = result.data.workedSeconds;
+  todaySecondsByProject = totalsByProjectFrom(result.data);
+  todaySecondsDayStart = dayStart;
   renderProjects();
   tick();
 }
@@ -2368,11 +2363,11 @@ async function refreshStatus(resync = false): Promise<void> {
     if (entry?.pausedAt) pausedAtWorkedMs = workedMs;
     tick();
   } else if (todaySecondsDayStart === startOfToday()) {
-    // Totals are already this day's, so nothing needs re-deriving — but
-    // time added from the web console changes neither the running entry
-    // nor the day, so without this it would never appear here at all.
-    if (Date.now() - todaySecondsReconciledAt >= TODAY_MERGE_INTERVAL_MS) {
-      await mergeNewTodayEntries();
+    // Totals are already this day's, but the server's may have changed
+    // without the running entry or the day changing: time added or edited
+    // on the web, or an entry booked shorter than this machine counted it.
+    if (Date.now() - todaySecondsReconciledAt >= TODAY_SYNC_INTERVAL_MS) {
+      await syncTodayTotalsFromServer();
     }
     return;
   }
