@@ -2184,4 +2184,121 @@ describe('AuthService', () => {
       );
     });
   });
+
+  /**
+   * The invitation page reuses login's password and code steps (ADR-0038),
+   * so both pages share one per-email limit.
+   */
+  describe('password and code steps shared with the invitation page', () => {
+    const twoFactorUser = {
+      id: 'user-1',
+      email: 'jane@acme.test',
+      passwordHash: 'stored-hash',
+      twoFactorEnabledAt: new Date('2026-01-01'),
+    } as User;
+
+    it('counts wrong passwords from either page towards the same captcha', async () => {
+      const loginAttemptTracker = new LoginAttemptTracker();
+      const service = makeService({
+        usersRepo: makeUsersRepo({
+          findOne: jest.fn().mockResolvedValue(twoFactorUser),
+        }),
+        loginAttemptTracker,
+      });
+
+      // Four wrong passwords on the invitation page…
+      for (let i = 0; i < 4; i++) {
+        await service.checkPassword(
+          {
+            email: 'jane@acme.test',
+            password: 'wrong',
+            allowTrustedBrowser: true,
+          },
+          makeRequest(),
+        );
+      }
+      // …and one on the login page reach login's limit of five.
+      await expect(
+        service.login(
+          { email: 'jane@acme.test', password: 'wrong' },
+          makeRequest(),
+          makeResponse().response,
+        ),
+      ).rejects.toMatchObject({
+        response: expect.objectContaining({ captchaRequired: true }) as Record<
+          string,
+          unknown
+        >,
+      });
+      // The invitation page now wants the captcha too.
+      await expect(
+        service.checkPassword(
+          {
+            email: 'jane@acme.test',
+            password: 'stored-password',
+            allowTrustedBrowser: true,
+          },
+          makeRequest(),
+        ),
+      ).resolves.toEqual({ ok: false, captchaRequired: true });
+    });
+
+    it("says two-step login is on and doesn't clear the count after a right password", async () => {
+      const { loginAttemptTracker, reset } = makeLoginAttemptTracker();
+      const service = makeService({
+        usersRepo: makeUsersRepo({
+          findOne: jest.fn().mockResolvedValue(twoFactorUser),
+        }),
+        passwordService: makePasswordService({
+          verify: jest.fn().mockResolvedValue(true),
+        }),
+        loginAttemptTracker,
+      });
+
+      const check = await service.checkPassword(
+        {
+          email: 'jane@acme.test',
+          password: 'stored-password',
+          allowTrustedBrowser: true,
+        },
+        makeRequest(),
+      );
+
+      expect(check).toEqual(
+        expect.objectContaining({
+          ok: true,
+          twoFactorEnabled: true,
+          trustedBrowser: false,
+        }),
+      );
+      expect(reset).not.toHaveBeenCalled();
+    });
+
+    it("refuses another account's challenge and leaves it alone", async () => {
+      const { twoFactorService, checkCode, endChallenge } =
+        makeTwoFactorService({
+          findChallengeOwner: jest.fn().mockResolvedValue(twoFactorUser),
+          checkCode: jest
+            .fn()
+            .mockResolvedValue({ ok: true, usedRecoveryCode: false }),
+        });
+      const service = makeService({ twoFactorService });
+
+      await expect(
+        service.checkTwoFactorCode(
+          '123456',
+          makeRequest('two_factor_challenge=the-challenge'),
+          makeResponse().response,
+          'someone-else',
+        ),
+      ).rejects.toMatchObject({
+        response: expect.objectContaining({ restart: true }) as Record<
+          string,
+          unknown
+        >,
+      });
+      expect(checkCode).not.toHaveBeenCalled();
+      expect(endChallenge).not.toHaveBeenCalled();
+    });
+  });
 });

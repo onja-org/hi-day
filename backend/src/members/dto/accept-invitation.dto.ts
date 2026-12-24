@@ -22,6 +22,11 @@ export class AcceptInvitationDto {
   @MinLength(1)
   currentPassword?: string;
 
+  /** Asked for after repeated wrong passwords, as on login. */
+  @IsOptional()
+  @IsString()
+  captchaToken?: string;
+
   @IsOptional()
   @IsString()
   @MinLength(1)

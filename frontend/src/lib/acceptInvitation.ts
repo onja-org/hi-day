@@ -27,12 +27,17 @@ export async function acceptInvitation(
   const data = (await response.json().catch(() => null)) as {
     message?: string[] | string;
     code?: string;
+    twoFactorRequired?: boolean;
+    captchaRequired?: boolean;
   } | null;
   const message = Array.isArray(data?.message)
     ? data.message[0]
     : data?.message;
 
   if (response.ok) {
+    if (data?.twoFactorRequired) {
+      return { ok: true, message: message ?? "", twoFactorRequired: true };
+    }
     return { ok: true, message: message ?? "You have joined." };
   }
 
@@ -43,5 +48,6 @@ export async function acceptInvitation(
   return {
     ok: false,
     message: message ?? "This link is invalid or has expired.",
+    ...(data?.captchaRequired ? { captchaRequired: true } : {}),
   };
 }
