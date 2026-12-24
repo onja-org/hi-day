@@ -2173,6 +2173,7 @@ dependencies = [
  "slint",
  "slint-build",
  "tray-icon",
+ "windows",
  "winresource",
 ]
 

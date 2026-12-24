@@ -32,9 +32,8 @@ signal-hook = "0.3"
 [target.'cfg(target_os = "linux")'.dependencies]
 # async-io (not tokio) matches the zbus runtime notify-rust already pulls in.
 ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
-
-[target.'cfg(not(target_os = "macos"))'.dependencies]
 notify-rust = "4"
+
 
 # macOS notifications through UserNotifications directly (notify-rust's
 # macOS backend compiles Objective-C, which can't be checked off a Mac).
@@ -56,3 +55,7 @@ winresource = "0.1"
 
 [dev-dependencies]
 i-slint-backend-testing = "=1.18.1"
+
+# Toasts that replace and withdraw their own kind (win_shell.rs).
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }

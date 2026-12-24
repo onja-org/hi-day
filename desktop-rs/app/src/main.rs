@@ -29,6 +29,8 @@ slint::include_modules!();
 mod mac_notify;
 mod placement;
 mod tray;
+#[cfg(windows)]
+mod win_shell;
 #[cfg(test)]
 mod ui_tests;
 
@@ -2662,12 +2664,11 @@ enum Shelf {
 
 /// The desktop's id for each shelf's last notification. Held across the
 /// close-show-store, so two quick ones, or a withdrawal mid-show, can't
-/// leave one behind. (macOS replaces by name; Windows stacks for
-/// now: plan item 2.5.)
+/// leave one behind. (macOS and Windows replace by name.)
 #[cfg(all(unix, not(target_os = "macos")))]
 static SHELF_IDS: Mutex<[Option<u32>; 3]> = Mutex::new([None; 3]);
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 impl Shelf {
     fn id(self) -> &'static str {
         match self {
@@ -2690,21 +2691,22 @@ fn notify_on(shelf: Shelf, title: &str, body: &str) {
         {
             mac_notify::show(shelf.id(), &title, &body);
         }
-        #[cfg(not(target_os = "macos"))]
+        // Tagged by shelf, so the next of a kind replaces it and the
+        // reminder's can be taken back. The toast itself is what's clicked.
+        #[cfg(windows)]
+        if let Err(e) = win_shell::show_toast(shelf.id(), &title, &body, || {
+            let _ = slint::invoke_from_event_loop(reopen_window);
+        }) {
+            eprintln!("notification: {e}");
+        }
+        #[cfg(target_os = "linux")]
         {
             let mut notification = notify_rust::Notification::new();
             notification.summary(&title).body(&body);
             // Clicking it opens the window: for someone busy elsewhere the
             // notification is all they get, and "open it to answer" has to
             // lead somewhere.
-            #[cfg(all(unix, not(target_os = "macos")))]
             notification.action("default", "Open Hi Day");
-            #[cfg(windows)]
-            {
-                let _ = shelf;
-                notification.app_id(hiday_core::win::APP_ID);
-            }
-            #[cfg(all(unix, not(target_os = "macos")))]
             {
                 let handle = {
                     let mut ids = SHELF_IDS.lock().unwrap_or_else(|e| e.into_inner());
@@ -2725,18 +2727,6 @@ fn notify_on(shelf: Shelf, title: &str, body: &str) {
                     });
                 }
             }
-            // The toast itself is what's clicked: no button to add.
-            #[cfg(windows)]
-            match notification.show() {
-                Ok(handle) => {
-                    let _ = handle.wait_for_response(|response: &notify_rust::NotificationResponse| {
-                        if matches!(response, notify_rust::NotificationResponse::Default) {
-                            let _ = slint::invoke_from_event_loop(reopen_window);
-                        }
-                    });
-                }
-                Err(e) => eprintln!("notification: {e}"),
-            }
         }
     });
 }
@@ -2753,7 +2743,7 @@ fn withdraw(shelf: Shelf) {
     #[cfg(target_os = "macos")]
     mac_notify::withdraw(shelf.id());
     #[cfg(windows)]
-    let _ = shelf;
+    std::thread::spawn(move || win_shell::withdraw_toast(shelf.id()));
 }
 
 /// Sleep and shutdown, from logind or Windows. Runs on the watcher's thread

@@ -115,18 +115,21 @@ impl OfflineCache {
     /// shows the day as though the work never happened (Electron's
     /// `addWorkedSeconds`). The server's next totals replace these whole.
     /// A stretch ending on a new day starts that day's totals; the old
-    /// day's are left alone.
+    /// day's are left alone, and only the part after midnight counts:
+    /// a timer split at the day's start must not put yesterday on today.
     pub fn add_worked_offline(&self, entry: &TimeEntry) {
         let (Some(start), Some(end)) = (crate::idle::ms_from_iso(&entry.started_at), entry.ended_at.as_deref().and_then(crate::idle::ms_from_iso)) else {
             return;
         };
-        let seconds = (end - start) / 1000 - entry.paused_seconds.max(0);
-        if seconds <= 0 {
-            return;
-        }
-        let seconds = seconds as u64;
         self.update(|s| {
-            let day = crate::day::day_key(end, s.idle_policy.as_ref().and_then(|p| p.timezone.as_deref()));
+            let zone = s.idle_policy.as_ref().and_then(|p| p.timezone.as_deref());
+            let day = crate::day::day_key(end, zone);
+            let start = start.max(crate::day::start_of_day(end, zone));
+            let seconds = (end - start) / 1000 - entry.paused_seconds.max(0);
+            if seconds <= 0 {
+                return;
+            }
+            let seconds = seconds as u64;
             // Ended on a day before the one cached (a stop backdated to a
             // sleep or a crash): that day is gone from view, and today's
             // figures aren't its to replace.
@@ -230,6 +233,18 @@ mod tests {
         });
         cache.add_worked_offline(&ended(Some("p1"), "2026-12-22T20:00:00.000Z", "2026-12-22T22:00:00.000Z", 0));
         assert_eq!(cache.read().today, Some(today));
+    }
+
+    #[test]
+    fn work_across_midnight_counts_only_the_new_days_share() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = OfflineCache::new(dir.path(), "d");
+        cache.update(|s| {
+            s.idle_policy = Some(IdlePolicy { handling: crate::api::IdleHandling::Flag, threshold_minutes: 5, timezone: Some("UTC".into()) });
+            s.today = Some(TodayTotals { day: "2026-12-23".into(), totals: CompletedTotals { worked_seconds: 600, projects: vec![] } });
+        });
+        cache.add_worked_offline(&ended(None, "2026-12-22T23:00:00.000Z", "2026-12-23T00:30:00.000Z", 0));
+        assert_eq!(cache.read().today.map(|t| t.totals.worked_seconds), Some(600 + 1800));
     }
 
     #[test]
