@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { writeFileAtomic } from './atomic-file';
 
 /**
  * An idle stretch the timer has been stopped for, waiting to be settled —
@@ -40,7 +41,7 @@ export class IdleHoldStore {
 
   save(hold: IdleHold): void {
     mkdirSync(this.userDataDir, { recursive: true });
-    writeFileSync(this.path, JSON.stringify(hold), 'utf-8');
+    writeFileAtomic(this.path, JSON.stringify(hold));
   }
 
   clear(): void {

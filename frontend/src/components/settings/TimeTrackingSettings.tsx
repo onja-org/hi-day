@@ -5,23 +5,17 @@ import { IdleHandlingFields } from "@/components/IdleHandlingFields";
 import { IdleTimeoutField } from "@/components/IdleTimeoutField";
 import { SettingsPanel } from "@/components/SettingsPanel";
 import { SettingsSectionRow } from "@/components/SettingsSectionRow";
-import { WorkingHoursField } from "@/components/WorkingHoursField";
 import type { IdleHandling } from "@/types/organisation";
 import { AllowedAppsPanel } from "./AllowedAppsPanel";
 import { SettingsSubNav } from "./SettingsSubNav";
 import type { SettingsSubNavItem } from "./SettingsSubNav";
 
-type SubNavKey =
-  | "allowed-apps"
-  | "idle-timeout"
-  | "keep-idle-time"
-  | "work-schedule";
+type SubNavKey = "allowed-apps" | "idle-timeout" | "keep-idle-time";
 
 const SUB_NAV: SettingsSubNavItem<SubNavKey>[] = [
   { key: "allowed-apps", label: "Allowed apps" },
   { key: "idle-timeout", label: "Idle timeout" },
   { key: "keep-idle-time", label: "Keep idle time" },
-  { key: "work-schedule", label: "Work schedule" },
 ];
 
 function toNumber(value: FormDataEntryValue | null): number | undefined {
@@ -45,7 +39,6 @@ export function TimeTrackingSettings() {
         {active === "allowed-apps" && <AllowedAppsPanel />}
         {active === "idle-timeout" && <IdleTimeoutPanel />}
         {active === "keep-idle-time" && <KeepIdleTimePanel />}
-        {active === "work-schedule" && <WorkSchedulePanel />}
       </div>
     </div>
   );
@@ -83,25 +76,6 @@ function KeepIdleTimePanel() {
           description="What happens to a stretch once it counts as idle."
         >
           <IdleHandlingFields organisation={organisation} />
-        </SettingsSectionRow>
-      )}
-    </SettingsPanel>
-  );
-}
-
-function WorkSchedulePanel() {
-  return (
-    <SettingsPanel
-      buildInput={(formData) => ({
-        workingHoursPerDay: toNumber(formData.get("workingHoursPerDay")),
-      })}
-    >
-      {(organisation) => (
-        <SettingsSectionRow
-          title="Work schedule"
-          description="A daily target on the dashboard and timesheets. Informational only — it never caps tracked time."
-        >
-          <WorkingHoursField organisation={organisation} />
         </SettingsSectionRow>
       )}
     </SettingsPanel>

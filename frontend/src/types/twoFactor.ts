@@ -23,6 +23,12 @@ export type TwoFactorSetupResult = ApiResult<{ setup: TwoFactorSetup }>;
 export type RecoveryCodesResult = ApiResult<{ recoveryCodes: string[] }>;
 export type TwoFactorChangeResult = ApiResult;
 
+export type TwoFactorLoginInput = {
+  code: string;
+  /** "Don't ask again on this browser": later log ins here skip the code. */
+  rememberBrowser: boolean;
+};
+
 export type TwoFactorLoginResult = ApiResult<
   object,
   {

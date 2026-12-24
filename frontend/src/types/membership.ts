@@ -44,6 +44,7 @@ export type ActiveMember = {
   expectedWorkDays: number[] | null;
   trackingDisabledDays: number[] | null;
   expectedWeeklyHours: number | null;
+  expectedDailyHours: number | null;
   weeklyLimitHours: number | null;
   dailyLimitHours: number | null;
   /** Per-member override of the org's Timesheets "Modify time" default; `null` inherits. */
@@ -105,6 +106,7 @@ export type UpdateMembershipInput = {
   expectedWorkDays?: number[] | null;
   trackingDisabledDays?: number[] | null;
   expectedWeeklyHours?: number | null;
+  expectedDailyHours?: number | null;
   weeklyLimitHours?: number | null;
   dailyLimitHours?: number | null;
   /** `null` clears the override; omit to leave the override as-is. */

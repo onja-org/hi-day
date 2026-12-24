@@ -203,6 +203,7 @@ function showLoginView(errorMessage?: string): void {
   // After the stop, which folds the live entry into the totals.
   todaySecondsByProject = new Map();
   todayWorkedBaselineSeconds = null;
+  todayTotalsLoaded = false;
   clearTrackingError();
   timerDisplay.hidden = true;
   projectSearch.value = "";
@@ -250,7 +251,7 @@ function showUpdateBanner(
   updateBannerEl.hidden = false;
 }
 
-/** The manual fallback: unsigned macOS, a non-AppImage Linux install, or a transient auto-update failure all land here. */
+/** The manual fallback: an ad-hoc macOS test build, a non-AppImage Linux install, or a transient auto-update failure all land here. */
 async function checkForUpdate(): Promise<void> {
   const result = await window.api.update.status();
   if (!result.updateAvailable) {
@@ -745,6 +746,11 @@ let todaySecondsByProject = new Map<string, number>();
  * so only this has them. Null until the server has answered.
  */
 let todayWorkedBaselineSeconds: number | null = null;
+/**
+ * Whether today's totals have been read since sign-in. Until then Today is
+ * shown faded: a plain 0 reads as "your time is missing".
+ */
+let todayTotalsLoaded = false;
 /** The day `todaySecondsByProject` was read for, so a new day re-reads it. */
 let todaySecondsDayStart: number | null = null;
 /** The limit stop already shown, so a repeated report doesn't reopen it. */
@@ -792,8 +798,8 @@ function showTrackingError(message: string): void {
   setCompact(false);
   // And make sure it is seen: a refusal can only arrive while the window is
   // hidden if the action came from outside it, and an error nobody can see
-  // is an error nobody reads. A notification for someone busy elsewhere;
-  // the window comes forward only if they have stepped away.
+  // is an error nobody reads. It comes forward either way; someone busy
+  // elsewhere keeps their keyboard focus.
   void window.api.windowControls.surface({
     title: "Hi Day couldn't do that",
     body: message,
@@ -1070,6 +1076,7 @@ let lastTrackedProjectId: string | null = null;
 
 function tick(): void {
   todayTotalEl.textContent = formatElapsed(todayTotalSeconds() * 1000);
+  todayTotalEl.classList.toggle("is-loading", !todayTotalsLoaded);
   updateSyncStatus();
 
   if (!runningEntry) {
@@ -1289,8 +1296,8 @@ function showIdleBanner(hold: IdleHold): void {
   updateIdleStats(hold);
   idlePrompt.hidden = false;
   // Needs an answer, so it can't wait behind the compact bar or in the tray.
-  // It waits in the window: someone already back at work elsewhere gets a
-  // notification rather than having the window take their focus.
+  // It comes forward, but someone already back at work elsewhere keeps
+  // their keyboard focus rather than having the window take it.
   setCompact(false);
   void window.api.windowControls.surface({
     title: "Were you working?",
@@ -1334,8 +1341,8 @@ async function showAppStopNotice(): Promise<void> {
  * sleep the person is often still at the lock screen when this runs. So it
  * stays until dismissed or the timer runs again, shown in full: the passing
  * eight-second line, in a window that may be in the tray, left a stopped
- * timer with no explanation. Someone back at the keyboard elsewhere gets a
- * notification; the window comes forward for someone still away.
+ * timer with no explanation. The window comes forward; someone back at
+ * the keyboard elsewhere keeps their focus.
  */
 function showTimerStoppedNotice(message: string): void {
   stoppedNoticeMessage.textContent = message;
@@ -1623,17 +1630,43 @@ function liveElapsedMs(): number {
   return accountWorkedMs + (Date.now() - (accountWorkedMsAt ?? Date.now()));
 }
 
+/**
+ * Shows today's total as last saved here, so a later open of the day starts
+ * from the real number instead of a faded 0. The server's figure replaces it
+ * when it lands, and wins if it lands first. Today only: the Project rows
+ * are drawn from the server's answer.
+ */
+async function showSavedTodayTotals(): Promise<void> {
+  const saved = await window.api.tracking.savedTodayTotals();
+  if (!saved || todayTotalsLoaded) return;
+  todayWorkedBaselineSeconds = saved.workedSeconds;
+  todayTotalsLoaded = true;
+  tick();
+}
+
 /** Re-reads today's per-Project totals from completed entries. */
 async function refreshTodayTotals(): Promise<void> {
   const from = new Date(startOfToday()).toISOString();
   const to = new Date().toISOString();
+  // Asked alongside the entries rather than after them: Today waits on one
+  // round trip, not two.
+  const totalsRequest = window.api.tracking.completedTotals(from, to);
   const result = await window.api.tracking.entriesBetween(from, to);
   if (!result.ok) return; // transient — keep whatever totals we already had
 
-  const totals = await completedTotalsByProject(result.data, from, to);
+  const totals = await completedTotalsByProject(
+    result.data,
+    from,
+    to,
+    totalsRequest,
+  );
   todaySecondsByProject = totals;
   todaySecondsDayStart = startOfToday();
   todaySecondsReconciledAt = Date.now();
+  todayTotalsLoaded = true;
+  // Now, not at the next second's tick: the faded 0 should give way to the
+  // real figure the moment it lands.
+  tick();
 }
 
 /**
@@ -1648,9 +1681,11 @@ async function completedTotalsByProject(
   entries: TrackedEntry[],
   from: string,
   to: string,
+  // Already on its way, when the caller asked for it alongside the entries.
+  totalsRequest = window.api.tracking.completedTotals(from, to),
 ): Promise<Map<string, number>> {
   const totals = new Map<string, number>();
-  const result = await window.api.tracking.completedTotals(from, to);
+  const result = await totalsRequest;
   if (result.ok) {
     todayWorkedBaselineSeconds = result.data.workedSeconds;
     return totalsByProjectFrom(result.data);
@@ -1945,6 +1980,9 @@ async function loadProjects(): Promise<"ok" | "failed" | "signedOut"> {
     return "ok";
   }
 
+  // Read while the list loads rather than after it, so Today fills in
+  // sooner. Today's totals don't depend on the list.
+  const totalsLoad = refreshTodayTotals();
   const result = await window.api.tracking.listProjects();
   if (!result.ok) {
     handleTrackingFailure(result);
@@ -1953,7 +1991,7 @@ async function loadProjects(): Promise<"ok" | "failed" | "signedOut"> {
 
   projects = result.data;
   projectsLoaded = true;
-  await refreshTodayTotals();
+  await totalsLoad;
   renderProjects();
 
   if (projects.length > 0) {
@@ -2617,6 +2655,8 @@ function initTracking(): Promise<void> {
 async function runInitTracking(): Promise<void> {
   cancelTrackingRetry();
   clearTrackingError();
+  // Not awaited: it is local and quick, and must not hold up the server reads.
+  void showSavedTodayTotals();
   const projectsResult = await loadProjects();
   if (projectsResult === "signedOut") return; // already on the login screen
   if (projectsResult === "failed") {

@@ -3,9 +3,9 @@ import { filterWorkUsage } from "@/lib/filterWorkUsage";
 import type { WorkUsageItem } from "@/types/workClassification";
 
 const items: WorkUsageItem[] = [
-  { kind: "site", name: "github.com", secondsSpent: 900, label: "core" },
-  { kind: "app", name: "Code", secondsSpent: 600, label: "unclassified" },
-  { kind: "site", name: "youtube.com", secondsSpent: 300, label: "non_core" },
+  { kind: "site", name: "github.com", secondsSpent: 900, label: "core", firstSeenAt: null },
+  { kind: "app", name: "Code", secondsSpent: 600, label: "unclassified", firstSeenAt: null },
+  { kind: "site", name: "youtube.com", secondsSpent: 300, label: "non_core", firstSeenAt: null },
 ];
 const names = (list: WorkUsageItem[]) => list.map((item) => item.name);
 

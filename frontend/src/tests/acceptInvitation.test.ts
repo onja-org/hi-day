@@ -68,4 +68,50 @@ describe("acceptInvitation", () => {
       message: "Something went wrong. Please try again.",
     });
   });
+  it("says the code step comes next, without claiming the person has joined", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            message: "Enter the 6-digit code from your authenticator app.",
+            twoFactorRequired: true,
+          }),
+      }),
+    );
+
+    const result = await acceptInvitation("the-token", { currentPassword: "old-password" });
+
+    expect(result).toEqual({
+      ok: true,
+      message: "Enter the 6-digit code from your authenticator app.",
+      twoFactorRequired: true,
+    });
+  });
+
+  it("flags a captcha after repeated wrong passwords, and sends the solved one", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false,
+      json: () => Promise.resolve({ message: "Incorrect password.", captchaRequired: true }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await acceptInvitation("the-token", {
+      currentPassword: "wrong",
+      captchaToken: "solved",
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      message: "Incorrect password.",
+      captchaRequired: true,
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        body: JSON.stringify({ currentPassword: "wrong", captchaToken: "solved" }),
+      }),
+    );
+  });
 });

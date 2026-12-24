@@ -27,14 +27,13 @@ A packaged build is meant to stay running with no babysitting: it starts
 itself at login on every platform (`src/main/auto-launch.ts` — native
 `app.setLoginItemSettings` on Windows/macOS, an XDG Autostart `.desktop`
 entry on Linux via `src/main/linux-autostart.ts`), updates itself silently
-on Windows/Linux-AppImage (`src/main/auto-updater.ts`, see the **Known
-limitations** note on why macOS can't yet), and relaunches on its own if
+on Windows, macOS and Linux-AppImage (`src/main/auto-updater.ts`), and relaunches on its own if
 the main process crashes, or just recreates its window if only the
 renderer does (`src/main/crash-recovery.ts`) — either way the running timer
 and any queued-but-unsent capture data survive, since neither ever lived
 only in memory. See **Known limitations** below for the real edges of the
-update/crash-recovery pieces (macOS auto-update, and native-segfault
-recovery).
+update/crash-recovery pieces (the first signed macOS release, and
+native-segfault recovery).
 
 Window tracking, screenshots, and activity sampling are never blocked on
 consent (see `docs/adr/0015-...`, which supersedes the earlier hard-gate
@@ -574,6 +573,8 @@ next restart.
 
 **Signing is yours.** Unsigned builds trip Gatekeeper on macOS and
 SmartScreen on Windows. The certificates and their cost are your problem.
+On macOS, `pnpm dist:mac:adhoc` builds without a certificate (see **Opening
+a test build on macOS**), but such a build can't update itself.
 
 **Two native sidecars need their own toolchains**: the .NET resolver on
 Windows and the Swift Firefox helper on macOS. See **Building
@@ -590,14 +591,21 @@ commands below only build installers locally.
 ```bash
 pnpm --filter desktop dist:linux   # AppImage + .deb — works on Ubuntu, Pop!_OS, and most Debian-based distros
 pnpm --filter desktop dist:win     # NSIS installer — build on Windows (or CI); needs the .NET 8 SDK on PATH
-pnpm --filter desktop dist:mac     # dmg + zip — must build on macOS (or CI); needs Xcode command line tools
+pnpm --filter desktop dist:mac     # dmg + zip, signed + notarized — on macOS; needs Xcode command line tools, the Developer ID certificate and notary credentials (RELEASING.md)
+pnpm --filter desktop dist:mac:adhoc  # same, ad-hoc signed: for a Mac without the certificate
 ```
+
+`dist:mac` signs with the **Developer ID Application** certificate in your
+keychain and notarizes with the credentials in your environment (see
+RELEASING.md's one-time setup). Without either, electron-builder only warns
+and builds something Gatekeeper blocks, which is why `release.sh` checks
+for both first and verifies the result before uploading.
 
 ### Opening a test build on macOS
 
-Mac builds are ad-hoc signed — signed, but with no Apple-verified publisher
-(see **Unsigned** under **Known limitations**). macOS opens them once you
-let it:
+Release builds open like any other Mac app. A `dist:mac:adhoc` build is
+ad-hoc signed — signed, but with no Apple-verified publisher — and macOS
+opens it once you let it:
 
 1. Open the `.dmg` and drag **Hi Day** into **Applications**. Use the
    `arm64` build on Apple Silicon and `x64` on Intel.
@@ -617,6 +625,10 @@ xattr -cr "/Applications/Hi Day.app"
 
 An ad-hoc signature changes on every build, so after installing a new test
 build macOS asks for Screen Recording, Accessibility and Automation again.
+Switching between an ad-hoc build and a signed one does the same, and the
+first launch of the other kind asks for your password to use the "Hi Day
+Safe Storage" keychain item: choose **Always Allow**, or Hi Day signs you
+out.
 
 `electron-builder` can only reliably produce a Windows or macOS installer
 on that OS (or in CI using the matching runner) — it isn't practical to
@@ -760,20 +772,31 @@ Day** with the reason on the timesheet. See `docs/adr/0028-...`.
   reader, or this app's own URL-tracking resolver) may depend on it staying
   on, and there's no reliable way to tell whether this app was the one that
   turned it on.
-- **Unsigned.** No Apple notarization or Windows Authenticode certificate
-  yet, so macOS Gatekeeper and Windows SmartScreen will both warn on
-  install. Mac builds are ad-hoc signed so they can open at all — see
-  **Opening a test build on macOS**. Signing is deferred, matching the earlier device-management
-  ticket's scope-down — see `docs/TECH_DESIGN.md` §5 for the eventual plan.
-- **Silent auto-update on Windows and Linux only.** `src/main/auto-updater.ts`
+- **Windows is unsigned.** No Authenticode certificate yet, so Windows
+  SmartScreen warns on install — see `docs/TECH_DESIGN.md` §5. macOS
+  release builds are Developer ID signed and notarized.
+- **The first signed macOS release is a manual install.** Builds from
+  before signing were ad-hoc signed, so they never try to update
+  themselves: they show the "View update" banner, which opens the releases
+  page. After installing the signed build over the old one, macOS asks
+  again for Screen Recording, Accessibility and Automation (the app's code
+  identity changed) and once for the keychain (choose **Always Allow**).
+  Stop the timer and let it sync first: if the keychain prompt is refused,
+  Hi Day signs out and sets aside anything still queued offline. Every
+  release after that updates itself and keeps the grants.
+- **Silent auto-update.** `src/main/auto-updater.ts`
   wraps `electron-updater`, checking the same public releases repo every 4h
   (and once at launch) and silently downloading a newer release when found;
   the banner switches to "Restart now" once it's ready, or installs on the
-  next normal quit either way (`autoInstallOnAppQuit`). **macOS still can't
-  self-update** — Squirrel.Mac refuses to apply an update to an unsigned
-  app, so mac keeps the older manual flow (`src/main/update-checker.ts`,
-  checks GitHub and links to the releases page) until code signing lands —
-  see the **Unsigned** note above. On Linux this also only works when
+  next normal quit either way (`autoInstallOnAppQuit`). On macOS it only
+  works for Developer ID signed builds: Squirrel.Mac refuses an update
+  whose signature doesn't match the running app's, so an ad-hoc build
+  falls back to the manual flow (`src/main/update-checker.ts`, checks
+  GitHub and links to the releases page). macOS updates can't be held
+  back by OS version (electron-updater compares against the Darwin kernel
+  version), so an Electron upgrade that raises the macOS floor above 12
+  would be pushed to Macs it can't run on. Treat that as a release
+  decision. On Linux this also only works when
   actually running the **AppImage** build; a `.deb` install has no
   self-update path and falls back to the same manual banner. Safety is
   electron-updater's own: a downloaded update is verified against the

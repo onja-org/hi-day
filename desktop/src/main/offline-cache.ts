@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
+import { readFileIfExists, writeFileAtomic } from './atomic-file';
 import { dayKey, startOfDay } from './day-boundary';
 import type { CaptureSettingsValue } from './capture-settings-gate';
 import type {
@@ -10,6 +11,11 @@ import type {
 } from './api-client';
 
 const FILE_NAME = 'offline-cache.json';
+
+/** The file is there but can't be read now — held by antivirus, a disk error. */
+const UNREADABLE = Symbol('unreadable');
+/** How often an unreadable file is tried again. */
+const UNREADABLE_RETRY_MS = 5_000;
 
 /**
  * How long capture may act on settings it cannot confirm. Tracking time
@@ -92,6 +98,17 @@ export function localDay(at: Date): string {
  */
 export class OfflineCache {
   private state: OfflineCacheState | null = null;
+  /** Changes made while the file can't be read, or null when it can. */
+  private unsaved: Partial<OfflineCacheState> | null = null;
+  private nextReadAt = 0;
+  /**
+   * Hours finished while the file couldn't be read. Today's total held
+   * meanwhile started from nothing, so these go on top of the file's total
+   * rather than replace it — unless the server has given a total since.
+   */
+  private workedMeanwhile: { projectId: string | null; seconds: number }[] = [];
+  private serverTodayMeanwhile = false;
+  private addingWorked = false;
 
   constructor(
     private readonly userDataDir: string,
@@ -108,24 +125,74 @@ export class OfflineCache {
     return join(this.userDataDir, FILE_NAME);
   }
 
-  /** The cache as it stands, or an empty one — never throws. */
+  /**
+   * The cache as it stands — never throws. A file that is there but can't
+   * be read is never treated as empty: it is left alone, changes made
+   * meanwhile are held in memory, and it is tried again every few seconds.
+   * Once it reads, those changes go on top of it and the two are saved.
+   */
   read(): OfflineCacheState {
-    if (this.state) return this.state;
+    if (this.state && (this.unsaved === null || this.now().getTime() < this.nextReadAt)) {
+      return this.state;
+    }
+    const fromFile = this.readFile();
+    if (fromFile === UNREADABLE) {
+      this.nextReadAt = this.now().getTime() + UNREADABLE_RETRY_MS;
+      if (!this.state) {
+        console.warn('[offline-cache] cache-unreadable: kept on disk, trying again later');
+        this.state = emptyState();
+        this.unsaved = {};
+      }
+      return this.state;
+    }
+    const meanwhile = this.unsaved;
+    this.unsaved = null;
+    if (meanwhile === null) return (this.state = fromFile);
+    console.warn('[offline-cache] cache-readable: merging changes made meanwhile');
+    const worked = this.serverTodayMeanwhile ? [] : this.workedMeanwhile;
+    this.workedMeanwhile = [];
+    this.serverTodayMeanwhile = false;
+    this.state = {
+      ...fromFile,
+      ...meanwhile,
+      today: worked.length > 0 || !('today' in meanwhile) ? fromFile.today : meanwhile.today ?? null,
+      tasks: { ...fromFile.tasks, ...(meanwhile.tasks ?? {}) },
+    };
+    this.write();
+    for (const { projectId, seconds } of worked) this.addWorkedSeconds(projectId, seconds);
+    return this.state;
+  }
+
+  /**
+   * The file's cache, an empty one when there is no file, or UNREADABLE.
+   * Garbled contents (only an older version's cut-short save leaves them)
+   * are moved aside and kept, not written over.
+   */
+  private readFile(): OfflineCacheState | typeof UNREADABLE {
+    let raw: Buffer | null;
     try {
-      if (!existsSync(this.filePath)) return (this.state = emptyState());
-      const parsed = JSON.parse(
-        readFileSync(this.filePath, 'utf-8'),
-      ) as Partial<OfflineCacheState>;
+      raw = readFileIfExists(this.filePath);
+    } catch {
+      return UNREADABLE;
+    }
+    if (raw === null) return emptyState();
+    try {
+      const parsed = JSON.parse(raw.toString('utf-8')) as Partial<OfflineCacheState>;
       // Field by field: an older build's file has fewer keys, and a
       // missing one must read as "not known", not reach a caller as
       // undefined.
-      this.state = { ...emptyState(), ...parsed, tasks: parsed.tasks ?? {} };
+      return { ...emptyState(), ...parsed, tasks: parsed.tasks ?? {} };
     } catch {
-      // Starting over costs one online launch; throwing would strand the
-      // app with no window at all (same reasoning as setup-state.ts).
-      this.state = emptyState();
+      const aside = `${this.filePath}.set-aside-${this.now().getTime()}`;
+      try {
+        renameSync(this.filePath, aside);
+      } catch {
+        // Can't move it: leave it alone and try again, rather than write over it.
+        return UNREADABLE;
+      }
+      console.warn(`[offline-cache] the cache could not be parsed; moved to ${aside}`);
+      return emptyState();
     }
-    return this.state;
   }
 
   /** The cache, but only if it belongs to `deviceId`; anything else is discarded. */
@@ -143,6 +210,7 @@ export class OfflineCache {
   /** Merges `patch` into the cache and writes it. */
   remember(patch: Partial<OfflineCacheState>): void {
     this.state = { ...this.read(), ...patch };
+    if (this.unsaved !== null) this.unsaved = { ...this.unsaved, ...patch };
     this.write();
   }
 
@@ -166,6 +234,7 @@ export class OfflineCache {
 
   /** Totals stamped with the day they describe — see `todayTotals`. */
   rememberToday(totals: Omit<CachedToday, 'day'>): void {
+    if (this.unsaved !== null && !this.addingWorked) this.serverTodayMeanwhile = true;
     this.remember({ today: { ...totals, day: dayKey(this.now(), this.zone) } });
   }
 
@@ -188,6 +257,8 @@ export class OfflineCache {
    */
   addWorkedSeconds(projectId: string | null, seconds: number): void {
     if (seconds <= 0) return;
+    this.read();
+    if (this.unsaved !== null) this.workedMeanwhile.push({ projectId, seconds });
     // A stretch finished after midnight starts the new day rather than
     // inflating the old one.
     const base = this.todayTotals() ?? {
@@ -197,6 +268,20 @@ export class OfflineCache {
     };
     const known = projectId !== null &&
       base.projects.some((project) => project.projectId === projectId);
+    this.addingWorked = true;
+    try {
+      this.rememberTotals(base, projectId, seconds, known);
+    } finally {
+      this.addingWorked = false;
+    }
+  }
+
+  private rememberTotals(
+    base: Omit<CachedToday, 'day'>,
+    projectId: string | null,
+    seconds: number,
+    known: boolean,
+  ): void {
     this.rememberToday({
       workedSeconds: base.workedSeconds + seconds,
       deviceSeconds: base.deviceSeconds + seconds,
@@ -291,13 +376,19 @@ export class OfflineCache {
   /** Forgets everything — a sign-out, so none of it is this machine's to keep. */
   clear(): void {
     this.state = emptyState();
+    this.workedMeanwhile = [];
+    this.serverTodayMeanwhile = false;
+    // Signing out is meant to replace the file, readable or not.
+    this.unsaved = null;
     this.write();
   }
 
   private write(): void {
+    // Never over a file that couldn't be read: it may hold the running timer.
+    if (this.unsaved !== null) return;
     try {
       mkdirSync(this.userDataDir, { recursive: true });
-      writeFileSync(this.filePath, JSON.stringify(this.state), 'utf-8');
+      writeFileAtomic(this.filePath, JSON.stringify(this.state));
     } catch {
       // A full or read-only disk must not take the app down with it; the
       // in-memory copy still serves this session.

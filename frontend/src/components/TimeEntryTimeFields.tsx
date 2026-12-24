@@ -1,8 +1,13 @@
 "use client";
 
 import { useState, type MouseEvent } from "react";
-import { toDatetimeLocalValue } from "@/lib/toDatetimeLocalValue";
 import { timeRangeFromParts, timeRangeToParts } from "@/lib/timeRangeParts";
+import {
+  dateKeyInZone,
+  timezoneAbbreviation,
+  timezoneTooltip,
+  wallClockToInstant,
+} from "@/lib/timezone";
 import type { TimeRangeParts } from "@/lib/timeRangeParts";
 import type { TimeEntryFieldErrors } from "@/lib/timeEntryFieldErrors";
 import { TextField } from "@/components/ui/form/TextField";
@@ -10,15 +15,24 @@ import { TextField } from "@/components/ui/form/TextField";
 type TimeEntryTimeFieldsProps = {
   /** ISO instants, or undefined to leave the fields empty. */
   startedAt?: string;
+  /** The timesheet's zone: the times are shown in it, typed in it, and the
+   * form is told which it is — so they match the rows on screen. */
+  zone: string;
   endedAt?: string | null;
   /** The timer is still ticking, so there is no end to set yet. A *paused*
    * entry isn't this: it can be given an end, which closes it. */
   isTicking: boolean;
   /** Shown under whichever field is at fault — see `timeEntryFieldErrors`. */
   errors?: TimeEntryFieldErrors;
-  /** Both current values, so the form can judge them as they are typed. */
+  /** Both current values as ISO instants, or "" while unfilled, so the
+   * form can judge them as they are typed. */
   onChange?: (startedAt: string, endedAt: string) => void;
 };
+
+/** A typed `YYYY-MM-DDTHH:mm` as the instant it means in `zone`. */
+function toInstant(wallClock: string, zone: string): string {
+  return wallClock === "" ? "" : wallClockToInstant(wallClock, zone).toISOString();
+}
 
 /** Opens a field's picker from a click anywhere on it, not just the small
  * icon at its edge. Typing into it is unaffected. */
@@ -34,28 +48,35 @@ function openPicker(event: MouseEvent<HTMLInputElement>): void {
 export function TimeEntryTimeFields({
   startedAt,
   endedAt,
+  zone,
   isTicking,
   errors,
   onChange,
 }: TimeEntryTimeFieldsProps) {
-  const [today] = useState(() =>
-    toDatetimeLocalValue(new Date().toISOString()).slice(0, 10),
-  );
+  const [today] = useState(() => dateKeyInZone(new Date(), zone));
   // A new entry opens on today, the day it almost always belongs to; an
   // existing one keeps its own. Neither fills in a time.
   const [parts, setParts] = useState(() => {
-    const initial = timeRangeToParts(startedAt, endedAt);
+    const initial = timeRangeToParts(startedAt, endedAt, zone);
     return initial.date === "" ? { ...initial, date: today } : initial;
   });
 
   const rangeError = errors?.range;
   const range = timeRangeFromParts(parts);
+  const startInstant = toInstant(range.startedAt, zone);
+  const endInstant = toInstant(range.endedAt, zone);
+  // Named for the entry's own date, so a zone that changes its clocks
+  // reads as it did that day.
+  const zoneAt = startInstant ? new Date(startInstant) : new Date();
 
   function change(field: keyof TimeRangeParts, value: string): void {
     const next = { ...parts, [field]: value };
     setParts(next);
     const updated = timeRangeFromParts(next);
-    onChange?.(updated.startedAt, isTicking ? "" : updated.endedAt);
+    onChange?.(
+      toInstant(updated.startedAt, zone),
+      isTicking ? "" : toInstant(updated.endedAt, zone),
+    );
   }
 
   return (
@@ -105,9 +126,14 @@ export function TimeEntryTimeFields({
         )}
       </div>
 
-      <input type="hidden" name="startedAt" value={range.startedAt} />
+      <p className="text-sm text-slate-900/60">
+        Times are in {timezoneAbbreviation(zone, zoneAt)}:{" "}
+        {timezoneTooltip(zone, zoneAt)}.
+      </p>
+
+      <input type="hidden" name="startedAt" value={startInstant} />
       {!isTicking && (
-        <input type="hidden" name="endedAt" value={range.endedAt} />
+        <input type="hidden" name="endedAt" value={endInstant} />
       )}
     </div>
   );

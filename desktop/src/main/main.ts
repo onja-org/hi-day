@@ -860,6 +860,43 @@ function forceToFront(): void {
   mainWindow.focus();
 }
 
+/**
+ * On top of the other windows, without the keyboard focus: for someone
+ * typing elsewhere, whose keystrokes must stay in the app they are in.
+ * `showInactive` leaves focus alone, and the always-on-top pass does the
+ * stacking `focus()` would otherwise have done. A pinned bar stays pinned.
+ */
+/** Long enough for an X11 window manager to have mapped the window. */
+const RAISE_AFTER_SHOW_MS = 300;
+
+function bringForwardWithoutFocus(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    // Closed outright — a new window is the only way to show anything.
+    createWindow();
+    return;
+  }
+  const window = mainWindow;
+  const pinned = window.isAlwaysOnTop();
+  const raise = (): void => {
+    if (window.isDestroyed()) return;
+    window.setAlwaysOnTop(true, pinLevel(process.platform));
+    window.moveTop();
+    if (!pinned) window.setAlwaysOnTop(false);
+  };
+  // A window coming back on screen is placed under the focused one, and a
+  // raise sent before the window manager has finished showing it is lost.
+  // `show` fires before that, hence the wait.
+  if (!window.isVisible() || window.isMinimized()) {
+    window.once("show", () => setTimeout(raise, RAISE_AFTER_SHOW_MS));
+  }
+  // `showInactive` maps a hidden window but leaves a minimised one in the
+  // taskbar, raised in the stack yet still out of sight; and `restore()`
+  // takes the focus. Hidden first, it comes back as a new, unfocused window.
+  if (window.isMinimized()) window.hide();
+  window.showInactive();
+  raise();
+}
+
 function showMainWindow(): void {
   // `isDestroyed` as well as null: every method below throws on a destroyed
   // window, and `createWindow` treats the two the same.
@@ -1483,8 +1520,9 @@ async function registerIpcHandlers(): Promise<void> {
   /**
    * The one place that knows how to get someone's attention, so nothing
    * takes over the screen while they work: nothing if they are already
-   * looking at Hi Day, a clickable notification if they have been active
-   * in the last minute, and only otherwise the window brought forward.
+   * looking at Hi Day; if they have been active in the last minute, the
+   * window on top with a notification but without the keyboard focus; and
+   * only otherwise the window brought forward and focused.
    * Update notices, the stop alert and the renderer's prompts
    * (`window:surface`) all come through here.
    *
@@ -1505,6 +1543,7 @@ async function registerIpcHandlers(): Promise<void> {
       },
       await readIdleSeconds(),
     );
+    console.log(`[surface-window] ${action}: ${copy.title}`);
     if (action === "nothing") return;
 
     // First and always: on Wayland a background app cannot raise itself,
@@ -1515,7 +1554,10 @@ async function registerIpcHandlers(): Promise<void> {
       surfaceNotification.on("click", showMainWindow);
       surfaceNotification.show();
     }
-    if (action === "notify") return;
+    if (action === "present") {
+      bringForwardWithoutFocus();
+      return;
+    }
 
     showMainWindow();
     // The renderer owns which view is drawn, so asking it to go full keeps
@@ -1833,8 +1875,8 @@ async function registerIpcHandlers(): Promise<void> {
   function alertTrackingStopped(body: string): void {
     // Only ever raised for a timer stopped *for* the person — a work time
     // limit, an app the organisation does not allow. The renderer shows it
-    // in the window; reaching someone working elsewhere is a notification,
-    // not the window taking over their screen.
+    // in the window; it comes forward, but someone working elsewhere keeps
+    // their keyboard focus.
     timerStoppedByAgent = true;
     void getAttention({ title: "Time tracking stopped", body }, false);
   }
@@ -2336,7 +2378,7 @@ async function registerIpcHandlers(): Promise<void> {
    * A prompt the renderer has put up in the window (idle Keep/Discard, a
    * blocked or stopped timer, a refused tray action, Projects switched).
    * It asks for attention instead of raising the window itself, so someone
-   * busy in another app gets a notification rather than losing their focus.
+   * busy in another app sees it come forward without losing their focus.
    */
   ipcMain.handle("window:surface", (_event, copy: unknown): void => {
     const { title, body } = (copy ?? {}) as { title?: unknown; body?: unknown };
@@ -3209,6 +3251,13 @@ async function registerIpcHandlers(): Promise<void> {
   );
 
   /**
+   * Today's totals as last saved on this machine, for Today to show the
+   * moment the app opens while the server's figure is on its way. Null on
+   * a new day, and after sign-out, which clears the cache.
+   */
+  ipcMain.handle("tracking:savedTodayTotals", () => offlineCache.todayTotals());
+
+  /**
    * Whether this launch should start the timer by itself. Asked by the
    * renderer once setup has settled and again when the machine wakes,
    * because starting a timer is its job and there must not be a second way
@@ -3428,10 +3477,10 @@ async function registerIpcHandlers(): Promise<void> {
     startSync();
   }
   // Manual fallback: on a platform startAutoUpdater can't silently update
-  // (macOS is unsigned — see auto-updater.ts) this just checks GitHub and
+  // (an ad-hoc macOS test build, a .deb install) this just checks GitHub and
   // lets the person open the releases page themselves when there's
   // something newer. Also covers a transient auto-update failure on
-  // win/linux, since the renderer falls back to this whenever
+  // any platform, since the renderer falls back to this whenever
   // update:autoStatus isn't reporting an active download.
   ipcMain.handle(
     "update:status",

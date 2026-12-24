@@ -25,6 +25,8 @@ final class TimerModel {
     private(set) var allowedApps = "all"
     private(set) var disclosureText: String?
     private(set) var webAppURL: URL?
+    /// Admins can delete the account, on the web; see `TimerScreen`.
+    private(set) var isAdmin = false
     /// The organisation records where a phone starts and stops (ADR-0042).
     private(set) var locationTracking = false
     private(set) var jobSites: [JobSite] = []
@@ -220,6 +222,7 @@ final class TimerModel {
             }
             allowedApps = captureSettings.allowedApps ?? "all"
             webAppURL = captureSettings.webAppUrl.flatMap(URL.init(string:))
+            isAdmin = captureSettings.isAdmin == true
             locationTracking = captureSettings.locationTracking == true
             if locationTracking {
                 locator.requestPermission()
@@ -317,9 +320,12 @@ final class TimerModel {
         let key = "\(limit.kind):\(limit.limitHours)"
         guard key != lastLimitKey else { return }
         lastLimitKey = key
-        let hours = limit.limitHours.formatted(.number.precision(.fractionLength(0...1)))
-        let period = limit.kind == "weekly" ? "weekly" : "daily"
-        limitMessage = "Your timer was stopped because you reached your organisation's \(period) limit of \(hours) hours."
+        // The desktop's wording (desktop/src/renderer/renderer.ts).
+        let allowed = DurationFormat.paddedClock(limit.limitHours * 3600)
+        let weekly = limit.kind == "weekly"
+        let period = weekly ? "this week" : "today"
+        let resets = weekly ? "when the week resets" : "tomorrow"
+        limitMessage = "You have tracked the \(allowed) your organisation allows \(period), so your timer was stopped. The time you tracked is saved. You can track again \(resets)."
     }
 
     private func updateReminders() {
@@ -557,7 +563,8 @@ final class TimerModel {
             lastProjectId: lastProjectId,
             lastTaskId: lastTaskId,
             locationTracking: locationTracking,
-            jobSites: jobSites))
+            jobSites: jobSites,
+            isAdmin: isAdmin))
     }
 
     /// Shows the last known screen straight away, before any request — and
@@ -571,6 +578,7 @@ final class TimerModel {
             organisationZone = zone
         }
         webAppURL = snapshot.webAppURL
+        isAdmin = snapshot.isAdmin == true
         disclosureText = snapshot.disclosureText
         running = snapshot.running
         elsewhereRunning = snapshot.elsewhereRunning

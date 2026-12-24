@@ -1,7 +1,13 @@
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
+import { pause, readFileIfExists, writeFileAtomic } from './atomic-file';
 import { safeStorage } from 'electron';
 import { withRecentProject } from './tray-menu';
+
+/** The login file is there but can't be read now — not a sign-out. */
+const UNREADABLE = Symbol('unreadable');
+/** How long launch waits on a locked login file before showing the login screen. */
+const LAUNCH_LOCK_WAIT_MS = 5_000;
 
 export interface StoredSession {
   email: string;
@@ -48,6 +54,14 @@ const SESSION_FILE_NAME = 'session.dat';
  * failing to store the session at all.
  */
 export class AuthStore {
+  /**
+   * The last login read or saved, used while the file is there but can't be
+   * read (antivirus, a disk error): a lock is not a sign-out.
+   */
+  private lastGood: StoredSession | null = null;
+  /** Whether launch has already waited on a locked file. */
+  private waitedForLock = false;
+
   constructor(private readonly userDataDir: string) {}
 
   private get filePath(): string {
@@ -55,23 +69,46 @@ export class AuthStore {
   }
 
   load(): StoredSession | null {
-    if (!existsSync(this.filePath)) {
-      return null;
+    const raw = this.readRaw();
+    if (raw === UNREADABLE) {
+      // Kept, never written over, and read again on the next call.
+      console.warn('[auth-store] login details could not be read; trying again later');
+      return this.lastGood;
     }
-
+    if (raw === null) return (this.lastGood = null);
     try {
-      const raw = readFileSync(this.filePath);
       const json = safeStorage.isEncryptionAvailable()
         ? safeStorage.decryptString(raw)
         : raw.toString('utf-8');
-      return JSON.parse(json) as StoredSession;
+      return (this.lastGood = JSON.parse(json) as StoredSession);
     } catch {
-      // Reading at all can fail, not just parsing: the file may be
-      // unreadable, or written under a keyring this machine can no longer
-      // decrypt with. "No session" sends the person to the login view,
-      // which can pair the device again — throwing would reject
-      // `auth:status` and strand whatever view is on screen.
-      return null;
+      // Written under a keyring this machine can no longer decrypt with, or
+      // not a session at all: no lock clears that. "No session" sends the
+      // person to the login view, which can pair the device again —
+      // throwing would reject `auth:status` and strand whatever view is
+      // on screen.
+      return (this.lastGood = null);
+    }
+  }
+
+  /**
+   * The file's bytes, null for no file, or UNREADABLE. `readFileIfExists`
+   * waits out a brief lock; at launch, with no login read yet, a locked
+   * file is given a few seconds more before the login screen shows.
+   */
+  private readRaw(): Buffer | null | typeof UNREADABLE {
+    const waitUntil =
+      this.lastGood === null && !this.waitedForLock ? Date.now() + LAUNCH_LOCK_WAIT_MS : 0;
+    for (;;) {
+      try {
+        return readFileIfExists(this.filePath);
+      } catch {
+        if (Date.now() >= waitUntil) {
+          this.waitedForLock = true;
+          return UNREADABLE;
+        }
+        pause(250);
+      }
     }
   }
 
@@ -80,7 +117,8 @@ export class AuthStore {
     const data = safeStorage.isEncryptionAvailable()
       ? safeStorage.encryptString(json)
       : Buffer.from(json, 'utf-8');
-    writeFileSync(this.filePath, data);
+    writeFileAtomic(this.filePath, data);
+    this.lastGood = session;
   }
 
   /**
@@ -100,6 +138,7 @@ export class AuthStore {
   }
 
   clear(): void {
+    this.lastGood = null;
     if (existsSync(this.filePath)) {
       unlinkSync(this.filePath);
     }

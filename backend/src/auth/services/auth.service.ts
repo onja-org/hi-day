@@ -292,57 +292,26 @@ export class AuthService {
     deviceToken?: string;
     twoFactorRequired?: boolean;
   }> {
-    const captchaSolved = this.loginAttemptTracker.requiresCaptcha(dto.email);
-    if (captchaSolved) {
-      const captchaValid = await this.captchaService.verify(dto.captchaToken);
-
-      if (!captchaValid) {
-        recordAnalyticsEvent('login_failed', { email: dto.email });
-        throw new UnauthorizedException({
-          message: INVALID_LOGIN_MESSAGE,
-          captchaRequired: true,
-        });
-      }
-    }
-
-    const user = await this.users.findOne({ where: { email: dto.email } });
-
-    const passwordMatches = await this.passwordService.verify(
-      user?.passwordHash ?? DUMMY_PASSWORD_HASH,
-      dto.password,
+    const check = await this.checkPassword(
+      {
+        email: dto.email,
+        password: dto.password,
+        captchaToken: dto.captchaToken,
+        // Not for the desktop app's password form, which is refused below.
+        allowTrustedBrowser: !dto.deviceFingerprint,
+      },
+      request,
     );
 
-    if (!user || !user.passwordHash || !passwordMatches) {
-      this.loginAttemptTracker.recordFailure(dto.email);
+    if (!check.ok) {
       recordAnalyticsEvent('login_failed', { email: dto.email });
       throw new UnauthorizedException({
         message: INVALID_LOGIN_MESSAGE,
-        captchaRequired: this.loginAttemptTracker.requiresCaptcha(dto.email),
+        captchaRequired: check.captchaRequired,
       });
     }
 
-    const twoFactorEnabled = this.twoFactorService.isEnabled(user);
-    // A browser that already passed the code step and was told "don't ask
-    // again" stands in for the code.
-    // Not for the desktop app's password form, which is refused below.
-    const trustedBrowser =
-      twoFactorEnabled &&
-      !dto.deviceFingerprint &&
-      (await this.twoFactorService.isTrustedBrowser(
-        user.id,
-        readCookie(request, TRUSTED_BROWSER_COOKIE),
-      ));
-
-    // With two-step login on, the password alone proves nothing yet: the
-    // count of wrong attempts carries on into the code step and is only
-    // cleared once a code is right, so guessing codes costs the same
-    // captchas guessing passwords does. Behind a solved captcha the code
-    // step gets one try; a wrong one asks for the captcha again.
-    if (!twoFactorEnabled || trustedBrowser) {
-      this.loginAttemptTracker.reset(dto.email);
-    } else if (captchaSolved) {
-      this.loginAttemptTracker.allowOneMoreAttempt(dto.email);
-    }
+    const { user, twoFactorEnabled, trustedBrowser } = check;
 
     await this.assertHasActiveMembership(user.id);
 
@@ -389,16 +358,7 @@ export class AuthService {
     }
 
     if (twoFactorEnabled && !trustedBrowser) {
-      const challenge = await this.twoFactorService.startChallenge(user.id);
-      response.cookie(
-        TWO_FACTOR_CHALLENGE_COOKIE,
-        challenge,
-        buildSessionCookieOptions(
-          TWO_FACTOR_CHALLENGE_TTL_MS,
-          this.configService,
-        ),
-      );
-      return { message: TWO_FACTOR_REQUIRED_MESSAGE, twoFactorRequired: true };
+      return this.startTwoFactorChallenge(user.id, response);
     }
 
     await this.startWebSession(
@@ -423,10 +383,138 @@ export class AuthService {
     request: Request,
     response: Response,
   ): Promise<{ message: string }> {
+    const { user, usedRecoveryCode } = await this.checkTwoFactorCode(
+      dto.code,
+      request,
+      response,
+    );
+
+    // Five minutes is long enough for an admin to have deactivated them.
+    await this.assertHasActiveMembership(user.id);
+    await this.startWebSession(user.id, response, {
+      twoFactor: true,
+      usedRecoveryCode,
+    });
+
+    if (dto.rememberBrowser) {
+      await this.trustThisBrowser(user.id, response);
+    }
+
+    return { message: 'Logged in.' };
+  }
+
+  /**
+   * The password step, shared by login and the invitation page so a
+   * password typed on either counts against the same per-email limit and
+   * captcha. It never starts a session: the caller does that, or starts the
+   * code step when `twoFactorEnabled && !trustedBrowser`.
+   */
+  async checkPassword(
+    input: {
+      email: string;
+      password: string;
+      captchaToken?: string;
+      /** Whether a "don't ask again" browser may stand in for the code. */
+      allowTrustedBrowser: boolean;
+    },
+    request: Request,
+  ): Promise<
+    | { ok: false; captchaRequired: boolean }
+    | {
+        ok: true;
+        user: User;
+        twoFactorEnabled: boolean;
+        trustedBrowser: boolean;
+      }
+  > {
+    const { email } = input;
+    const captchaSolved = this.loginAttemptTracker.requiresCaptcha(email);
+    if (captchaSolved) {
+      const captchaValid = await this.captchaService.verify(input.captchaToken);
+
+      if (!captchaValid) {
+        return { ok: false, captchaRequired: true };
+      }
+    }
+
+    const user = await this.users.findOne({ where: { email } });
+
+    const passwordMatches = await this.passwordService.verify(
+      user?.passwordHash ?? DUMMY_PASSWORD_HASH,
+      input.password,
+    );
+
+    if (!user || !user.passwordHash || !passwordMatches) {
+      this.loginAttemptTracker.recordFailure(email);
+      return {
+        ok: false,
+        captchaRequired: this.loginAttemptTracker.requiresCaptcha(email),
+      };
+    }
+
+    const twoFactorEnabled = this.twoFactorService.isEnabled(user);
+    // A browser that already passed the code step and was told "don't ask
+    // again" stands in for the code.
+    const trustedBrowser =
+      twoFactorEnabled &&
+      input.allowTrustedBrowser &&
+      (await this.twoFactorService.isTrustedBrowser(
+        user.id,
+        readCookie(request, TRUSTED_BROWSER_COOKIE),
+      ));
+
+    // With two-step login on, the password alone proves nothing yet: the
+    // count of wrong attempts carries on into the code step and is only
+    // cleared once a code is right, so guessing codes costs the same
+    // captchas guessing passwords does. Behind a solved captcha the code
+    // step gets one try; a wrong one asks for the captcha again.
+    if (!twoFactorEnabled || trustedBrowser) {
+      this.loginAttemptTracker.reset(email);
+    } else if (captchaSolved) {
+      this.loginAttemptTracker.allowOneMoreAttempt(email);
+    }
+
+    return { ok: true, user, twoFactorEnabled, trustedBrowser };
+  }
+
+  /** Sets the challenge cookie the code step reads back. */
+  async startTwoFactorChallenge(
+    userId: string,
+    response: Response,
+  ): Promise<{ message: string; twoFactorRequired: true }> {
+    const challenge = await this.twoFactorService.startChallenge(userId);
+    response.cookie(
+      TWO_FACTOR_CHALLENGE_COOKIE,
+      challenge,
+      buildSessionCookieOptions(
+        TWO_FACTOR_CHALLENGE_TTL_MS,
+        this.configService,
+      ),
+    );
+    return { message: TWO_FACTOR_REQUIRED_MESSAGE, twoFactorRequired: true };
+  }
+
+  /**
+   * The code step, shared by login and the invitation page: the browser
+   * carries the challenge cookie `startTwoFactorChallenge` set, plus a code
+   * from the app or a recovery code. Throws on anything but a right code.
+   * It never starts a session.
+   *
+   * With `expectedUserId`, a challenge belonging to anyone else counts as
+   * no challenge at all, and is left untouched.
+   */
+  async checkTwoFactorCode(
+    code: string,
+    request: Request,
+    response: Response,
+    expectedUserId?: string,
+  ): Promise<{ user: User; usedRecoveryCode: boolean }> {
     const challenge = readCookie(request, TWO_FACTOR_CHALLENGE_COOKIE);
-    const user = challenge
+    const owner = challenge
       ? await this.twoFactorService.findChallengeOwner(challenge)
       : null;
+    const user =
+      owner && (!expectedUserId || owner.id === expectedUserId) ? owner : null;
 
     if (!user) {
       this.clearTwoFactorChallengeCookie(response);
@@ -440,7 +528,7 @@ export class AuthService {
       await this.abandonTwoFactorChallenge(user.id, response);
     }
 
-    const check = await this.twoFactorService.checkCode(user, dto.code);
+    const check = await this.twoFactorService.checkCode(user, code);
 
     if (!check.ok) {
       this.loginAttemptTracker.recordFailure(user.email);
@@ -457,24 +545,10 @@ export class AuthService {
     await this.twoFactorService.endChallenge(user.id);
     this.clearTwoFactorChallengeCookie(response);
 
-    // Five minutes is long enough for an admin to have deactivated them.
-    await this.assertHasActiveMembership(user.id);
-    await this.startWebSession(user.id, response, {
-      twoFactor: true,
-      usedRecoveryCode: check.usedRecoveryCode,
-    });
-
-    if (dto.rememberBrowser) {
-      await this.trustThisBrowser(user.id, response);
-    }
-
-    return { message: 'Logged in.' };
+    return { user, usedRecoveryCode: check.usedRecoveryCode };
   }
 
-  private async trustThisBrowser(
-    userId: string,
-    response: Response,
-  ): Promise<void> {
+  async trustThisBrowser(userId: string, response: Response): Promise<void> {
     const trustToken = await this.twoFactorService.trustBrowser(userId);
     response.cookie(
       TRUSTED_BROWSER_COOKIE,

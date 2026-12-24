@@ -114,6 +114,12 @@ interface Scenario {
    * or its idle stretch reaches back before the timer began.
    */
   startedMinutesAgo?: number;
+  /** Holds every `completedTotals` answer back until the test calls `releaseTotals()`. */
+  holdTotals?: boolean;
+  /** Holds every `listProjects` answer back until the test calls `releaseProjectList()`. */
+  holdProjectList?: boolean;
+  /** Today's worked seconds as this machine last saved them; none unless a test says so. */
+  savedTodayWorkedSeconds?: number;
 }
 
 function launch(scenario: Scenario) {
@@ -148,6 +154,7 @@ function launch(scenario: Scenario) {
 
   const calls = {
     listProjects: 0,
+    completedTotals: 0,
     start: 0,
     status: 0,
     idlePolicy: 0,
@@ -243,6 +250,42 @@ function launch(scenario: Scenario) {
   };
   const ok = <T>(data: T) =>
     Promise.resolve(server.revoked ? SIGNED_OUT : { ok: true, data });
+  /** Answers a scenario holds back, each run against the server as it is at release. */
+  const held = {
+    totals: { open: scenario.holdTotals ?? false, waiting: [] as (() => void)[] },
+    projects: { open: scenario.holdProjectList ?? false, waiting: [] as (() => void)[] },
+  };
+  const answerOrHold = <T>(gate: (typeof held)['totals'], answer: () => Promise<T>) =>
+    gate.open
+      ? new Promise<T>((resolve) => gate.waiting.push(() => void answer().then(resolve)))
+      : answer();
+  const release = (gate: (typeof held)['totals']) => {
+    gate.open = false;
+    for (const answer of gate.waiting.splice(0)) answer();
+  };
+
+  const serverTotals = () => {
+    const byProject = new Map<string, number>();
+    for (const entry of completed) {
+      if (entry.projectId === null || entry.durationSeconds === null) continue;
+      byProject.set(
+        entry.projectId,
+        (byProject.get(entry.projectId) ?? 0) + entry.durationSeconds,
+      );
+    }
+    const workedSeconds = completed.reduce(
+      (sum, entry) => sum + (entry.durationSeconds ?? 0),
+      0,
+    );
+    return ok({
+      workedSeconds,
+      deviceSeconds: workedSeconds,
+      projects: [...byProject].map(([projectId, seconds]) => ({
+        projectId,
+        seconds,
+      })),
+    });
+  };
 
   window.api = {
     trackingAlert: (body: string) => {
@@ -278,7 +321,7 @@ function launch(scenario: Scenario) {
         if (!server.revoked && calls.listProjects <= scenario.failingProjectLoads) {
           return Promise.resolve(UNREACHABLE);
         }
-        return ok(scenario.projects ?? [PROJECT]);
+        return answerOrHold(held.projects, () => ok(scenario.projects ?? [PROJECT]));
       },
       listTasks: () => ok({ tasks: [] }),
       start: (
@@ -387,31 +430,22 @@ function launch(scenario: Scenario) {
       // The server's overlap-aware totals; these scenarios never overlap, so
       // a plain sum is what it would answer.
       completedTotals: () => {
-        const byProject = new Map<string, number>();
-        for (const entry of completed) {
-          if (entry.projectId === null || entry.durationSeconds === null) continue;
-          byProject.set(
-            entry.projectId,
-            (byProject.get(entry.projectId) ?? 0) + entry.durationSeconds,
-          );
-        }
-        const workedSeconds = completed.reduce(
-          (sum, entry) => sum + (entry.durationSeconds ?? 0),
-          0,
-        );
-        const totals = {
-          workedSeconds,
-          deviceSeconds: workedSeconds,
-          projects: [...byProject].map(([projectId, seconds]) => ({
-            projectId,
-            seconds,
-          })),
-        };
+        calls.completedTotals += 1;
         if (server.totalsFromCache) {
-          return Promise.resolve({ ok: true, data: totals, fromCache: true });
+          return serverTotals().then((result) => ({ ...result, fromCache: true }));
         }
-        return ok(totals);
+        return answerOrHold(held.totals, serverTotals);
       },
+      savedTodayTotals: () =>
+        Promise.resolve(
+          scenario.savedTodayWorkedSeconds === undefined
+            ? null
+            : {
+                workedSeconds: scenario.savedTodayWorkedSeconds,
+                deviceSeconds: scenario.savedTodayWorkedSeconds,
+                projects: [],
+              },
+        ),
       autoStartDue: () => {
         calls.autoStartDue += 1;
         const due = autoStartArmed;
@@ -694,6 +728,13 @@ function launch(scenario: Scenario) {
     growCompleted: (index: number, seconds: number) => {
       completed[index].durationSeconds += seconds;
     },
+    /** Today's total, as the stat shows it. */
+    todayTotal: () => document.getElementById('today-total')!.textContent,
+    /** Whether Today is still faded, waiting for the server's figure. */
+    todayTotalFaded: () =>
+      document.getElementById('today-total')!.classList.contains('is-loading'),
+    releaseTotals: () => release(held.totals),
+    releaseProjectList: () => release(held.projects),
     /** Time booked against a project from somewhere else — the web console. */
     addCompletedElsewhere: (projectId: string, durationSeconds: number) => {
       completed.push({
@@ -1225,6 +1266,65 @@ describe("renderer's day total matches the dashboard", () => {
     await letPollsRun(app);
 
     expect(app.todayTotalSeconds()).toBe(100);
+    app.close();
+  });
+});
+
+describe("renderer shows Today's time from the web on open", () => {
+  it('fades Today until the server answers, then shows the day so far', async () => {
+    const app = launch({ failingProjectLoads: 0, holdTotals: true });
+    // An hour tracked on the web earlier today.
+    app.addCompletedElsewhere('p1', 3600);
+    await waitFor(() => app.calls.completedTotals > 0);
+    await settle(50);
+
+    // Waiting: a 0 is on screen, but faded so it doesn't read as "no time".
+    expect(app.todayTotalFaded()).toBe(true);
+
+    app.releaseTotals();
+    await waitFor(() => app.todayTotal() === '01:00:00');
+    expect(app.todayTotal()).toBe('01:00:00');
+    expect(app.todayTotalFaded()).toBe(false);
+    await waitForSetup(app);
+    app.close();
+  });
+
+  it('shows the total saved earlier today at once, then the server figure', async () => {
+    const app = launch({
+      failingProjectLoads: 0,
+      holdTotals: true,
+      savedTodayWorkedSeconds: 3600,
+    });
+    // Since the app last saved its hour, half an hour more was tracked on the web.
+    app.addCompletedElsewhere('p1', 5400);
+    await waitFor(() => app.calls.completedTotals > 0);
+    await settle(50);
+
+    // The saved hour, straight away and not faded, while the server is asked.
+    expect(app.todayTotal()).toBe('01:00:00');
+    expect(app.todayTotalFaded()).toBe(false);
+
+    app.releaseTotals();
+    await waitFor(() => app.todayTotal() === '01:30:00');
+    expect(app.todayTotal()).toBe('01:30:00');
+    await waitForSetup(app);
+    app.close();
+  });
+
+  it('asks for the totals while the project list is still loading', async () => {
+    const app = launch({ failingProjectLoads: 0, holdProjectList: true });
+    app.addCompletedElsewhere('p1', 3600);
+    await waitFor(() => app.calls.listProjects > 0);
+    await settle(50);
+
+    // Not queued behind the list.
+    expect(app.calls.completedTotals).toBeGreaterThan(0);
+
+    app.releaseProjectList();
+    await waitFor(() => app.todayTotal() === '01:00:00');
+    expect(app.todayTotal()).toBe('01:00:00');
+    expect(app.todayTotalFaded()).toBe(false);
+    await waitForSetup(app);
     app.close();
   });
 });

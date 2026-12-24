@@ -1,6 +1,7 @@
 import SwiftUI
 
 @main
+@MainActor
 struct HidayApp: App {
     @State private var app = AppModel()
 
@@ -8,10 +9,14 @@ struct HidayApp: App {
         WindowGroup {
             RootView()
                 .environment(app)
+                // The brand is light: chalk surfaces and ink text, as on the
+                // desktop app, which has no dark mode either.
+                .preferredColorScheme(.light)
         }
     }
 }
 
+@MainActor
 struct RootView: View {
     @Environment(AppModel.self) private var app
 

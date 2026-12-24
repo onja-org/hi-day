@@ -13,6 +13,7 @@ import { ProjectColour } from '../../database/entities/project-colour.enum';
 import { TimeEntry } from '../../database/entities/time-entry.entity';
 import { TimeEntryPause } from '../../database/entities/time-entry-pause.entity';
 import { OrganisationsService } from '../../organisations/services/organisations.service';
+import { resolveExpectedDailyHours } from '../../organisations/working-hours-policy';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const WEEK_DAYS = 7;
@@ -232,7 +233,10 @@ export class DashboardService {
       projectsToday: [...projectSecondsToday.values()].sort(
         (a, b) => b.seconds - a.seconds,
       ),
-      workingHoursPerDayTarget: workingHoursPolicy.hoursPerDay,
+      workingHoursPerDayTarget: resolveExpectedDailyHours(
+        membership.expectedDailyHours,
+        workingHoursPolicy.hoursPerDay,
+      ),
     };
   }
 

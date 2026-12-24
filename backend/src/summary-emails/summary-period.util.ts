@@ -29,16 +29,18 @@ export interface DueSummaryPeriod {
 /**
  * The summaries whose period has just ended, as of `now`: yesterday, every
  * day; and last week, on the first day of a new week. Nothing before
- * `SUMMARY_SEND_HOUR`. A server that was down at 07:00 still sends later
- * the same day — and only that day, so it never sends a stale summary.
+ * `fromHour` (`SUMMARY_SEND_HOUR` unless told otherwise). A server that
+ * was down at that hour still sends later the same day — and only that
+ * day, so it never sends a stale summary.
  */
 export function dueSummaryPeriods(
   now: Date,
   zone: string,
   weekStartsOn: WeekStart,
+  fromHour: number = SUMMARY_SEND_HOUR,
 ): DueSummaryPeriod[] {
   const { dateKey: today, hour } = zonedParts(now, zone);
-  if (hour < SUMMARY_SEND_HOUR) return [];
+  if (hour < fromHour) return [];
 
   const yesterday = addDaysToKey(today, -1);
   const due: DueSummaryPeriod[] = [

@@ -6,6 +6,8 @@ import { TimeEntryForm } from "./TimeEntryForm";
 
 type TimeEntryFormModalProps = {
   organisationId: string;
+  /** The timesheet's zone: the form shows and saves times in it. */
+  zone: string;
   entry?: TimeEntryListItem;
   /** Whose timesheet a new entry lands on. Omitted, it's the caller's own. */
   forMembershipId?: string;
@@ -16,6 +18,7 @@ type TimeEntryFormModalProps = {
 
 export function TimeEntryFormModal({
   organisationId,
+  zone,
   entry,
   forMembershipId,
   existingEntries,
@@ -26,6 +29,7 @@ export function TimeEntryFormModal({
       {entry ? (
         <TimeEntryForm
           organisationId={organisationId}
+          zone={zone}
           mode="edit"
           entry={entry}
           existingEntries={existingEntries}
@@ -34,6 +38,7 @@ export function TimeEntryFormModal({
       ) : (
         <TimeEntryForm
           organisationId={organisationId}
+          zone={zone}
           mode="create"
           forMembershipId={forMembershipId}
           existingEntries={existingEntries}

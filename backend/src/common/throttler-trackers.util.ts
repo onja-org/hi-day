@@ -5,7 +5,8 @@ import { hashToken } from './hash-token.util';
 
 /**
  * Behind the Next.js proxy every request arrives from one address, so a
- * per-IP key buckets the whole user base together. These key a limit on what
+ * per-IP key buckets the whole user base together unless TRUST_PROXY_HOPS
+ * names the proxies (see trust-proxy.util.ts). These key a limit on what
  * the request itself names instead.
  *
  * With nothing to name they return NO_IDENTIFIER rather than falling back to

@@ -5,8 +5,12 @@ import { PermissionProbe } from '../permission-probe';
 
 const fakeOsascriptPath = join(__dirname, 'fake-osascript.mjs');
 
+// Not the production default (1.2s): the fake is a cold Node process, which can
+// take longer than that to boot when the whole suite runs in parallel.
+const GENEROUS_TIMEOUT_MS = 4_000;
+
 function makeProbe(): PermissionProbe {
-  return new PermissionProbe(new OsascriptRunner({ command: fakeOsascriptPath }));
+  return new PermissionProbe(new OsascriptRunner({ command: fakeOsascriptPath, timeoutMs: GENEROUS_TIMEOUT_MS }));
 }
 
 describe('PermissionProbe', () => {
